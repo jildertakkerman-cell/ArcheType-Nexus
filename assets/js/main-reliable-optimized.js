@@ -2,6 +2,12 @@
 class ArchetypeLoader {
     constructor() {
         this.archetypes = [];
+        this.archetypeByName = new Map();
+        this.staticIconUrlCache = new Map();
+        this.iconObserver = null;
+        this.pendingIconContainers = new Set();
+        this.iconFlushScheduled = false;
+        this.infiniteScrollObserver = null;
         this.displayedArchetypes = [];
         this.currentPage = 0;
         this.pageSize = 24;
@@ -244,6 +250,12 @@ class ArchetypeLoader {
                 script.onload = () => {
                     if (typeof archetypes !== 'undefined' && Array.isArray(archetypes)) {
                         this.archetypes = archetypes;
+                        this.archetypeByName.clear();
+                        for (const item of this.archetypes) {
+                            item._nameLower = item.name.toLowerCase();
+                            item._firstChar = item._nameLower.charAt(0);
+                            this.archetypeByName.set(item.name, item);
+                        }
                         resolve();
                     } else {
                         reject(new Error('Archetype data not loaded properly'));
@@ -331,6 +343,28 @@ class ArchetypeLoader {
     hasRecentSupport(archetype) {
         if (!archetype.latestReleaseDate || !this.recentCutoffStr) return false;
         return archetype.latestReleaseDate >= this.recentCutoffStr;
+    }
+
+    shouldUseStaticIcons() {
+        return window.matchMedia('(max-width: 767px), (prefers-reduced-motion: reduce)').matches;
+    }
+
+    getStaticIconUrl(archetype) {
+        if (!archetype || !archetype.icon) return '';
+        let cached = this.staticIconUrlCache.get(archetype.name);
+        if (cached) return cached;
+
+        // Strip comments and continuous SMIL <animate*> loops so mobile GPUs rasterize
+        // each emblem once off-thread into a static cached texture instead of repainting every frame.
+        const cleaned = archetype.icon
+            .replace(/<!--[\s\S]*?-->/g, '')
+            .replace(/<animate(?:Transform|Motion)?\b[^>]*\/>/gi, '')
+            .replace(/<animate(?:Transform|Motion)?\b[^>]*>[\s\S]*?<\/animate(?:Transform|Motion)?>/gi, '');
+
+        const blob = new Blob([cleaned], { type: 'image/svg+xml' });
+        cached = URL.createObjectURL(blob);
+        this.staticIconUrlCache.set(archetype.name, cached);
+        return cached;
     }
 
     scopeSvgIds(svgMarkup, prefix) {
@@ -453,7 +487,7 @@ class ArchetypeLoader {
             if (archetypeDates && archetypeDates.size > 0) {
                 try {
                     localStorage.setItem(cacheKey, JSON.stringify([...archetypeDates]));
-                    localStorage.setItem(cacheExpiryKey, (now + 10 * 60 * 1000).toString());
+                    localStorage.setItem(cacheExpiryKey, (now + 6 * 60 * 60 * 1000).toString());
                 } catch (e) { }
 
                 this.updateArchetypesWithDates(archetypeDates);
@@ -569,10 +603,12 @@ class ArchetypeLoader {
 
     filterAndSort() {
         const q = this.searchQuery.toLowerCase();
+        const alpha = this.alphabetFilter.toLowerCase();
         let filtered = this.archetypes.filter(archetype => {
-            const matchesSearch = !q || archetype.name.toLowerCase().includes(q);
-            const matchesAlphabet = this.alphabetFilter === 'all' ||
-                archetype.name.toLowerCase().startsWith(this.alphabetFilter.toLowerCase());
+            const nameLower = archetype._nameLower || archetype.name.toLowerCase();
+            const matchesSearch = !q || nameLower.includes(q);
+            const matchesAlphabet = alpha === 'all' ||
+                (archetype._firstChar ? archetype._firstChar === alpha : nameLower.startsWith(alpha));
             const matchesCategory = this.categoryFilter === 'all' ||
                 (this.categoryFilter === 'archetypes' && archetype.fromAPI) ||
                 (this.categoryFilter === 'series' && !archetype.fromAPI);
@@ -596,7 +632,6 @@ class ArchetypeLoader {
 
         this.displayedArchetypes = filtered;
         this.updateCounter();
-        this.updateAlphabetButtons();
         this.updateSpotlightVisibility();
     }
 
@@ -612,12 +647,23 @@ class ArchetypeLoader {
     renderRecentSpotlight() {
         const section = document.getElementById('recent-spotlight-section');
         const track = document.getElementById('recent-spotlight-track');
-        if (!section || !track) return;
 
         const recentItems = this.archetypes
             .filter(a => a.latestReleaseDate)
             .sort((a, b) => b.latestReleaseDate.localeCompare(a.latestReleaseDate))
             .slice(0, 10);
+
+        if (recentItems.length > 0) {
+            const newest = recentItems[0];
+            const newestLink = document.getElementById('newest-support-link');
+            const newestName = document.getElementById('newest-support-name');
+            if (newestLink && newestName) {
+                newestLink.href = newest.filepath;
+                newestName.textContent = newest.name;
+            }
+        }
+
+        if (!section || !track) return;
 
         if (recentItems.length === 0) {
             section.classList.add('hidden');
@@ -627,17 +673,24 @@ class ArchetypeLoader {
         track.innerHTML = '';
         const fragment = document.createDocumentFragment();
 
-        recentItems.forEach((archetype, idx) => {
+        recentItems.forEach((archetype) => {
             const tile = document.createElement('a');
             tile.href = archetype.filepath;
-            tile.className = 'shrink-0 w-[138px] text-left p-2.5 rounded-xl bg-[#1a2234] hover:bg-[#222d44] border border-emerald-500/30 hover:border-amber-400/70 transition-all no-underline flex flex-col gap-2';
+            tile.className = 'shrink-0 w-[138px] text-left p-2.5 rounded-xl bg-[#1a2234] hover:bg-[#222d44] border border-emerald-500/30 hover:border-amber-400/70 transition-colors no-underline flex flex-col gap-2';
 
             const topRow = document.createElement('div');
             topRow.className = 'flex items-center justify-between gap-2';
 
             const emblem = document.createElement('div');
             emblem.className = 'spotlight-emblem w-10 h-10 rounded-full bg-[#111827] border border-gray-600 p-1 shrink-0 flex items-center justify-center';
-            emblem.innerHTML = this.scopeSvgIds(archetype.icon, `spot-${idx}`);
+            const img = document.createElement('img');
+            img.src = this.getStaticIconUrl(archetype);
+            img.alt = '';
+            img.width = 32;
+            img.height = 32;
+            img.decoding = 'async';
+            img.draggable = false;
+            emblem.appendChild(img);
 
             const yearBadge = document.createElement('span');
             yearBadge.className = 'px-2 py-0.5 rounded-full text-xs font-bold text-white';
@@ -687,6 +740,10 @@ class ArchetypeLoader {
     displayArchetypes(reset = true) {
         if (reset) {
             this.currentPage = 0;
+            if (this.iconObserver) {
+                this.iconObserver.disconnect();
+            }
+            this.pendingIconContainers.clear();
         }
 
         const grid = document.getElementById('archetype-grid');
@@ -708,9 +765,17 @@ class ArchetypeLoader {
             return;
         }
 
+        const useStaticIcons = this.shouldUseStaticIcons();
+        const desktopContainersToObserve = [];
         const fragment = document.createDocumentFragment();
+
         pageArchetypes.forEach((archetype, index) => {
-            const cardElement = this.createArchetypeCard(archetype, startIndex + index);
+            const cardElement = this.createArchetypeCard(
+                archetype,
+                startIndex + index,
+                useStaticIcons,
+                desktopContainersToObserve
+            );
             fragment.appendChild(cardElement);
         });
         grid.appendChild(fragment);
@@ -724,10 +789,13 @@ class ArchetypeLoader {
         grid.classList.remove('hidden');
         this.currentPage++;
         this.updateCounter();
-        this.lazyLoadIcons();
+
+        if (desktopContainersToObserve.length > 0) {
+            this.observeDesktopIcons(desktopContainersToObserve);
+        }
     }
 
-    createArchetypeCard(archetype, index) {
+    createArchetypeCard(archetype, index, useStaticIcons = this.shouldUseStaticIcons(), desktopContainersToObserve = null) {
         const card = document.createElement('a');
         card.href = archetype.filepath;
         card.className = 'card archetype-card p-6 text-center block no-underline';
@@ -748,11 +816,25 @@ class ArchetypeLoader {
         const iconContainer = document.createElement('div');
         iconContainer.className = 'card-image';
         iconContainer.setAttribute('data-archetype-name', archetype.name);
-        iconContainer.innerHTML = `
-            <div class="icon-loading bg-gray-700 rounded-full w-16 h-16 mx-auto mb-4 flex items-center justify-center">
-                <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-400"></div>
-            </div>
-        `;
+
+        if (useStaticIcons) {
+            const img = document.createElement('img');
+            img.src = this.getStaticIconUrl(archetype);
+            img.alt = '';
+            img.width = 44;
+            img.height = 44;
+            img.decoding = 'async';
+            if (index >= 10) {
+                img.loading = 'lazy';
+            }
+            img.draggable = false;
+            iconContainer.appendChild(img);
+        } else {
+            iconContainer.innerHTML = '<div class="icon-loading bg-gray-800 rounded-full w-16 h-16 mx-auto"></div>';
+            if (desktopContainersToObserve) {
+                desktopContainersToObserve.push(iconContainer);
+            }
+        }
         card.appendChild(iconContainer);
 
         const body = document.createElement('div');
@@ -838,65 +920,83 @@ class ArchetypeLoader {
         return card;
     }
 
-    lazyLoadIcons() {
-        const iconContainers = document.querySelectorAll('.card-image .icon-loading');
+    ensureIconObserver() {
+        if (this.iconObserver) return this.iconObserver;
 
-        iconContainers.forEach(container => {
-            const iconContainer = container.parentElement;
-            const archetypeName = iconContainer.getAttribute('data-archetype-name');
-            const archetype = this.archetypes.find(a => a.name === archetypeName);
-
-            if (archetype && archetype.icon) {
-                const observer = new IntersectionObserver((entries) => {
-                    entries.forEach(entry => {
-                        if (entry.isIntersecting) {
-                            setTimeout(() => {
-                                iconContainer.innerHTML = archetype.icon;
-                            }, Math.random() * 120);
-                            observer.unobserve(entry.target);
-                        }
-                    });
-                }, {
-                    threshold: 0.05,
-                    rootMargin: '80px'
-                });
-
-                observer.observe(iconContainer);
+        this.iconObserver = new IntersectionObserver((entries) => {
+            for (const entry of entries) {
+                if (entry.isIntersecting) {
+                    this.iconObserver.unobserve(entry.target);
+                    this.pendingIconContainers.add(entry.target);
+                }
             }
+            if (this.pendingIconContainers.size > 0 && !this.iconFlushScheduled) {
+                this.iconFlushScheduled = true;
+                requestAnimationFrame(() => {
+                    this.iconFlushScheduled = false;
+                    for (const container of this.pendingIconContainers) {
+                        if (!container.isConnected) continue;
+                        const name = container.getAttribute('data-archetype-name');
+                        const archetype = this.archetypeByName.get(name);
+                        if (archetype && archetype.icon) {
+                            container.innerHTML = archetype.icon;
+                        }
+                    }
+                    this.pendingIconContainers.clear();
+                });
+            }
+        }, {
+            threshold: 0.01,
+            rootMargin: '250px 0px'
         });
+
+        return this.iconObserver;
+    }
+
+    observeDesktopIcons(containers) {
+        const observer = this.ensureIconObserver();
+        for (const container of containers) {
+            observer.observe(container);
+        }
     }
 
     setupInfiniteScroll() {
         const loadMoreContainer = document.getElementById('load-more-container');
         if (!loadMoreContainer) return;
 
-        const observer = new IntersectionObserver((entries) => {
-            entries.forEach(entry => {
+        this.infiniteScrollObserver = new IntersectionObserver((entries) => {
+            for (const entry of entries) {
                 if (entry.isIntersecting && !this.isLoading && !loadMoreContainer.classList.contains('hidden')) {
                     this.loadMore();
+                    break;
                 }
-            });
-        }, { threshold: 0.5 });
+            }
+        }, {
+            rootMargin: '600px 0px',
+            threshold: 0.01
+        });
 
-        observer.observe(loadMoreContainer);
+        this.infiniteScrollObserver.observe(loadMoreContainer);
     }
 
     loadMore() {
         if (this.isLoading) return;
+        if (this.currentPage * this.pageSize >= this.displayedArchetypes.length) return;
 
         this.isLoading = true;
+        this.displayArchetypes(false);
+        this.isLoading = false;
 
-        const loadBtn = document.getElementById('load-more-btn');
-        const originalText = loadBtn.textContent;
-        loadBtn.textContent = 'Loading...';
-        loadBtn.disabled = true;
-
-        setTimeout(() => {
-            this.displayArchetypes(false);
-            loadBtn.textContent = originalText;
-            loadBtn.disabled = false;
-            this.isLoading = false;
-        }, 200);
+        // Re-arm observer if sentinel remained inside the prefetch margin after appending
+        const loadMoreContainer = document.getElementById('load-more-container');
+        if (this.infiniteScrollObserver && loadMoreContainer && !loadMoreContainer.classList.contains('hidden')) {
+            requestAnimationFrame(() => {
+                if (!loadMoreContainer.classList.contains('hidden')) {
+                    this.infiniteScrollObserver.unobserve(loadMoreContainer);
+                    this.infiniteScrollObserver.observe(loadMoreContainer);
+                }
+            });
+        }
     }
 
     handleSearch() {
@@ -1146,9 +1246,14 @@ class ArchetypeLoader {
     }
 
     setupScrollMemory() {
-        window.addEventListener('beforeunload', () => {
+        const persistState = () => {
             this.saveScrollPosition();
             this.saveAlphabetFilter(this.alphabetFilter);
+        };
+
+        window.addEventListener('pagehide', persistState);
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') persistState();
         });
 
         let scrollTimeout;
@@ -1156,14 +1261,14 @@ class ArchetypeLoader {
             clearTimeout(scrollTimeout);
             scrollTimeout = setTimeout(() => {
                 this.saveScrollPosition();
-            }, 100);
-        });
+            }, 400);
+        }, { passive: true });
 
         window.addEventListener('popstate', () => {
             setTimeout(() => {
                 this.restoreAlphabetFilter();
                 this.restoreScrollPosition();
-            }, 100);
+            }, 50);
         });
     }
 
@@ -1178,32 +1283,28 @@ class ArchetypeLoader {
     }
 
     restoreScrollPosition() {
+        let scrollY = this.scrollPosition;
         try {
             const savedPosition = localStorage.getItem(this.scrollRestoreKey);
             if (savedPosition !== null) {
-                const scrollY = parseInt(savedPosition, 10);
-                if (!isNaN(scrollY) && scrollY > 0) {
-                    requestAnimationFrame(() => {
-                        setTimeout(() => {
-                            window.scrollTo({
-                                top: scrollY,
-                                behavior: 'smooth'
-                            });
-                        }, 200);
-                    });
-                }
+                const parsed = parseInt(savedPosition, 10);
+                if (!isNaN(parsed)) scrollY = parsed;
             }
-        } catch (e) {
-            if (this.scrollPosition > 0) {
-                requestAnimationFrame(() => {
-                    setTimeout(() => {
-                        window.scrollTo({
-                            top: this.scrollPosition,
-                            behavior: 'smooth'
-                        });
-                    }, 200);
-                });
+        } catch (e) { }
+
+        if (scrollY > 0) {
+            let guard = 0;
+            while (
+                document.documentElement.scrollHeight < scrollY + window.innerHeight &&
+                this.currentPage * this.pageSize < this.displayedArchetypes.length &&
+                guard < 25
+            ) {
+                this.displayArchetypes(false);
+                guard++;
             }
+            requestAnimationFrame(() => {
+                window.scrollTo(0, scrollY);
+            });
         }
     }
 
@@ -1217,8 +1318,7 @@ class ArchetypeLoader {
     updateAlphabetButtons() {
         const availableLetters = new Set();
         this.archetypes.forEach(archetype => {
-            const firstLetter = archetype.name.charAt(0).toLowerCase();
-            availableLetters.add(firstLetter);
+            availableLetters.add(archetype._firstChar || archetype.name.charAt(0).toLowerCase());
         });
 
         document.querySelectorAll('.alphabet-btn').forEach(btn => {

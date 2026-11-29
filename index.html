@@ -25,10 +25,10 @@
     }
     </script>
     <script src="assets/js/google-analytics.js"></script>
-    <!-- Supabase CDN for gameplay tags (optional - tags will silently skip if not configured) -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="assets/js/supabase-config.js"></script>
-    <script src="assets/js/auth.js"></script>
+    <!-- Supabase CDN for auth & archetype release-date RPC (deferred so first paint isn't blocked) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
+    <script src="assets/js/supabase-config.js" defer></script>
+    <script src="assets/js/auth.js" defer></script>
     <script>
         // Sync signed-in state for "My Account" links and mobile header indicator
         function syncAuthIndicators(session) {
@@ -53,7 +53,7 @@
             }
         });
     </script>
-    <script src="assets/js/card-loader.js"></script>
+    <link rel="preload" href="assets/js/archetypes-data.js" as="script">
     <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
     <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png">
@@ -64,7 +64,6 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
     <link href="./output.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/styles.css">
-    <link rel="stylesheet" href="assets/css/updates.css">
     <link rel="stylesheet" href="assets/css/cookie-consent.css">
 
 <style>
@@ -203,24 +202,43 @@
         display: none;
     }
 
-    /* Spotlight SVG sizing */
-    .spotlight-emblem svg {
+    /* Spotlight SVG / image sizing */
+    .spotlight-emblem {
+        pointer-events: none;
+    }
+
+    .spotlight-emblem svg,
+    .spotlight-emblem img {
         width: 100%;
         height: 100%;
         display: block;
+        object-fit: contain;
+    }
+
+    #archetype-grid .card-image {
+        pointer-events: none;
+    }
+
+    @media (min-width: 768px) {
+        #archetype-grid .archetype-card {
+            content-visibility: auto;
+            contain-intrinsic-size: auto 320px;
+        }
     }
 
     /* Mobile Drawer & Bottom Sheet transitions */
     .mobile-overlay-backdrop {
-        transition: opacity 0.22s ease;
+        transition: opacity 0.2s ease;
     }
 
     .mobile-drawer-panel {
-        transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+        will-change: transform;
     }
 
     .mobile-sheet-panel {
-        transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
+        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+        will-change: transform;
     }
 
     /* Ensure auth.js buttons fit cleanly inside the mobile drawer */
@@ -235,6 +253,8 @@
     @media (max-width: 767px) {
         body[data-page="index"] {
             padding: 0 0 2rem 0;
+            background-image: linear-gradient(180deg, #1a2333 0%, #111827 420px);
+            background-repeat: no-repeat;
         }
 
         body[data-page="index"] .main-header,
@@ -247,9 +267,11 @@
             top: 0;
             z-index: 35;
             height: 54px;
-            background: linear-gradient(135deg, rgba(30, 27, 75, 0.97) 0%, rgba(17, 24, 39, 0.97) 100%);
+            background: linear-gradient(135deg, #1e1b4b 0%, #111827 100%);
             border-bottom: 1px solid rgba(99, 102, 241, 0.28);
-            backdrop-filter: blur(12px);
+            transform: translateZ(0);
+            backface-visibility: hidden;
+            contain: layout style;
         }
 
         .mobile-controls-dock {
@@ -259,9 +281,11 @@
             margin-left: -0.75rem;
             margin-right: -0.75rem;
             padding: 0.625rem 0.75rem 0.5rem;
-            background: rgba(17, 24, 39, 0.95);
-            border-bottom: 1px solid rgba(31, 41, 55, 0.95);
-            backdrop-filter: blur(12px);
+            background: #111827;
+            border-bottom: 1px solid #1f2937;
+            transform: translateZ(0);
+            backface-visibility: hidden;
+            contain: layout style;
         }
 
         .alphabet-nav {
@@ -277,6 +301,8 @@
             flex-wrap: nowrap !important;
             justify-content: flex-start !important;
             overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+            overscroll-behavior-x: contain;
             gap: 0.25rem !important;
             scrollbar-width: none;
             -ms-overflow-style: none;
@@ -295,10 +321,14 @@
             display: inline-flex;
             align-items: center;
             justify-content: center;
+            transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
         }
 
         .alphabet-btn:hover {
             transform: none;
+            box-shadow: none;
         }
 
         /* Quick Filter Chips */
@@ -311,7 +341,9 @@
             border: 1px solid rgba(55, 65, 81, 0.9);
             background: rgba(31, 41, 55, 0.9);
             color: #d1d5db;
-            transition: all 0.2s ease;
+            transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
             cursor: pointer;
         }
 
@@ -329,9 +361,39 @@
             font-weight: 700;
         }
 
-        /* Shared mobile card base overrides */
+        #recent-spotlight-track {
+            -webkit-overflow-scrolling: touch;
+            overscroll-behavior-x: contain;
+        }
+
+        /* Shared mobile card base overrides — flat compositing, content-visibility & zero hover thrash */
+        #archetype-grid .archetype-card {
+            box-shadow: none;
+            transition: none;
+            touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
+            contain: layout style paint;
+            content-visibility: auto;
+        }
+
         #archetype-grid .archetype-card:hover {
             transform: none;
+            box-shadow: none;
+            border-color: #374151;
+        }
+
+        #archetype-grid .archetype-card:hover .card-image {
+            transform: none;
+            border-color: #4b5563;
+        }
+
+        #archetype-grid .archetype-card:active {
+            background-color: #263244;
+            border-color: rgba(99, 102, 241, 0.65);
+        }
+
+        #archetype-grid .card-image {
+            transition: none;
         }
 
         #archetype-grid .card-category-desktop,
@@ -350,6 +412,7 @@
         }
 
         #archetype-grid[data-mobile-view="grid"] .archetype-card {
+            contain-intrinsic-size: auto 156px;
             padding: 0.75rem;
             border-radius: 1rem;
             display: flex;
@@ -368,7 +431,7 @@
             height: 0.625rem;
             border-radius: 9999px;
             background: #34d399;
-            box-shadow: 0 0 8px rgba(16, 185, 129, 0.9);
+            border: 1.5px solid rgba(167, 243, 208, 0.85);
         }
 
         #archetype-grid[data-mobile-view="grid"] .card-image {
@@ -378,9 +441,12 @@
             padding: 6px;
         }
 
-        #archetype-grid[data-mobile-view="grid"] .card-image svg {
+        #archetype-grid[data-mobile-view="grid"] .card-image svg,
+        #archetype-grid[data-mobile-view="grid"] .card-image img {
             width: 100%;
             height: 100%;
+            display: block;
+            object-fit: contain;
         }
 
         #archetype-grid[data-mobile-view="grid"] .card-image .icon-loading {
@@ -432,6 +498,7 @@
         }
 
         #archetype-grid[data-mobile-view="list"] .archetype-card {
+            contain-intrinsic-size: auto 68px;
             padding: 0.625rem 0.75rem;
             border-radius: 0.875rem;
             display: flex;
@@ -449,9 +516,12 @@
             flex-shrink: 0;
         }
 
-        #archetype-grid[data-mobile-view="list"] .card-image svg {
+        #archetype-grid[data-mobile-view="list"] .card-image svg,
+        #archetype-grid[data-mobile-view="list"] .card-image img {
             width: 100%;
             height: 100%;
+            display: block;
+            object-fit: contain;
         }
 
         #archetype-grid[data-mobile-view="list"] .card-image .icon-loading {
@@ -829,7 +899,7 @@
                  ABOUT SECTION (order-3 on mobile below grid, order-1 on desktop)
                  =============================================================== -->
             <details
-                class="order-3 md:order-1 mb-3 md:mb-6 rounded-xl md:rounded-2xl bg-gradient-to-br from-gray-900/80 via-gray-800/60 to-gray-900/80 border border-blue-500/30 backdrop-blur-md shadow-lg shadow-blue-900/20 group overflow-hidden">
+                class="order-3 md:order-1 mb-3 md:mb-6 rounded-xl md:rounded-2xl bg-gray-900 md:bg-gradient-to-br md:from-gray-900/80 md:via-gray-800/60 md:to-gray-900/80 border border-blue-500/30 md:backdrop-blur-md md:shadow-lg md:shadow-blue-900/20 group overflow-hidden">
                 <summary
                     class="px-3.5 py-3 md:p-5 cursor-pointer list-none flex items-center gap-3 md:gap-4 hover:bg-blue-900/20 transition-all duration-300">
                     <div
@@ -910,7 +980,7 @@
                  PLAYSTYLES SECTION (order-4 on mobile below grid, order-2 on desktop)
                  =============================================================== -->
             <details
-                class="order-4 md:order-2 mb-4 md:mb-6 rounded-xl md:rounded-2xl bg-gradient-to-br from-gray-900/80 via-gray-800/60 to-gray-900/80 border border-purple-500/30 backdrop-blur-md shadow-lg shadow-purple-900/20 group overflow-hidden">
+                class="order-4 md:order-2 mb-4 md:mb-6 rounded-xl md:rounded-2xl bg-gray-900 md:bg-gradient-to-br md:from-gray-900/80 md:via-gray-800/60 md:to-gray-900/80 border border-purple-500/30 md:backdrop-blur-md md:shadow-lg md:shadow-purple-900/20 group overflow-hidden">
                 <summary
                     class="px-3.5 py-3 md:p-5 cursor-pointer list-none flex items-center gap-3 md:gap-4 hover:bg-purple-900/20 transition-all duration-300">
                     <div
@@ -969,7 +1039,7 @@
          MOBILE SLIDE-OVER NAVIGATION DRAWER (< 768px)
          =================================================================== -->
     <div id="mobile-drawer-overlay" style="z-index: 99998;" class="hidden md:hidden fixed inset-0" role="dialog" aria-modal="true" aria-label="Navigation and tools">
-        <div id="mobile-drawer-backdrop" class="mobile-overlay-backdrop absolute inset-0 bg-black/70 backdrop-blur-sm opacity-0"></div>
+        <div id="mobile-drawer-backdrop" class="mobile-overlay-backdrop absolute inset-0 bg-black/75 opacity-0"></div>
         <aside id="mobile-drawer-panel"
             class="mobile-drawer-panel absolute top-0 right-0 bottom-0 w-[300px] max-w-[85vw] bg-[#0f172a] border-l border-indigo-500/30 shadow-2xl flex flex-col translate-x-full">
             <div class="px-4 py-3.5 border-b border-gray-800 flex items-center justify-between">
@@ -1064,7 +1134,7 @@
          MOBILE SORT BOTTOM SHEET (< 768px)
          =================================================================== -->
     <div id="mobile-sort-sheet" style="z-index: 99998;" class="hidden md:hidden fixed inset-0" role="dialog" aria-modal="true" aria-label="Sort archetypes">
-        <div id="mobile-sort-backdrop" class="mobile-overlay-backdrop absolute inset-0 bg-black/70 backdrop-blur-sm opacity-0"></div>
+        <div id="mobile-sort-backdrop" class="mobile-overlay-backdrop absolute inset-0 bg-black/75 opacity-0"></div>
         <div id="mobile-sort-panel"
             class="mobile-sheet-panel absolute left-0 right-0 bottom-0 bg-[#0f172a] border-t border-indigo-500/35 rounded-t-3xl p-4 pb-6 shadow-2xl translate-y-full">
             <div class="w-10 h-1 rounded-full bg-gray-600 mx-auto mb-3"></div>
@@ -1120,35 +1190,8 @@
     </div>
 
     <!-- Scripts -->
-    <!-- Move main-reliable-optimized.js to just before closing body tag for proper DOM availability -->
-    <script src="assets/js/main-reliable-optimized.js"></script>
+    <script src="assets/js/main-reliable-optimized.js" defer></script>
     <script>
-        // Update the "newest support" link dynamically
-        function updateNewestSupportLink() {
-            if (typeof archetypes === 'undefined' || !Array.isArray(archetypes)) {
-                setTimeout(updateNewestSupportLink, 100);
-                return;
-            }
-
-            // Find archetype with the most recent latestReleaseDate
-            const withDates = archetypes.filter(a => a.latestReleaseDate);
-            if (withDates.length === 0) {
-                setTimeout(updateNewestSupportLink, 200);
-                return;
-            }
-
-            withDates.sort((a, b) => b.latestReleaseDate.localeCompare(a.latestReleaseDate));
-            const newest = withDates[0];
-
-            const link = document.getElementById('newest-support-link');
-            const nameSpan = document.getElementById('newest-support-name');
-
-            if (link && nameSpan && newest) {
-                link.href = newest.filepath;
-                nameSpan.textContent = newest.name;
-            }
-        }
-
         function goToRandomArchetype() {
             if (typeof archetypes === 'undefined' || !Array.isArray(archetypes) || archetypes.length === 0) {
                 alert('Archetypes are still loading. Please wait...');
@@ -1162,8 +1205,6 @@
         }
 
         document.addEventListener('DOMContentLoaded', () => {
-            setTimeout(updateNewestSupportLink, 500);
-
             ['random-archetype-btn', 'mobile-random-btn', 'drawer-random-btn'].forEach(id => {
                 const btn = document.getElementById(id);
                 if (btn) btn.addEventListener('click', goToRandomArchetype);
@@ -1171,8 +1212,8 @@
         });
     </script>
     <!-- Cookie Consent Banner -->
-    <script src="assets/js/cookie-consent.js"></script>
-    <script src="assets/js/cookie-consent-config.js"></script>
+    <script src="assets/js/cookie-consent.js" defer></script>
+    <script src="assets/js/cookie-consent-config.js" defer></script>
 </body>
 
 </html>
