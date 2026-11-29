@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="index-root">
 
 <head>
     <meta charset="UTF-8">
@@ -25,20 +25,36 @@
     }
     </script>
     <script src="assets/js/google-analytics.js"></script>
-    <!-- Supabase CDN for auth & archetype release-date RPC (deferred so first paint isn't blocked) -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
-    <script src="assets/js/supabase-config.js" defer></script>
-    <script src="assets/js/auth.js" defer></script>
+    <!-- Supabase CDN for gameplay tags (optional - tags will silently skip if not configured) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="assets/js/supabase-config.js"></script>
+    <script src="assets/js/auth.js"></script>
     <script>
-        // Sync signed-in state for "My Account" links and mobile header indicator
-        function syncAuthIndicators(session) {
+        async function syncAuthIndicators(session) {
             const loggedIn = Boolean(session);
-            const desktopLink = document.getElementById('my-replays-link');
             const drawerLink = document.getElementById('drawer-my-replays-link');
             const authDot = document.getElementById('mobile-auth-dot');
-            if (desktopLink) desktopLink.style.display = loggedIn ? '' : 'none';
+            const deskAccountLabel = document.getElementById('desktop-account-label');
+            const deskAuthDot = document.getElementById('desktop-auth-dot');
+
             if (drawerLink) drawerLink.style.display = loggedIn ? '' : 'none';
             if (authDot) authDot.classList.toggle('hidden', !loggedIn);
+            if (deskAuthDot) deskAuthDot.classList.toggle('hidden', !loggedIn);
+
+            if (deskAccountLabel) {
+                if (loggedIn && window.Auth) {
+                    const m = session.user?.user_metadata || {};
+                    const profile = await window.Auth.getProfile().catch(() => null);
+                    const name = profile?.displayname || m.full_name || m.name || m.user_name || 'Account';
+                    deskAccountLabel.textContent = name;
+                } else {
+                    deskAccountLabel.textContent = 'Sign in';
+                }
+            }
+
+            if (window.archetypeLoader && typeof window.archetypeLoader.refreshBannerCards === 'function') {
+                window.archetypeLoader.refreshBannerCards();
+            }
         }
 
         document.addEventListener('DOMContentLoaded', async () => {
@@ -53,7 +69,7 @@
             }
         });
     </script>
-    <link rel="preload" href="assets/js/archetypes-data.js" as="script">
+    <script src="assets/js/card-loader.js"></script>
     <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
     <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png">
@@ -64,9 +80,16 @@
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
     <link href="./output.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/styles.css">
+    <link rel="stylesheet" href="assets/css/updates.css">
     <link rel="stylesheet" href="assets/css/cookie-consent.css">
 
 <style>
+    @media (min-width: 768px) {
+        html.index-root {
+            font-size: 125%;
+        }
+    }
+
     .no-scrollbar {
         scrollbar-width: none;
         -ms-overflow-style: none;
@@ -90,175 +113,424 @@
         overflow: hidden;
     }
 
+    /* =====================================================================
+       DESKTOP AMBIENT BANNER + SHOWY RANDOM SUMMON STAGE
+       ===================================================================== */
+    .nexus-hero {
+        position: relative;
+        border-radius: 1rem;
+        overflow: visible;
+        background:
+            radial-gradient(ellipse 75% 95% at 50% 45%, rgba(36, 33, 86, 0.9) 0%, rgba(15, 20, 40, 0.98) 80%),
+            linear-gradient(135deg, #1b1946 0%, #1e1b4b 50%, #111827 100%);
+        border: 1px solid rgba(99, 102, 241, 0.28);
+        box-shadow: 0 14px 32px -14px rgba(0, 0, 0, 0.65);
+        min-height: 13rem;
+        perspective: 900px;
+    }
+
+    .nexus-hero-clip {
+        position: absolute;
+        inset: 0;
+        border-radius: 1rem;
+        overflow: hidden;
+        pointer-events: none;
+    }
+
+    /* Quiet ambient rings at rest -> bright gold/indigo flare on Random Summon! */
+    .summon-ring {
+        position: absolute;
+        left: 50%;
+        top: 46%;
+        width: 20rem;
+        height: 20rem;
+        margin-left: -10rem;
+        margin-top: -10rem;
+        pointer-events: none;
+        opacity: 0.09;
+        animation: spinRing 95s linear infinite;
+        transition: opacity 0.35s ease, filter 0.35s ease;
+    }
+
+    .summon-ring-inner {
+        position: absolute;
+        left: 50%;
+        top: 46%;
+        width: 14.375rem;
+        height: 14.375rem;
+        margin-left: -7.1875rem;
+        margin-top: -7.1875rem;
+        pointer-events: none;
+        opacity: 0.06;
+        animation: spinRingReverse 65s linear infinite;
+        transition: opacity 0.35s ease, filter 0.35s ease;
+    }
+
+    .nexus-hero.summon-burst .summon-ring,
+    .nexus-hero.summon-burst .summon-ring-inner {
+        opacity: 0.72;
+        filter: drop-shadow(0 0 16px rgba(251, 191, 36, 0.85));
+    }
+
+    @keyframes spinRing {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+    }
+
+    @keyframes spinRingReverse {
+        from { transform: rotate(360deg); }
+        to { transform: rotate(0deg); }
+    }
+
+    /* Calm Ambient Floating Archetype Mini-Cards (No mouse-tracker tilt) */
+    .holo-card-slot {
+        position: absolute;
+        z-index: 15;
+    }
+
+    .holo-card-slot:hover {
+        z-index: 35;
+    }
+
+    .holo-card {
+        position: relative;
+        width: 3.5rem;
+        height: 4.875rem;
+        border-radius: 0.4375rem;
+        padding: 0.25rem;
+        background: linear-gradient(155deg, #2a2768 0%, #19183a 60%, #0f172a 100%);
+        border: 1px solid rgba(148, 163, 184, 0.32);
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.5);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: space-between;
+        overflow: hidden;
+        cursor: pointer;
+        text-decoration: none;
+        animation: cardFloat var(--dur, 10s) ease-in-out infinite;
+        animation-delay: var(--delay, 0s);
+        transition: border-color 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+    }
+
+    .holo-card::after {
+        content: '';
+        position: absolute;
+        inset: -40%;
+        background: linear-gradient(
+            115deg,
+            transparent 40%,
+            rgba(255, 255, 255, 0.14) 50%,
+            transparent 60%
+        );
+        transform: translateX(-85%) rotate(8deg);
+        animation: foilSweep 11s ease-in-out infinite;
+        animation-delay: var(--foil-delay, 0s);
+        pointer-events: none;
+    }
+
+    .holo-card:hover {
+        border-color: rgba(251, 191, 36, 0.75);
+        box-shadow: 0 12px 24px rgba(0, 0, 0, 0.65);
+        transform: translateY(-3px) scale(1.06) !important;
+    }
+
+    .holo-glint {
+        position: absolute;
+        top: 0.25rem;
+        right: 0.25rem;
+        width: 0.375rem;
+        height: 0.375rem;
+        border-radius: 9999px;
+        z-index: 3;
+    }
+
+    .holo-card-art {
+        width: 2.5rem;
+        height: 2.5rem;
+        border-radius: 0.3125rem;
+        background: #0b1020;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        padding: 0.1875rem;
+        margin-top: 0.125rem;
+    }
+
+    .holo-card-art svg,
+    .summon-emblem svg,
+    .spotlight-emblem svg {
+        width: 100%;
+        height: 100%;
+        display: block;
+    }
+
+    .holo-card-lines {
+        width: 100%;
+        padding: 0.1875rem 0.25rem;
+        border-radius: 0.1875rem;
+        background: rgba(15, 23, 42, 0.8);
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+    }
+
+    .holo-card-lines span:first-child {
+        height: 2px;
+        width: 75%;
+        background: rgba(203, 213, 225, 0.45);
+        border-radius: 2px;
+    }
+
+    .holo-card-lines span:last-child {
+        height: 2px;
+        width: 50%;
+        background: rgba(148, 163, 184, 0.3);
+        border-radius: 2px;
+    }
+
+    .holo-popover {
+        position: absolute;
+        top: calc(100% + 0.4375rem);
+        left: 50%;
+        transform: translate(-50%, 3px);
+        padding: 0.3125rem 0.625rem;
+        border-radius: 0.5rem;
+        background: #0f172a;
+        border: 1px solid rgba(71, 85, 105, 0.85);
+        box-shadow: 0 8px 20px rgba(0, 0, 0, 0.6);
+        white-space: nowrap;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 0.16s ease, transform 0.16s ease;
+        text-align: center;
+    }
+
+    .holo-card-slot:hover .holo-popover {
+        opacity: 1;
+        transform: translate(-50%, 0);
+    }
+
+    @keyframes cardFloat {
+        0%, 100% { transform: translateY(0px) rotate(var(--rot, 0deg)); }
+        50% { transform: translateY(-5px) rotate(var(--rot, 0deg)); }
+    }
+
+    @keyframes foilSweep {
+        0%, 55% { transform: translateX(-90%) rotate(8deg); }
+        80%, 100% { transform: translateX(90%) rotate(8deg); }
+    }
+
+    /* Showy 3D Perspective Card-Flip for Random Archetype Summon! */
+    @keyframes summonFlipIn {
+        0% {
+            opacity: 0;
+            transform: perspective(700px) rotateX(28deg) scale(0.92);
+        }
+        100% {
+            opacity: 1;
+            transform: perspective(700px) rotateX(0deg) scale(1);
+        }
+    }
+
+    .summon-preview-card {
+        animation: summonFlipIn 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    /* =====================================================================
+       FILTER CHIPS & CLEAN 1-ROW ALPHABET STRIP
+       ===================================================================== */
+    .quick-filter-chip {
+        flex-shrink: 0;
+        padding: 0.4375rem 0.875rem;
+        border-radius: 9999px;
+        font-size: 0.75rem;
+        font-weight: 600;
+        border: 1px solid rgba(55, 65, 81, 0.9);
+        background: #1f2937;
+        color: #d1d5db;
+        transition: all 0.2s ease;
+        cursor: pointer;
+    }
+
+    .quick-filter-chip:hover {
+        border-color: #6b7280;
+        color: #ffffff;
+    }
+
+    .quick-filter-chip.active {
+        background: #4f46e5;
+        border-color: rgba(129, 140, 248, 0.7);
+        color: #ffffff;
+        font-weight: 700;
+    }
+
+    .quick-filter-chip.active-recent {
+        background: #059669;
+        border-color: rgba(52, 211, 153, 0.7);
+        color: #ffffff;
+        font-weight: 700;
+    }
+
     .alphabet-nav {
-        background: rgba(30, 58, 138, 0.1);
-        border: 1px solid rgba(59, 130, 246, 0.3);
-        border-radius: 12px;
-        padding: 16px;
-        backdrop-filter: blur(10px);
+        padding: 0;
+        background: transparent;
+        border: 0;
     }
 
     .alphabet-btn {
-        background: rgba(17, 24, 39, 0.8);
-        border: 1px solid rgba(75, 85, 99, 0.5);
+        background: rgba(31, 41, 55, 0.75);
+        border: 1px solid rgba(55, 65, 81, 0.85);
         color: #d1d5db;
-        padding: 8px 12px;
-        border-radius: 6px;
+        padding: 0 0.625rem;
+        height: 2rem;
+        border-radius: 0.5rem;
+        font-size: 0.75rem;
         font-weight: 600;
-        transition: all 0.3s ease;
+        transition: all 0.2s ease;
         cursor: pointer;
-        min-width: 36px;
-        text-align: center;
+        min-width: 2rem;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
         flex-shrink: 0;
     }
 
     .alphabet-btn:hover {
-        background: rgba(59, 130, 246, 0.2);
-        border-color: rgba(59, 130, 246, 0.6);
+        background: rgba(55, 65, 81, 0.9);
+        border-color: rgba(99, 102, 241, 0.55);
         color: #ffffff;
-        transform: translateY(-1px);
-        box-shadow: 0 4px 8px rgba(59, 130, 246, 0.2);
     }
 
     .alphabet-btn.active {
         background: linear-gradient(135deg, #3b82f6, #1e40af);
-        border-color: #1e40af;
+        border-color: rgba(96, 165, 250, 0.75);
         color: #ffffff;
-        box-shadow: 0 4px 12px rgba(59, 130, 246, 0.4);
+        font-weight: 700;
+        box-shadow: 0 4px 12px rgba(59, 130, 246, 0.35);
     }
 
     .alphabet-btn.disabled {
-        opacity: 0.4;
+        opacity: 0.38;
         cursor: not-allowed;
         background: rgba(17, 24, 39, 0.4);
     }
 
     .alphabet-btn.disabled:hover {
         background: rgba(17, 24, 39, 0.4);
-        border-color: rgba(75, 85, 99, 0.3);
+        border-color: rgba(55, 65, 81, 0.5);
         color: #6b7280;
-        transform: none;
-        box-shadow: none;
     }
 
-    .tool-buttons {
-        display: contents;
-    }
-
-    /* Tool Link Button */
-    .tool-link {
-        display: inline-flex;
+    /* =====================================================================
+       CLEAN CENTERED ARCHETYPE CARDS (Desktop >= 768px)
+       ===================================================================== */
+    #archetype-grid .archetype-card {
+        position: relative;
+        padding: 1.25rem;
+        border-radius: 1rem;
+        display: flex;
+        flex-direction: column;
         align-items: center;
-        gap: 8px;
-        padding: 10px 18px;
-        background: linear-gradient(135deg, rgba(99, 102, 241, 0.15) 0%, rgba(139, 92, 246, 0.15) 100%);
-        border: 1px solid rgba(99, 102, 241, 0.4);
-        border-radius: 10px;
-        color: #a5b4fc;
-        font-size: 0.9rem;
+        text-align: center;
+    }
+
+    #archetype-grid .card-recent-dot {
+        display: block;
+        position: absolute;
+        top: 0.875rem;
+        right: 0.875rem;
+        width: 0.55rem;
+        height: 0.55rem;
+        border-radius: 9999px;
+        background: #34d399;
+        box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+    }
+
+    #archetype-grid .card-image {
+        width: 5rem;
+        height: 5rem;
+        padding: 0.625rem;
+        margin: 0 auto 0.75rem auto;
+    }
+
+    #archetype-grid .card-image svg {
+        width: 100%;
+        height: 100%;
+    }
+
+    #archetype-grid .card-image .icon-loading {
+        width: 44px !important;
+        height: 44px !important;
+        margin: 0 !important;
+    }
+
+    #archetype-grid .card-body {
+        width: 100%;
+        min-width: 0;
+    }
+
+    #archetype-grid .card-title {
+        font-size: 1.125rem;
+        line-height: 1.3;
+        margin-bottom: 0.15rem;
+        display: -webkit-box;
+        -webkit-line-clamp: 1;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+    }
+
+    #archetype-grid .card-meta {
+        font-size: 0.75rem;
         font-weight: 500;
-        text-decoration: none;
-        transition: all 0.3s ease;
+        margin-bottom: 0.5rem;
     }
 
-    .tool-link:hover {
-        background: linear-gradient(135deg, rgba(99, 102, 241, 0.25) 0%, rgba(139, 92, 246, 0.25) 100%);
-        border-color: rgba(99, 102, 241, 0.6);
-        color: #c7d2fe;
-        transform: translateY(-2px);
-        box-shadow: 0 4px 12px rgba(99, 102, 241, 0.2);
+    #archetype-grid .card-desc {
+        font-size: 0.75rem;
+        line-height: 1.5;
+        color: #9ca3af;
     }
 
-    .tool-link i {
-        font-size: 1rem;
-    }
-
-    .site-nav {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 0.75rem;
-        margin-bottom: 1.5rem;
-        padding: 0.625rem 1rem;
-        background: rgba(15, 23, 42, 0.6);
-        border: 1px solid rgba(99, 102, 241, 0.2);
-        border-radius: 0.875rem;
-        backdrop-filter: blur(10px);
-    }
-
-    .site-nav-links {
-        display: flex;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 0.5rem;
-    }
-
-    /* Mobile-only sub-elements inside archetype cards (hidden on desktop >= 768px) */
-    .card-recent-dot,
     .card-new-pill-inline,
-    .card-meta-mobile,
     .card-chevron {
         display: none;
     }
 
-    /* Spotlight SVG / image sizing */
-    .spotlight-emblem {
-        pointer-events: none;
+    /* Drawer & Sheet transitions */
+    .overlay-backdrop {
+        transition: opacity 0.22s ease;
     }
 
-    .spotlight-emblem svg,
-    .spotlight-emblem img {
-        width: 100%;
-        height: 100%;
-        display: block;
-        object-fit: contain;
+    .drawer-panel {
+        transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    #archetype-grid .card-image {
-        pointer-events: none;
+    .sheet-panel {
+        transition: transform 0.25s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
-    @media (min-width: 768px) {
-        #archetype-grid .archetype-card {
-            content-visibility: auto;
-            contain-intrinsic-size: auto 320px;
-        }
-    }
-
-    /* Mobile Drawer & Bottom Sheet transitions */
-    .mobile-overlay-backdrop {
-        transition: opacity 0.2s ease;
-    }
-
-    .mobile-drawer-panel {
-        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-        will-change: transform;
-    }
-
-    .mobile-sheet-panel {
-        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-        will-change: transform;
-    }
-
-    /* Ensure auth.js buttons fit cleanly inside the mobile drawer */
     #drawer-account-section [data-auth-bar] > div {
         width: 100%;
         justify-content: center;
     }
 
+    @media (prefers-reduced-motion: reduce) {
+        .summon-ring,
+        .summon-ring-inner,
+        .holo-card,
+        .holo-card::after {
+            animation: none !important;
+        }
+    }
+
     /* =====================================================================
-       MOBILE ARCHETYPE-FIRST LAYOUT (< 768px)
+       MOBILE ARCHETYPE-FIRST OVERRIDES (< 768px)
        ===================================================================== */
     @media (max-width: 767px) {
         body[data-page="index"] {
             padding: 0 0 2rem 0;
-            background-image: linear-gradient(180deg, #1a2333 0%, #111827 420px);
-            background-repeat: no-repeat;
         }
 
-        body[data-page="index"] .main-header,
-        body[data-page="index"] .site-nav {
+        .nexus-hero {
             display: none !important;
         }
 
@@ -267,11 +539,9 @@
             top: 0;
             z-index: 35;
             height: 54px;
-            background: linear-gradient(135deg, #1e1b4b 0%, #111827 100%);
+            background: linear-gradient(135deg, rgba(30, 27, 75, 0.97) 0%, rgba(17, 24, 39, 0.97) 100%);
             border-bottom: 1px solid rgba(99, 102, 241, 0.28);
-            transform: translateZ(0);
-            backface-visibility: hidden;
-            contain: layout style;
+            backdrop-filter: blur(12px);
         }
 
         .mobile-controls-dock {
@@ -281,130 +551,27 @@
             margin-left: -0.75rem;
             margin-right: -0.75rem;
             padding: 0.625rem 0.75rem 0.5rem;
-            background: #111827;
-            border-bottom: 1px solid #1f2937;
-            transform: translateZ(0);
-            backface-visibility: hidden;
-            contain: layout style;
+            background: rgba(17, 24, 39, 0.95);
+            border-bottom: 1px solid rgba(31, 41, 55, 0.95);
+            backdrop-filter: blur(12px);
         }
 
-        .alphabet-nav {
-            background: transparent;
-            border: 0;
-            border-radius: 0;
-            padding: 2px 0 0 0;
-            margin-bottom: 0 !important;
-            backdrop-filter: none;
-        }
-
-        .alphabet-nav-inner {
-            flex-wrap: nowrap !important;
-            justify-content: flex-start !important;
-            overflow-x: auto;
-            -webkit-overflow-scrolling: touch;
-            overscroll-behavior-x: contain;
-            gap: 0.25rem !important;
-            scrollbar-width: none;
-            -ms-overflow-style: none;
-        }
-
-        .alphabet-nav-inner::-webkit-scrollbar {
-            display: none;
+        .quick-filter-chip {
+            padding: 4px 10px;
+            background: rgba(31, 41, 55, 0.9);
         }
 
         .alphabet-btn {
             padding: 4px 8px;
-            font-size: 12px;
             min-width: 30px;
             height: 28px;
-            border-radius: 8px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-            touch-action: manipulation;
-            -webkit-tap-highlight-color: transparent;
-        }
-
-        .alphabet-btn:hover {
-            transform: none;
-            box-shadow: none;
-        }
-
-        /* Quick Filter Chips */
-        .mobile-filter-chip {
-            flex-shrink: 0;
-            padding: 4px 10px;
-            border-radius: 9999px;
-            font-size: 12px;
-            font-weight: 600;
-            border: 1px solid rgba(55, 65, 81, 0.9);
-            background: rgba(31, 41, 55, 0.9);
-            color: #d1d5db;
-            transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
-            touch-action: manipulation;
-            -webkit-tap-highlight-color: transparent;
-            cursor: pointer;
-        }
-
-        .mobile-filter-chip.active {
-            background: #4f46e5;
-            border-color: rgba(129, 140, 248, 0.7);
-            color: #ffffff;
-            font-weight: 700;
-        }
-
-        .mobile-filter-chip.active-recent {
-            background: #059669;
-            border-color: rgba(52, 211, 153, 0.7);
-            color: #ffffff;
-            font-weight: 700;
-        }
-
-        #recent-spotlight-track {
-            -webkit-overflow-scrolling: touch;
-            overscroll-behavior-x: contain;
-        }
-
-        /* Shared mobile card base overrides — flat compositing, content-visibility & zero hover thrash */
-        #archetype-grid .archetype-card {
-            box-shadow: none;
-            transition: none;
-            touch-action: manipulation;
-            -webkit-tap-highlight-color: transparent;
-            contain: layout style paint;
-            content-visibility: auto;
         }
 
         #archetype-grid .archetype-card:hover {
             transform: none;
-            box-shadow: none;
-            border-color: #374151;
         }
 
-        #archetype-grid .archetype-card:hover .card-image {
-            transform: none;
-            border-color: #4b5563;
-        }
-
-        #archetype-grid .archetype-card:active {
-            background-color: #263244;
-            border-color: rgba(99, 102, 241, 0.65);
-        }
-
-        #archetype-grid .card-image {
-            transition: none;
-        }
-
-        #archetype-grid .card-category-desktop,
-        #archetype-grid .card-recent-badge-desktop,
-        #archetype-grid .card-dates-desktop {
-            display: none !important;
-        }
-
-        /* -----------------------------------------------------------------
-           Mode 1: 2-Column Compact Emblem Grid (default on mobile)
-           ----------------------------------------------------------------- */
+        /* Mode 1: 2-Column Compact Emblem Grid (default on mobile) */
         #archetype-grid[data-mobile-view="grid"] {
             grid-template-columns: repeat(2, minmax(0, 1fr));
             gap: 0.625rem;
@@ -412,26 +579,12 @@
         }
 
         #archetype-grid[data-mobile-view="grid"] .archetype-card {
-            contain-intrinsic-size: auto 156px;
             padding: 0.75rem;
-            border-radius: 1rem;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            text-align: center;
-            position: relative;
         }
 
         #archetype-grid[data-mobile-view="grid"] .card-recent-dot {
-            display: block;
-            position: absolute;
             top: 0.625rem;
             right: 0.625rem;
-            width: 0.625rem;
-            height: 0.625rem;
-            border-radius: 9999px;
-            background: #34d399;
-            border: 1.5px solid rgba(167, 243, 208, 0.85);
         }
 
         #archetype-grid[data-mobile-view="grid"] .card-image {
@@ -441,56 +594,31 @@
             padding: 6px;
         }
 
-        #archetype-grid[data-mobile-view="grid"] .card-image svg,
-        #archetype-grid[data-mobile-view="grid"] .card-image img {
-            width: 100%;
-            height: 100%;
-            display: block;
-            object-fit: contain;
-        }
-
         #archetype-grid[data-mobile-view="grid"] .card-image .icon-loading {
             width: 36px !important;
             height: 36px !important;
-            margin: 0 !important;
-        }
-
-        #archetype-grid[data-mobile-view="grid"] .card-body {
-            width: 100%;
-            min-width: 0;
         }
 
         #archetype-grid[data-mobile-view="grid"] .card-title {
             font-size: 0.875rem;
             line-height: 1.25;
             margin-bottom: 0.125rem;
-            display: -webkit-box;
-            -webkit-line-clamp: 1;
-            -webkit-box-orient: vertical;
-            overflow: hidden;
         }
 
-        #archetype-grid[data-mobile-view="grid"] .card-meta-mobile {
-            display: block;
-            font-size: 0.75rem;
-            line-height: 1.25;
-            font-weight: 500;
+        #archetype-grid[data-mobile-view="grid"] .card-meta {
             margin-bottom: 0.35rem;
         }
 
         #archetype-grid[data-mobile-view="grid"] .card-desc {
-            font-size: 0.75rem;
             line-height: 1.35;
             color: rgba(209, 213, 219, 0.9);
             display: -webkit-box;
-            -webkit-line-clamp: 2;
+            -webkit-line-clamp: 3;
             -webkit-box-orient: vertical;
             overflow: hidden;
         }
 
-        /* -----------------------------------------------------------------
-           Mode 2: Compact List View (1-tap toggle on mobile)
-           ----------------------------------------------------------------- */
+        /* Mode 2: Compact List View on mobile */
         #archetype-grid[data-mobile-view="list"] {
             grid-template-columns: minmax(0, 1fr);
             gap: 0.5rem;
@@ -498,14 +626,16 @@
         }
 
         #archetype-grid[data-mobile-view="list"] .archetype-card {
-            contain-intrinsic-size: auto 68px;
             padding: 0.625rem 0.75rem;
             border-radius: 0.875rem;
-            display: flex;
             flex-direction: row;
             align-items: center;
             gap: 0.75rem;
             text-align: left;
+        }
+
+        #archetype-grid[data-mobile-view="list"] .card-recent-dot {
+            display: none;
         }
 
         #archetype-grid[data-mobile-view="list"] .card-image {
@@ -516,18 +646,9 @@
             flex-shrink: 0;
         }
 
-        #archetype-grid[data-mobile-view="list"] .card-image svg,
-        #archetype-grid[data-mobile-view="list"] .card-image img {
-            width: 100%;
-            height: 100%;
-            display: block;
-            object-fit: contain;
-        }
-
         #archetype-grid[data-mobile-view="list"] .card-image .icon-loading {
             width: 30px !important;
             height: 30px !important;
-            margin: 0 !important;
         }
 
         #archetype-grid[data-mobile-view="list"] .card-body {
@@ -544,18 +665,11 @@
             gap: 0.5rem;
         }
 
-        #archetype-grid[data-mobile-view="list"] .card-desc {
-            order: 2;
-        }
-
-        #archetype-grid[data-mobile-view="list"] .card-meta-mobile {
-            order: 3;
-        }
-
         #archetype-grid[data-mobile-view="list"] .card-title {
             font-size: 0.875rem;
             line-height: 1.25;
             margin-bottom: 0;
+            display: block;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
@@ -573,21 +687,19 @@
         }
 
         #archetype-grid[data-mobile-view="list"] .card-desc {
-            font-size: 0.75rem;
-            line-height: 1.35;
+            order: 2;
+            line-height: 1.4;
             color: #d1d5db;
             margin-top: 2px;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
+            display: block;
+            white-space: normal;
+            overflow: visible;
         }
 
-        #archetype-grid[data-mobile-view="list"] .card-meta-mobile {
-            display: block;
-            font-size: 0.75rem;
-            line-height: 1.25;
+        #archetype-grid[data-mobile-view="list"] .card-meta {
+            order: 3;
             color: #9ca3af !important;
-            margin-top: 2px;
+            margin: 2px 0 0 0;
         }
 
         #archetype-grid[data-mobile-view="list"] .card-chevron {
@@ -599,7 +711,7 @@
 </style>
 </head>
 
-<body class="p-4 md:p-8" data-page="index">
+<body class="p-4 md:px-8 md:py-6" data-page="index">
     <!-- ===================================================================
          COMPACT STICKY MOBILE APP BAR (< 768px)
          =================================================================== -->
@@ -619,8 +731,8 @@
         </a>
 
         <div class="flex items-center gap-1.5 shrink-0">
-            <button id="mobile-random-btn" type="button" title="Random Archetype" aria-label="Go to a random archetype"
-                class="w-9 h-9 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/35 flex items-center justify-center text-indigo-200 transition-colors">
+            <button id="mobile-random-btn" type="button" title="Random Archetype" aria-label="Summon a random archetype"
+                class="w-9 h-9 rounded-xl bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-400/35 flex items-center justify-center text-amber-300 transition-colors">
                 <i class="fas fa-dice text-sm"></i>
             </button>
 
@@ -639,246 +751,260 @@
         </div>
     </header>
 
-    <div class="container mx-auto px-3 md:px-0">
-        <!-- Desktop Hero Banner (>= 768px) -->
-        <header class="main-header hidden md:flex flex-col relative">
-            <!-- Floating Card Elements -->
-            <div class="floating-card"></div>
-            <div class="floating-card"></div>
-            <div class="floating-card"></div>
-            <div class="floating-card"></div>
+    <div class="max-w-6xl mx-auto px-3 md:px-0">
 
-            <!-- Energy Orbs -->
-            <div class="energy-orb"></div>
-            <div class="energy-orb"></div>
-            <div class="energy-orb"></div>
-            <div class="energy-orb"></div>
+        <!-- ===============================================================
+             CLEAN DESKTOP BANNER (>= 768px)
+             Calm ambient backdrop + context-driven cards + showy Random flip
+             =============================================================== -->
+        <header id="nexus-hero" class="nexus-hero hidden md:flex flex-col justify-between mb-6">
+            <div class="nexus-hero-clip">
+                <canvas id="hero-canvas" class="absolute inset-0 w-full h-full"></canvas>
 
-            <div class="header-content">
-                <h1 class="header-title">Yu-Gi-Oh! Archetype Nexus</h1>
-                <p class="header-subtitle">Your Central Hub for Archetype Introduction &amp; Analysis</p>
+                <!-- Arcane Summoning Rings (quiet at rest, bright gold flare on Random Summon!) -->
+                <svg class="summon-ring" viewBox="0 0 200 200" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="100" cy="100" r="92" stroke="#818cf8" stroke-width="0.8" stroke-dasharray="4 3" />
+                    <circle cx="100" cy="100" r="84" stroke="#fbbf24" stroke-width="0.6" stroke-opacity="0.7" />
+                    <polygon points="100,16 173,142 27,142" stroke="#6366f1" stroke-width="0.7" fill="none" />
+                    <polygon points="100,184 173,58 27,58" stroke="#818cf8" stroke-width="0.7" fill="none" />
+                    <circle cx="100" cy="16" r="3" fill="#fbbf24" />
+                    <circle cx="173" cy="142" r="3" fill="#38bdf8" />
+                    <circle cx="27" cy="142" r="3" fill="#c084fc" />
+                    <circle cx="100" cy="184" r="3" fill="#fbbf24" />
+                    <circle cx="173" cy="58" r="3" fill="#f472b6" />
+                    <circle cx="27" cy="58" r="3" fill="#34d399" />
+                </svg>
+
+                <svg class="summon-ring-inner" viewBox="0 0 200 200" fill="none" xmlns="http://www.w3.org/2000/svg">
+                    <circle cx="100" cy="100" r="76" stroke="#c7d2fe" stroke-width="0.9" stroke-dasharray="10 6" />
+                    <rect x="46" y="46" width="108" height="108" stroke="#fbbf24" stroke-width="0.6" transform="rotate(45 100 100)" />
+                    <rect x="46" y="46" width="108" height="108" stroke="#818cf8" stroke-width="0.6" />
+                </svg>
+
+                <!-- Soft dark center vignette for crisp title readability -->
+                <div class="absolute inset-0"
+                    style="background: radial-gradient(ellipse 44% 70% at 50% 48%, rgba(15, 20, 40, 0.8) 0%, transparent 100%);"></div>
+            </div>
+
+            <!-- 6 Context-Driven Floating Cards (Left = Recent guides, Right = Personal / Legacy revivals) -->
+            <div id="hero-holo-cards" class="hidden lg:block"></div>
+
+            <!-- Top Controls Row Inside Banner -->
+            <div class="relative z-20 px-6 pt-4 flex items-center justify-between gap-4">
+                <span id="desktop-deck-total" class="text-xs font-medium text-indigo-300/85">Yu-Gi-Oh! Archetype Database</span>
+
+                <div class="flex items-center gap-2">
+                    <button id="desktop-random-btn" type="button"
+                        class="px-3.5 py-1.5 rounded-xl bg-gray-950/65 hover:bg-indigo-500/35 border border-indigo-400/40 hover:border-amber-400/70 text-xs font-semibold text-indigo-100 flex items-center gap-1.5 backdrop-blur-sm transition-all">
+                        <i class="fas fa-dice text-amber-300 text-xs"></i>
+                        <span>Random</span>
+                    </button>
+
+                    <button id="desktop-account-btn" type="button"
+                        class="px-3 py-1.5 rounded-xl bg-gray-950/65 hover:bg-gray-800/85 border border-gray-700/80 text-xs font-semibold text-gray-200 backdrop-blur-sm transition-colors flex items-center gap-1.5">
+                        <span id="desktop-auth-dot" class="hidden w-2 h-2 rounded-full bg-emerald-400"></span>
+                        <span id="desktop-account-label">Sign in</span>
+                    </button>
+
+                    <button id="desktop-menu-btn" type="button" title="Navigation &amp; Tools" aria-label="Open navigation menu" aria-expanded="false"
+                        class="w-8 h-8 rounded-xl bg-gray-950/65 hover:bg-indigo-600/40 border border-gray-700/80 flex items-center justify-center text-gray-200 backdrop-blur-sm transition-colors">
+                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                            <path d="M4 7h16M4 12h16M4 17h16" />
+                        </svg>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Center Stage: Clean Title OR Showy 3D-Flipping Random Summon Card -->
+            <div class="relative z-20 px-6 py-3 flex-1 flex items-center justify-center">
+                <div id="hero-default-stage" class="text-center">
+                    <h1 class="text-3xl lg:text-4xl font-extrabold text-white tracking-tight"
+                        style="text-shadow: 0 2px 16px rgba(0, 0, 0, 0.5);">
+                        Yu-Gi-Oh! Archetype Nexus
+                    </h1>
+                    <p class="text-sm text-indigo-200/80 mt-1">
+                        Deck breakdowns, engine-checked combos, and support timelines
+                    </p>
+                </div>
+
+                <!-- Showy Inline Summon & Preview Stage -->
+                <div id="hero-summon-stage" class="hidden w-full max-w-2xl mx-auto"></div>
+            </div>
+
+            <!-- Grounded Editorial Footer Bar Inside Banner (Populated from updates.json) -->
+            <div class="relative z-20 px-6 py-2.5 bg-gray-950/55 border-t border-white/10 rounded-b-2xl flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div id="hero-updates-links" class="flex flex-wrap items-center gap-x-2 gap-y-1 text-gray-400">
+                    <span>Latest guides:</span>
+                    <a href="pages/Updates.html" class="text-gray-200 hover:text-white font-semibold underline decoration-gray-600 hover:decoration-gray-300 underline-offset-2">Browse recent additions</a>
+                </div>
+                <a href="pages/Updates.html"
+                    class="text-gray-400 hover:text-gray-200 underline decoration-gray-700 hover:decoration-gray-400 underline-offset-2">
+                    Changelog
+                </a>
             </div>
         </header>
 
-        <!-- Desktop Site Nav Strip (>= 768px) -->
-        <nav class="site-nav hidden md:flex">
-            <div class="site-nav-links">
-                <!-- Box-shadow is inline: output.css has no compiled amber shadow utility. -->
-                <a href="pages/Beginners-Guide.html"
-                    style="background: linear-gradient(to right, #f59e0b, #d97706); box-shadow: 0 0 20px rgba(245,158,11,0.5);"
-                    class="flex items-center gap-2 px-4 py-2.5 border border-white/20 rounded-xl text-white font-bold transition-all transform hover:-translate-y-1 hover:scale-105 group">
-                    <i class="fas fa-graduation-cap text-lg group-hover:rotate-12 transition-transform"></i>
-                    <span class="font-bold tracking-wide text-xs whitespace-nowrap drop-shadow-md">NEW? START HERE</span>
-                </a>
-                <a href="https://discord.com/channels/1462487236233924731/" target="_blank" rel="noopener"
-                    style="background: linear-gradient(to right, #5865F2, #4752C4);"
-                    class="flex items-center gap-2 px-4 py-2.5 shadow-[0_0_20px_rgba(88,101,242,0.5)] border border-white/20 rounded-xl text-white font-bold transition-all transform hover:-translate-y-1 hover:scale-105 group hover:shadow-[0_0_30px_rgba(88,101,242,0.8)]">
-                    <i class="fab fa-discord text-lg group-hover:rotate-12 transition-transform"></i>
-                    <span class="font-bold tracking-wide text-xs whitespace-nowrap drop-shadow-md">JOIN DISCORD</span>
-                </a>
-                <a href="pages/Updates.html"
-                    style="background: linear-gradient(to right, #10b981, #059669);"
-                    class="flex items-center gap-2 px-4 py-2.5 shadow-[0_0_20px_rgba(16,185,129,0.5)] border border-white/20 rounded-xl text-white font-bold transition-all transform hover:-translate-y-1 hover:scale-105 group hover:shadow-[0_0_30px_rgba(16,185,129,0.8)]">
-                    <i class="fas fa-newspaper text-lg group-hover:rotate-12 transition-transform"></i>
-                    <span class="font-bold tracking-wide text-xs whitespace-nowrap drop-shadow-md">UPDATES</span>
-                </a>
-                <a href="pages/Banlist.html"
-                    style="background: linear-gradient(to right, #ef4444, #b91c1c);"
-                    class="flex items-center gap-2 px-4 py-2.5 shadow-[0_0_20px_rgba(239,68,68,0.5)] border border-white/20 rounded-xl text-white font-bold transition-all transform hover:-translate-y-1 hover:scale-105 group hover:shadow-[0_0_30px_rgba(239,68,68,0.8)]">
-                    <i class="fas fa-ban text-lg group-hover:rotate-12 transition-transform"></i>
-                    <span class="font-bold tracking-wide text-xs whitespace-nowrap drop-shadow-md">BANLIST</span>
-                </a>
-            </div>
-            <!-- Auth chip / login button — rendered by auth.js -->
-            <div data-auth-bar data-auth-index="true"></div>
-        </nav>
+        <!-- ===============================================================
+             ARCHETYPE BROWSER (Front & center on both Desktop & Mobile)
+             =============================================================== -->
+        <div class="mb-8">
+            <!-- Controls Dock (Sticky on mobile, clean unboxed rows on desktop) -->
+            <div id="mobile-controls-dock" class="mobile-controls-dock flex flex-col gap-2 md:gap-5">
 
-        <!-- Responsive Flex Wrapper: Archetypes come FIRST on mobile, SEO accordions come FIRST on desktop -->
-        <div class="flex flex-col">
-
-            <!-- ===============================================================
-                 ARCHETYPE BROWSER (order-1 on mobile, order-3 on desktop)
-                 =============================================================== -->
-            <div class="order-1 md:order-3 mb-6 md:mb-8">
-                <!-- Controls Dock (Sticky on mobile, normal flow on desktop) -->
-                <div id="mobile-controls-dock" class="mobile-controls-dock flex flex-col gap-2 md:gap-0">
-
-                    <!-- Alphabet Navigation (Row 3 inside mobile dock, Row 1 on desktop) -->
-                    <div class="alphabet-nav order-3 md:order-1 mb-6">
-                        <div class="alphabet-nav-inner flex flex-wrap justify-center gap-1 sm:gap-2">
-                            <button class="alphabet-btn active" data-letter="all">All</button>
-                            <button class="alphabet-btn" data-letter="a">A</button>
-                            <button class="alphabet-btn" data-letter="b">B</button>
-                            <button class="alphabet-btn" data-letter="c">C</button>
-                            <button class="alphabet-btn" data-letter="d">D</button>
-                            <button class="alphabet-btn" data-letter="e">E</button>
-                            <button class="alphabet-btn" data-letter="f">F</button>
-                            <button class="alphabet-btn" data-letter="g">G</button>
-                            <button class="alphabet-btn" data-letter="h">H</button>
-                            <button class="alphabet-btn" data-letter="i">I</button>
-                            <button class="alphabet-btn" data-letter="j">J</button>
-                            <button class="alphabet-btn" data-letter="k">K</button>
-                            <button class="alphabet-btn" data-letter="l">L</button>
-                            <button class="alphabet-btn" data-letter="m">M</button>
-                            <button class="alphabet-btn" data-letter="n">N</button>
-                            <button class="alphabet-btn" data-letter="o">O</button>
-                            <button class="alphabet-btn" data-letter="p">P</button>
-                            <button class="alphabet-btn" data-letter="q">Q</button>
-                            <button class="alphabet-btn" data-letter="r">R</button>
-                            <button class="alphabet-btn" data-letter="s">S</button>
-                            <button class="alphabet-btn" data-letter="t">T</button>
-                            <button class="alphabet-btn" data-letter="u">U</button>
-                            <button class="alphabet-btn" data-letter="v">V</button>
-                            <button class="alphabet-btn" data-letter="w">W</button>
-                            <button class="alphabet-btn" data-letter="x">X</button>
-                            <button class="alphabet-btn" data-letter="y">Y</button>
-                            <button class="alphabet-btn" data-letter="z">Z</button>
-                        </div>
-                    </div>
-
-                    <!-- Desktop Counter -->
-                    <div class="hidden md:block md:order-2 text-center mb-4">
-                        <p id="archetype-counter" class="text-lg text-gray-400"></p>
-                    </div>
-
-                    <!-- Search + Mobile Quick Pills + Desktop Filter Row -->
-                    <div class="order-1 md:order-3 flex flex-col gap-2 md:gap-4">
+                <!-- Row 1: Search + Filter Pills + Sort -->
+                <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-2 md:gap-4">
+                    <div class="flex flex-col md:flex-row md:items-center gap-2 md:gap-3 flex-1">
                         <!-- Shared Search Input -->
                         <div class="relative w-full md:w-80">
                             <input type="text" id="search-input" placeholder="Search archetypes &amp; series..."
-                                class="themed-input text-white text-sm md:text-base py-2 pl-9 pr-9 rounded-xl md:rounded-md w-full">
-                            <i class="fas fa-search absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400 text-sm"></i>
+                                class="themed-input text-white text-sm py-2 md:py-2.5 pl-9 md:pl-10 pr-9 rounded-xl w-full">
+                            <i class="fas fa-search absolute left-3 md:left-3.5 top-1/2 transform -translate-y-1/2 text-gray-400 text-sm"></i>
                             <button id="search-clear-btn" type="button" aria-label="Clear search"
                                 class="hidden absolute right-2.5 top-1/2 transform -translate-y-1/2 w-6 h-6 rounded-full bg-gray-700 hover:bg-gray-600 text-gray-200 text-xs flex items-center justify-center">
                                 &times;
                             </button>
                         </div>
 
-                        <!-- Mobile Quick Filter Chips + Pinned Sort Trigger (< 768px) -->
-                        <div class="flex md:hidden items-center gap-1.5 pb-0.5">
+                        <!-- Quick Filter Pills + Mobile Sort Trigger -->
+                        <div class="flex items-center gap-1.5 pb-0.5 md:pb-0">
                             <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0">
-                                <button type="button" data-quick-filter="all" class="mobile-filter-chip active">All</button>
-                                <button type="button" data-quick-filter="recent" class="mobile-filter-chip">&#10022; New</button>
-                                <button type="button" data-quick-filter="archetypes" class="mobile-filter-chip">Archetypes</button>
-                                <button type="button" data-quick-filter="series" class="mobile-filter-chip">Series</button>
+                                <button type="button" data-quick-filter="all" class="quick-filter-chip active">All</button>
+                                <button type="button" data-quick-filter="recent" class="quick-filter-chip">
+                                    <span class="md:hidden">New</span>
+                                    <span class="hidden md:inline">Recent Support</span>
+                                </button>
+                                <button type="button" data-quick-filter="archetypes" class="quick-filter-chip">Archetypes</button>
+                                <button type="button" data-quick-filter="series" class="quick-filter-chip">Series</button>
                             </div>
                             <button type="button" id="mobile-sort-btn"
-                                class="shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold bg-gray-800 hover:bg-gray-700 text-indigo-200 border border-indigo-400/40 flex items-center gap-1">
+                                class="md:hidden shrink-0 px-2.5 py-1 rounded-full text-xs font-semibold bg-gray-800 hover:bg-gray-700 text-indigo-200 border border-indigo-400/40 flex items-center gap-1">
                                 <span id="mobile-sort-label">Sort: A&ndash;Z</span>
                                 <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
                                     <path d="M6 9l6 6 6-6" />
                                 </svg>
                             </button>
                         </div>
-
-                        <!-- Desktop Category, Sort & Tool Buttons (>= 768px) -->
-                        <div class="hidden md:flex flex-row gap-4 items-center flex-wrap">
-                            <div class="flex items-center">
-                                <label for="category-filter" class="text-white mr-2 whitespace-nowrap">Category:</label>
-                                <select id="category-filter" class="themed-input text-white p-2 rounded-md">
-                                    <option value="all">All</option>
-                                    <option value="archetypes">Archetypes</option>
-                                    <option value="series">Series</option>
-                                </select>
-                            </div>
-                            <div class="flex items-center">
-                                <label for="sort-by" class="text-white mr-2 whitespace-nowrap">Sort by:</label>
-                                <select id="sort-by" class="themed-input text-white p-2 rounded-md">
-                                    <option value="az">Name (A-Z)</option>
-                                    <option value="za">Name (Z-A)</option>
-                                    <option value="firstAsc">Release Date / Year (Earliest)</option>
-                                    <option value="firstDesc">Release Date / Year (Latest)</option>
-                                    <option value="latestAsc">Support (Oldest)</option>
-                                    <option value="latestDesc">Support (Newest)</option>
-                                </select>
-                            </div>
-                            <div class="tool-buttons">
-                                <button id="random-archetype-btn" type="button" class="tool-link" title="Go to a random archetype">
-                                    <i class="fas fa-dice"></i>
-                                    Random Archetype
-                                </button>
-                                <a href="pages/Replay-Analyzer.html" class="tool-link" title="Analyze replay statistics">
-                                    <i class="fas fa-chart-line"></i>
-                                    Analyze Replay
-                                </a>
-                                <a href="pages/Replay-Converter.html" class="tool-link" title="Convert replay to PDF">
-                                    <i class="fas fa-file-pdf"></i>
-                                    Convert Replay to PDF
-                                </a>
-                                <a href="pages/My-Replays.html" class="tool-link" title="View your account"
-                                    id="my-replays-link" style="display:none;">
-                                    <i class="fas fa-user-circle"></i>
-                                    My Account
-                                </a>
-                            </div>
-                        </div>
                     </div>
-                </div>
 
-                <!-- Mobile "Recently Supported" Horizontal Spotlight (< 768px) -->
-                <section id="recent-spotlight-section" class="hidden md:hidden mt-3 mb-3 space-y-2">
-                    <div class="flex items-center justify-between px-0.5">
-                        <div class="flex items-center gap-1.5">
-                            <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-                            <h2 class="text-xs font-bold uppercase tracking-wider text-emerald-300">Recently Supported</h2>
-                        </div>
-                        <button type="button" id="recent-see-all-btn" class="text-xs font-semibold text-indigo-300 hover:text-indigo-200">
-                            See all &rarr;
-                        </button>
-                    </div>
-                    <div id="recent-spotlight-track" class="flex gap-2.5 overflow-x-auto no-scrollbar pb-1"></div>
-                </section>
-
-                <!-- Mobile Catalog Header: Count + Reset + 2-Col Grid / Compact List Toggle (< 768px) -->
-                <div class="flex md:hidden items-center justify-between mt-3 px-0.5">
-                    <div class="flex items-center gap-2 min-w-0">
-                        <span id="mobile-archetype-counter" class="text-xs font-semibold text-gray-300 truncate"></span>
-                        <button type="button" id="mobile-reset-filters" class="hidden text-xs font-semibold text-indigo-400 hover:text-indigo-300">
+                    <!-- Desktop Counter + Reset + Sort Dropdown (>= 768px) -->
+                    <div class="hidden md:flex items-center gap-2.5 shrink-0">
+                        <span id="archetype-counter" class="text-xs text-gray-400"></span>
+                        <button type="button" id="desktop-reset-filters" class="hidden text-xs font-semibold text-indigo-400 hover:text-indigo-300">
                             Reset
                         </button>
-                    </div>
-                    <div class="inline-flex rounded-lg p-0.5 bg-gray-900 border border-gray-700 shrink-0" role="group" aria-label="Card layout">
-                        <button type="button" id="mobile-view-grid" title="2-Column Grid" aria-label="2-Column Grid"
-                            class="p-1.5 rounded-md transition-colors bg-indigo-600 text-white">
-                            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
-                                <rect x="3" y="3" width="8" height="8" rx="1.5" />
-                                <rect x="13" y="3" width="8" height="8" rx="1.5" />
-                                <rect x="3" y="13" width="8" height="8" rx="1.5" />
-                                <rect x="13" y="13" width="8" height="8" rx="1.5" />
-                            </svg>
-                        </button>
-                        <button type="button" id="mobile-view-list" title="Compact List" aria-label="Compact List"
-                            class="p-1.5 rounded-md transition-colors text-gray-400 hover:text-white">
-                            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
-                                <path d="M4 6h16M4 12h16M4 18h16" />
-                            </svg>
-                        </button>
+                        <label for="sort-by" class="sr-only">Sort archetypes</label>
+                        <select id="sort-by" class="themed-input text-gray-200 text-xs font-semibold px-3.5 py-2.5 rounded-xl cursor-pointer">
+                            <option value="az">Sort: Name (A&ndash;Z)</option>
+                            <option value="za">Sort: Name (Z&ndash;A)</option>
+                            <option value="latestDesc">Sort: Support (Newest)</option>
+                            <option value="firstDesc">Sort: Release (Latest)</option>
+                            <option value="firstAsc">Sort: Release (Earliest)</option>
+                            <option value="latestAsc">Sort: Support (Oldest)</option>
+                        </select>
                     </div>
                 </div>
 
-                <!-- Loading Indicator -->
-                <div id="loading-indicator" class="text-center py-8">
-                    <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-white"></div>
-                    <p class="text-white mt-2">Loading archetypes...</p>
+                <!-- Row 2: Clean Single-Row Alphabet Strip -->
+                <div class="alphabet-nav">
+                    <div class="alphabet-nav-inner flex items-center justify-between gap-1 overflow-x-auto no-scrollbar pb-0.5">
+                        <button class="alphabet-btn active" data-letter="all">All</button>
+                        <button class="alphabet-btn" data-letter="a">A</button>
+                        <button class="alphabet-btn" data-letter="b">B</button>
+                        <button class="alphabet-btn" data-letter="c">C</button>
+                        <button class="alphabet-btn" data-letter="d">D</button>
+                        <button class="alphabet-btn" data-letter="e">E</button>
+                        <button class="alphabet-btn" data-letter="f">F</button>
+                        <button class="alphabet-btn" data-letter="g">G</button>
+                        <button class="alphabet-btn" data-letter="h">H</button>
+                        <button class="alphabet-btn" data-letter="i">I</button>
+                        <button class="alphabet-btn" data-letter="j">J</button>
+                        <button class="alphabet-btn" data-letter="k">K</button>
+                        <button class="alphabet-btn" data-letter="l">L</button>
+                        <button class="alphabet-btn" data-letter="m">M</button>
+                        <button class="alphabet-btn" data-letter="n">N</button>
+                        <button class="alphabet-btn" data-letter="o">O</button>
+                        <button class="alphabet-btn" data-letter="p">P</button>
+                        <button class="alphabet-btn" data-letter="q">Q</button>
+                        <button class="alphabet-btn" data-letter="r">R</button>
+                        <button class="alphabet-btn" data-letter="s">S</button>
+                        <button class="alphabet-btn" data-letter="t">T</button>
+                        <button class="alphabet-btn" data-letter="u">U</button>
+                        <button class="alphabet-btn" data-letter="v">V</button>
+                        <button class="alphabet-btn" data-letter="w">W</button>
+                        <button class="alphabet-btn" data-letter="x">X</button>
+                        <button class="alphabet-btn" data-letter="y">Y</button>
+                        <button class="alphabet-btn" data-letter="z">Z</button>
+                    </div>
                 </div>
+            </div>
 
-                <div id="archetype-grid" data-mobile-view="grid"
-                    class="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 md:gap-8 mt-3 md:mt-8 hidden">
+            <!-- Mobile "Recently Supported" Horizontal Spotlight (< 768px) -->
+            <section id="recent-spotlight-section" class="hidden md:hidden mt-3 mb-3 space-y-2">
+                <div class="flex items-center justify-between px-0.5">
+                    <div class="flex items-center gap-1.5">
+                        <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+                        <h2 class="text-xs font-bold uppercase tracking-wider text-emerald-300">Recently Supported</h2>
+                    </div>
+                    <button type="button" id="recent-see-all-btn" class="text-xs font-semibold text-indigo-300 hover:text-indigo-200">
+                        See all &rarr;
+                    </button>
                 </div>
+                <div id="recent-spotlight-track" class="flex gap-2.5 overflow-x-auto no-scrollbar pb-1"></div>
+            </section>
 
-                <!-- Load More Button -->
-                <div id="load-more-container" class="text-center mt-5 md:mt-8 hidden">
-                    <button id="load-more-btn" type="button"
-                        class="themed-input w-full md:w-auto px-6 py-3 text-sm md:text-base font-semibold text-white rounded-xl md:rounded-md hover:bg-opacity-80 transition-all">
-                        Load More Archetypes
+            <!-- Mobile Catalog Header: Count + Reset + 2-Col Grid / Compact List Toggle (< 768px) -->
+            <div class="flex md:hidden items-center justify-between mt-3 px-0.5">
+                <div class="flex items-center gap-2 min-w-0">
+                    <span id="mobile-archetype-counter" class="text-xs font-semibold text-gray-300 truncate"></span>
+                    <button type="button" id="mobile-reset-filters" class="hidden text-xs font-semibold text-indigo-400 hover:text-indigo-300">
+                        Reset
+                    </button>
+                </div>
+                <div class="inline-flex rounded-lg p-0.5 bg-gray-900 border border-gray-700 shrink-0" role="group" aria-label="Card layout">
+                    <button type="button" id="mobile-view-grid" title="2-Column Grid" aria-label="2-Column Grid"
+                        class="p-1.5 rounded-md transition-colors bg-indigo-600 text-white">
+                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor">
+                            <rect x="3" y="3" width="8" height="8" rx="1.5" />
+                            <rect x="13" y="3" width="8" height="8" rx="1.5" />
+                            <rect x="3" y="13" width="8" height="8" rx="1.5" />
+                            <rect x="13" y="13" width="8" height="8" rx="1.5" />
+                        </svg>
+                    </button>
+                    <button type="button" id="mobile-view-list" title="Compact List" aria-label="Compact List"
+                        class="p-1.5 rounded-md transition-colors text-gray-400 hover:text-white">
+                        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                            <path d="M4 6h16M4 12h16M4 18h16" />
+                        </svg>
                     </button>
                 </div>
             </div>
 
-            <!-- ===============================================================
-                 MOBILE BEGINNER'S GUIDE BANNER (order-2, mobile only)
-                 =============================================================== -->
-            <div class="order-2 md:hidden pt-4 mb-3 border-t border-gray-800">
+            <!-- Loading Indicator -->
+            <div id="loading-indicator" class="text-center py-8">
+                <div class="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-white"></div>
+                <p class="text-white mt-2">Loading archetypes...</p>
+            </div>
+
+            <!-- Archetype Grid -->
+            <div id="archetype-grid" data-mobile-view="grid"
+                class="grid grid-cols-2 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 md:gap-6 mt-3 md:mt-6 hidden">
+            </div>
+
+            <!-- Load More Button -->
+            <div id="load-more-container" class="text-center mt-5 md:mt-8 hidden">
+                <button id="load-more-btn" type="button"
+                    class="themed-input w-full md:w-auto px-6 py-2.5 text-xs md:text-sm font-semibold text-gray-200 rounded-xl hover:bg-gray-700 transition-all">
+                    Load More Archetypes
+                </button>
+            </div>
+        </div>
+
+        <!-- ===============================================================
+             QUIET FOOTER SECTION (Below the Archetype Catalog)
+             =============================================================== -->
+        <footer class="pt-6 md:pt-8 border-t border-gray-800/80 space-y-3">
+            <!-- Mobile Beginner's Guide Slim Banner -->
+            <div class="md:hidden">
                 <a href="pages/Beginners-Guide.html"
                     style="background: linear-gradient(135deg, rgba(245,158,11,0.14), rgba(180,83,9,0.08));"
                     class="w-full p-3 rounded-xl border border-amber-500/35 hover:border-amber-400/60 flex items-center justify-between gap-3 no-underline transition-colors">
@@ -895,35 +1021,20 @@
                 </a>
             </div>
 
-            <!-- ===============================================================
-                 ABOUT SECTION (order-3 on mobile below grid, order-1 on desktop)
-                 =============================================================== -->
+            <!-- About Section (Collapsible) -->
             <details
-                class="order-3 md:order-1 mb-3 md:mb-6 rounded-xl md:rounded-2xl bg-gray-900 md:bg-gradient-to-br md:from-gray-900/80 md:via-gray-800/60 md:to-gray-900/80 border border-blue-500/30 md:backdrop-blur-md md:shadow-lg md:shadow-blue-900/20 group overflow-hidden">
+                class="rounded-xl md:rounded-2xl bg-gray-900/70 border border-blue-500/25 backdrop-blur-md group overflow-hidden">
                 <summary
-                    class="px-3.5 py-3 md:p-5 cursor-pointer list-none flex items-center gap-3 md:gap-4 hover:bg-blue-900/20 transition-all duration-300">
-                    <div
-                        class="hidden md:flex flex-shrink-0 w-12 h-12 rounded-xl bg-gradient-to-br from-blue-600 to-blue-800 items-center justify-center shadow-lg shadow-blue-600/30">
-                        <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
-                        </svg>
-                    </div>
-                    <div class="flex-grow min-w-0">
-                        <h2 class="text-xs md:text-2xl font-semibold md:font-bold text-gray-200 md:text-white group-hover:text-blue-300 transition-colors">
-                            What is a Yu-Gi-Oh! Archetype?</h2>
-                        <p class="hidden md:block text-sm text-gray-400 mt-1">Learn about archetypes and how to use this site</p>
-                    </div>
-                    <div
-                        class="flex-shrink-0 w-7 h-7 md:w-10 md:h-10 rounded-full bg-gray-800/80 border border-gray-600/50 flex items-center justify-center group-hover:border-blue-500/50 transition-colors">
-                        <svg class="w-4 h-4 md:w-5 md:h-5 text-gray-400 group-hover:text-blue-400 transform transition-transform duration-300 group-open:rotate-180"
-                            fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-                        </svg>
-                    </div>
+                    class="px-4 py-3.5 md:px-5 md:py-4 cursor-pointer list-none flex items-center justify-between gap-3 hover:bg-blue-950/20 transition-colors">
+                    <h2 class="text-xs md:text-sm font-semibold text-gray-200 group-hover:text-blue-300 transition-colors">
+                        What is a Yu-Gi-Oh! Archetype?</h2>
+                    <svg class="w-4 h-4 text-gray-400 group-hover:text-blue-400 transform transition-transform duration-300 group-open:rotate-180 shrink-0"
+                        fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                    </svg>
                 </summary>
-                <div class="px-4 py-4 md:px-5 md:py-8 border-t border-gray-700/50">
-                    <div class="text-xs md:text-base text-gray-300 space-y-4 md:space-y-5 leading-relaxed max-w-4xl">
+                <div class="px-4 py-4 md:px-5 md:pb-6 md:pt-3 border-t border-gray-800">
+                    <div class="text-xs md:text-sm text-gray-300 space-y-4 leading-relaxed max-w-4xl">
                         <p>
                             Brand new to the game? Start with the <a href="pages/Beginners-Guide.html"
                                 class="text-blue-400 hover:text-blue-300 underline decoration-blue-400/50 hover:decoration-blue-300 font-semibold">Beginner's
@@ -968,7 +1079,7 @@
                             Right now, that's <a id="newest-support-link"
                                 href="#"
                                 class="text-blue-400 hover:text-blue-300 underline decoration-blue-400/50 hover:decoration-blue-300 font-semibold"><span
-                                    id="newest-support-name">loading...</span></a>. Above on mobile (or below on desktop), you can search by name, filter
+                                    id="newest-support-name">loading...</span></a>. Above, you can search by name, filter
                             by archetype or series, or browse the alphabet index — whatever gets you to the page you
                             need fastest.
                         </p>
@@ -976,35 +1087,20 @@
                 </div>
             </details>
 
-            <!-- ===============================================================
-                 PLAYSTYLES SECTION (order-4 on mobile below grid, order-2 on desktop)
-                 =============================================================== -->
+            <!-- Playstyles Section (Collapsible) -->
             <details
-                class="order-4 md:order-2 mb-4 md:mb-6 rounded-xl md:rounded-2xl bg-gray-900 md:bg-gradient-to-br md:from-gray-900/80 md:via-gray-800/60 md:to-gray-900/80 border border-purple-500/30 md:backdrop-blur-md md:shadow-lg md:shadow-purple-900/20 group overflow-hidden">
+                class="rounded-xl md:rounded-2xl bg-gray-900/70 border border-purple-500/25 backdrop-blur-md group overflow-hidden">
                 <summary
-                    class="px-3.5 py-3 md:p-5 cursor-pointer list-none flex items-center gap-3 md:gap-4 hover:bg-purple-900/20 transition-all duration-300">
-                    <div
-                        class="hidden md:flex flex-shrink-0 w-12 h-12 rounded-xl bg-gradient-to-br from-purple-600 to-purple-800 items-center justify-center shadow-lg shadow-purple-600/30">
-                        <svg class="w-6 h-6 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                d="M19.428 15.428a2 2 0 00-1.022-.547l-2.387-.477a6 6 0 00-3.86.517l-.318.158a6 6 0 01-3.86.517L6.05 15.21a2 2 0 00-1.806.547M8 4h8l-1 1v5.172a2 2 0 00.586 1.414l5 5c1.26 1.26.367 3.414-1.415 3.414H4.828c-1.782 0-2.674-2.154-1.414-3.414l5-5A2 2 0 009 10.172V5L8 4z"></path>
-                        </svg>
-                    </div>
-                    <div class="flex-grow min-w-0">
-                        <h2 class="text-xs md:text-2xl font-semibold md:font-bold text-gray-200 md:text-white group-hover:text-purple-300 transition-colors">
-                            Explore Playstyles, Mechanics, &amp; Formats</h2>
-                        <p class="hidden md:block text-sm text-gray-400 mt-1">Discover decks by playstyle, generic engines, and legacy support</p>
-                    </div>
-                    <div
-                        class="flex-shrink-0 w-7 h-7 md:w-10 md:h-10 rounded-full bg-gray-800/80 border border-gray-600/50 flex items-center justify-center group-hover:border-purple-500/50 transition-colors">
-                        <svg class="w-4 h-4 md:w-5 md:h-5 text-gray-400 group-hover:text-purple-400 transform transition-transform duration-300 group-open:rotate-180"
-                            fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-                        </svg>
-                    </div>
+                    class="px-4 py-3.5 md:px-5 md:py-4 cursor-pointer list-none flex items-center justify-between gap-3 hover:bg-purple-950/20 transition-colors">
+                    <h2 class="text-xs md:text-sm font-semibold text-gray-200 group-hover:text-purple-300 transition-colors">
+                        Explore Playstyles, Mechanics, &amp; Formats</h2>
+                    <svg class="w-4 h-4 text-gray-400 group-hover:text-purple-400 transform transition-transform duration-300 group-open:rotate-180 shrink-0"
+                        fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                    </svg>
                 </summary>
-                <div class="px-4 py-4 md:px-5 md:py-8 border-t border-gray-700/50">
-                    <div class="text-xs md:text-base text-gray-300 space-y-4 md:space-y-5 leading-relaxed max-w-4xl">
+                <div class="px-4 py-4 md:px-5 md:pb-6 md:pt-3 border-t border-gray-800">
+                    <div class="text-xs md:text-sm text-gray-300 space-y-4 leading-relaxed max-w-4xl">
                         <p>
                             Two decks can look identical on paper and play nothing alike. Some archetypes grind out
                             games with traps and disruption, others swing for a huge board on turn one, and others sit
@@ -1031,32 +1127,31 @@
                     </div>
                 </div>
             </details>
-
-        </div>
+        </footer>
     </div>
 
     <!-- ===================================================================
-         MOBILE SLIDE-OVER NAVIGATION DRAWER (< 768px)
+         SHARED SLIDE-OVER NAVIGATION & TOOLS DRAWER (Desktop & Mobile)
          =================================================================== -->
-    <div id="mobile-drawer-overlay" style="z-index: 99998;" class="hidden md:hidden fixed inset-0" role="dialog" aria-modal="true" aria-label="Navigation and tools">
-        <div id="mobile-drawer-backdrop" class="mobile-overlay-backdrop absolute inset-0 bg-black/75 opacity-0"></div>
-        <aside id="mobile-drawer-panel"
-            class="mobile-drawer-panel absolute top-0 right-0 bottom-0 w-[300px] max-w-[85vw] bg-[#0f172a] border-l border-indigo-500/30 shadow-2xl flex flex-col translate-x-full">
-            <div class="px-4 py-3.5 border-b border-gray-800 flex items-center justify-between">
+    <div id="site-drawer-overlay" style="z-index: 99998;" class="hidden fixed inset-0" role="dialog" aria-modal="true" aria-label="Navigation and tools">
+        <div id="site-drawer-backdrop" class="overlay-backdrop absolute inset-0 bg-black/65 backdrop-blur-sm opacity-0"></div>
+        <aside id="site-drawer-panel"
+            class="drawer-panel absolute top-0 right-0 bottom-0 w-80 max-w-[85vw] bg-[#0f172a] border-l border-indigo-500/30 shadow-2xl flex flex-col translate-x-full">
+            <div class="px-5 py-4 border-b border-gray-800 flex items-center justify-between">
                 <span class="text-sm font-bold text-white">Navigation &amp; Tools</span>
-                <button type="button" id="mobile-drawer-close" aria-label="Close navigation menu"
+                <button type="button" id="site-drawer-close" aria-label="Close navigation menu"
                     class="w-8 h-8 rounded-lg bg-gray-800 hover:bg-gray-700 text-gray-200 flex items-center justify-center text-base">
                     &times;
                 </button>
             </div>
 
-            <div class="flex-1 overflow-y-auto p-4 space-y-5">
+            <div class="flex-1 overflow-y-auto p-5 space-y-5">
                 <!-- Guides & Community -->
                 <div class="space-y-2">
                     <div class="text-xs font-bold uppercase tracking-wider text-gray-400 px-1">Guides &amp; Community</div>
                     <a href="pages/Beginners-Guide.html"
-                        style="background: linear-gradient(135deg, rgba(245,158,11,0.28), rgba(217,119,6,0.18));"
-                        class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-xs font-bold text-white border border-amber-400/30 no-underline">
+                        style="background: linear-gradient(135deg, rgba(245,158,11,0.26), rgba(217,119,6,0.16));"
+                        class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-xs font-bold text-white border border-amber-400/30 no-underline">
                         <span class="w-7 h-7 rounded-lg bg-amber-500 flex items-center justify-center text-white shrink-0">
                             <i class="fas fa-graduation-cap text-xs"></i>
                         </span>
@@ -1066,25 +1161,25 @@
                         </div>
                     </a>
                     <a href="pages/Updates.html"
-                        class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-100 bg-gray-800/80 hover:bg-gray-800 border border-emerald-500/30 no-underline">
-                        <span class="w-7 h-7 rounded-lg bg-emerald-600/30 text-emerald-300 flex items-center justify-center shrink-0">
+                        class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-100 bg-gray-800/80 hover:bg-gray-800 border border-gray-700 no-underline">
+                        <span class="w-7 h-7 rounded-lg bg-emerald-600/25 text-emerald-300 flex items-center justify-center shrink-0">
                             <i class="fas fa-newspaper text-xs"></i>
                         </span>
                         <span>Updates &amp; Changelog</span>
                     </a>
                     <a href="pages/Banlist.html"
-                        class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-100 bg-gray-800/80 hover:bg-gray-800 border border-red-500/30 no-underline">
-                        <span class="w-7 h-7 rounded-lg bg-red-600/30 text-red-300 flex items-center justify-center shrink-0">
+                        class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-100 bg-gray-800/80 hover:bg-gray-800 border border-gray-700 no-underline">
+                        <span class="w-7 h-7 rounded-lg bg-red-600/25 text-red-300 flex items-center justify-center shrink-0">
                             <i class="fas fa-ban text-xs"></i>
                         </span>
                         <span>TCG / OCG Banlist</span>
                     </a>
                     <a href="https://discord.com/channels/1462487236233924731/" target="_blank" rel="noopener"
-                        class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-100 bg-gray-800/80 hover:bg-gray-800 border border-indigo-400/35 no-underline">
-                        <span class="w-7 h-7 rounded-lg bg-[#5865F2]/30 text-indigo-200 flex items-center justify-center shrink-0">
+                        class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-100 bg-gray-800/80 hover:bg-gray-800 border border-gray-700 no-underline">
+                        <span class="w-7 h-7 rounded-lg bg-[#5865F2]/25 text-indigo-200 flex items-center justify-center shrink-0">
                             <i class="fab fa-discord text-xs"></i>
                         </span>
-                        <span>Join Discord</span>
+                        <span>Discord Server</span>
                     </a>
                 </div>
 
@@ -1092,28 +1187,28 @@
                 <div class="space-y-2">
                     <div class="text-xs font-bold uppercase tracking-wider text-gray-400 px-1">Tools</div>
                     <button type="button" id="drawer-random-btn"
-                        class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-indigo-200 bg-indigo-950/40 hover:bg-indigo-950/70 border border-indigo-500/30">
-                        <span class="w-7 h-7 rounded-lg bg-indigo-500/25 flex items-center justify-center shrink-0">
+                        class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-xs font-semibold text-indigo-200 bg-indigo-950/40 hover:bg-indigo-950/70 border border-indigo-500/30">
+                        <span class="w-7 h-7 rounded-lg bg-indigo-500/25 text-amber-300 flex items-center justify-center shrink-0">
                             <i class="fas fa-dice text-xs"></i>
                         </span>
                         <span>Random Archetype</span>
                     </button>
                     <a href="pages/Replay-Analyzer.html"
-                        class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-200 bg-gray-800/70 hover:bg-gray-800 border border-gray-700 no-underline">
+                        class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-200 bg-gray-800/70 hover:bg-gray-800 border border-gray-700 no-underline">
                         <span class="w-7 h-7 rounded-lg bg-gray-700 flex items-center justify-center shrink-0">
                             <i class="fas fa-chart-line text-xs"></i>
                         </span>
                         <span>Analyze Replay</span>
                     </a>
                     <a href="pages/Replay-Converter.html"
-                        class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-200 bg-gray-800/70 hover:bg-gray-800 border border-gray-700 no-underline">
+                        class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-200 bg-gray-800/70 hover:bg-gray-800 border border-gray-700 no-underline">
                         <span class="w-7 h-7 rounded-lg bg-gray-700 flex items-center justify-center shrink-0">
                             <i class="fas fa-file-pdf text-xs"></i>
                         </span>
                         <span>Convert Replay to PDF</span>
                     </a>
                     <a href="pages/My-Replays.html" id="drawer-my-replays-link" style="display:none;"
-                        class="w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-200 bg-gray-800/70 hover:bg-gray-800 border border-gray-700 no-underline">
+                        class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-left text-xs font-semibold text-gray-200 bg-gray-800/70 hover:bg-gray-800 border border-gray-700 no-underline">
                         <span class="w-7 h-7 rounded-lg bg-gray-700 flex items-center justify-center shrink-0">
                             <i class="fas fa-user-circle text-xs"></i>
                         </span>
@@ -1131,12 +1226,20 @@
     </div>
 
     <!-- ===================================================================
+         MOBILE SHOWY RANDOM SUMMON OVERLAY (< 768px)
+         =================================================================== -->
+    <div id="mobile-summon-overlay" style="z-index: 99998;" class="hidden md:hidden fixed inset-0 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Summoned random archetype">
+        <div id="mobile-summon-backdrop" class="overlay-backdrop absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+        <div id="mobile-summon-stage" class="relative z-10 w-full max-w-sm"></div>
+    </div>
+
+    <!-- ===================================================================
          MOBILE SORT BOTTOM SHEET (< 768px)
          =================================================================== -->
     <div id="mobile-sort-sheet" style="z-index: 99998;" class="hidden md:hidden fixed inset-0" role="dialog" aria-modal="true" aria-label="Sort archetypes">
-        <div id="mobile-sort-backdrop" class="mobile-overlay-backdrop absolute inset-0 bg-black/75 opacity-0"></div>
+        <div id="mobile-sort-backdrop" class="overlay-backdrop absolute inset-0 bg-black/70 backdrop-blur-sm opacity-0"></div>
         <div id="mobile-sort-panel"
-            class="mobile-sheet-panel absolute left-0 right-0 bottom-0 bg-[#0f172a] border-t border-indigo-500/35 rounded-t-3xl p-4 pb-6 shadow-2xl translate-y-full">
+            class="sheet-panel absolute left-0 right-0 bottom-0 bg-[#0f172a] border-t border-indigo-500/35 rounded-t-3xl p-4 pb-6 shadow-2xl translate-y-full">
             <div class="w-10 h-1 rounded-full bg-gray-600 mx-auto mb-3"></div>
             <div class="flex items-center justify-between mb-3 px-1">
                 <span class="text-sm font-bold text-white">Sort Archetypes</span>
@@ -1190,30 +1293,39 @@
     </div>
 
     <!-- Scripts -->
-    <script src="assets/js/main-reliable-optimized.js" defer></script>
+    <script src="assets/js/main-reliable-optimized.js"></script>
     <script>
-        function goToRandomArchetype() {
-            if (typeof archetypes === 'undefined' || !Array.isArray(archetypes) || archetypes.length === 0) {
-                alert('Archetypes are still loading. Please wait...');
+        function updateNewestSupportLink() {
+            if (typeof archetypes === 'undefined' || !Array.isArray(archetypes)) {
+                setTimeout(updateNewestSupportLink, 100);
                 return;
             }
-            const randomIndex = Math.floor(Math.random() * archetypes.length);
-            const randomArchetype = archetypes[randomIndex];
-            if (randomArchetype && randomArchetype.filepath) {
-                window.location.href = randomArchetype.filepath;
+
+            const withDates = archetypes.filter(a => a.latestReleaseDate);
+            if (withDates.length === 0) {
+                setTimeout(updateNewestSupportLink, 200);
+                return;
+            }
+
+            withDates.sort((a, b) => b.latestReleaseDate.localeCompare(a.latestReleaseDate));
+            const newest = withDates[0];
+
+            const link = document.getElementById('newest-support-link');
+            const nameSpan = document.getElementById('newest-support-name');
+
+            if (link && nameSpan && newest) {
+                link.href = newest.filepath;
+                nameSpan.textContent = newest.name;
             }
         }
 
         document.addEventListener('DOMContentLoaded', () => {
-            ['random-archetype-btn', 'mobile-random-btn', 'drawer-random-btn'].forEach(id => {
-                const btn = document.getElementById(id);
-                if (btn) btn.addEventListener('click', goToRandomArchetype);
-            });
+            setTimeout(updateNewestSupportLink, 500);
         });
     </script>
     <!-- Cookie Consent Banner -->
-    <script src="assets/js/cookie-consent.js" defer></script>
-    <script src="assets/js/cookie-consent-config.js" defer></script>
+    <script src="assets/js/cookie-consent.js"></script>
+    <script src="assets/js/cookie-consent-config.js"></script>
 </body>
 
 </html>

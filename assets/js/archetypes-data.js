@@ -265,7 +265,7 @@ const archetypes = [
     },
     {
         name: 'D.D.',
-        description: 'A thematic series of cards that pioneered banishing mechanics, featuring powerful hand traps like D.D. Crow and recurring monsters like D.D. Survivor that interact with the Different Dimension (banish zone).',
+        description: 'Pioneers of banish-zone play, spanning staple hand traps like D.D. Crow and self-recurring survivors like D.D. Survivor and Scout Plane.',
         filepath: 'pages/D.D. Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -697,7 +697,7 @@ const archetypes = [
     },
     {
         name: 'Dark Time Wizard',
-        description: "Joey Wheeler's coin tosses, dice and Battle City legends, rebuilt in Beyond the Brave around Dark Time Wizard: a Quick-Play search-or-gamble that summons Red-Eyes Black Dragon Exceed whichever way the coin lands.",
+        description: "Joey Wheeler's Battle City coin-flip and dice legends rebuilt around Dark Time Wizard, summoning Red-Eyes Black Dragon Exceed win or lose.",
         filepath: 'pages/Dark Time Wizard Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
                     <defs>
@@ -957,7 +957,7 @@ const archetypes = [
     },
     {
         name: 'Duel Dragon',
-        description: 'The legendary Synchro Monsters from the Yu-Gi-Oh! 5D\'s manga that serve as narrative counterparts to the Signer Dragons, featuring powerful boss monsters like Stardust Spark Dragon and Hot Red Dragon Archfiend.',
+        description: 'The Yu-Gi-Oh! 5D\'s manga counterparts to the Signer Dragons, featuring iconic Synchro bosses like Stardust Spark Dragon and Hot Red Dragon Archfiend.',
         filepath: 'pages/Duel Dragon Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -1364,7 +1364,7 @@ const archetypes = [
 
     {
         name: 'Elfnote',
-        description: 'A "Positional Equity" archetype that focuses on the Center Main Monster Zone, utilizing Quick Effect column swaps to evade targeting and disrupt opponents, culminating in the summon of "Junora" to lock down Extra Deck plays. The deck plays like a musical performance, constantly shifting board state.',
+        description: 'A positional strategy centered on the middle Main Monster Zone, using Quick Effect column swaps to dodge targeting and summon Junora for Extra Deck locks.',
         filepath: 'pages/Elfnote Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -2731,7 +2731,7 @@ const archetypes = [
     },
     {
         name: 'GMX',
-        description: 'A "Genetic Modification X" archetype that treats Life Points as a transactional resource, using "Applied Experiment" Spells to excavate the deck and perform bio-fusion summons of volatile "GMX" mutants like Vexlo.',
+        description: 'A bio-fusion theme that spends LP on "Applied Experiment" Spells to excavate the Deck and fuse volatile GMX mutants like Vexlo.',
         filepath: 'pages/GMX Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -5751,7 +5751,7 @@ const archetypes = [
     },
     {
         name: 'Atlantis, City of the Sea Dragon',
-        description: "The Beyond the Brave Field Spell behind the Daedalus deck: it lowers every Level, cuts a material from the Daedalus Link Monsters, and returns from the GY while the Atlantis monsters, all named \"Umi\" on the field, keep Kairyu-Shin's lock alive.",
+        description: "The Field Spell engine behind modern Daedalus: lowers Levels, trims Daedalus Link materials, and treats Atlantis monsters as \"Umi\" to fuel Kairyu-Shin's lock.",
         filepath: 'pages/Atlantis, City of the Sea Dragon Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
                     <defs>
@@ -6261,7 +6261,7 @@ const archetypes = [
     },
     {
         name: "Barian's",
-        description: "The Seven Barian Emperors' Chaos Xyz deck: Umbral Horror monsters rank up without Rank-Up-Magic into CXyz Hope Chaos Barian Dragon, a boss that stops searching while Barian's Seventh Untopia caps the Extra Deck.",
+        description: "The Seven Barian Emperors' Chaos Xyz strategy, ranking Umbral Horrors into CXyz Hope Chaos Barian Dragon to shut down searches and Extra Deck plays.",
         filepath: "pages/Barian's Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
                     <defs>
@@ -9068,7 +9068,7 @@ const archetypes = [
     },
     {
         name: 'Dracotail',
-        description: 'A LIGHT Dragon Fusion archetype that contact fuses using dragons and Equip Spells, featuring serpentine Wyrm-like designs and the ability to recover Equip Spells from the GY for sustained resource loops.',
+        description: 'A LIGHT Dragon Contact Fusion theme pairing Dragons with Equip Spells and recycling Equips from the GY for steady midrange advantage.',
         filepath: 'pages/Dracotail Archetype Breakdown.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -11213,7 +11213,7 @@ const archetypes = [
     },
     {
         name: 'Dragon Link',
-        description: 'A powerful combo-focused strategy that chains together Dragon monsters and Link Summons to build formidable boards, leveraging Rokket, Bystial, and other Dragon engines for explosive plays and consistent end boards.',
+        description: 'A premier nonlinear combo strategy chaining Rokket, Bystial, and Chaos Dragon extenders through Link climbs into layered Synchro and Link end boards.',
         filepath: 'pages/Dragon Link Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -13869,7 +13869,7 @@ const archetypes = [
     },
     {
         name: 'Golden Castle of Stromberg',
-        description: 'A small, self-contained engine centered around its titular Field Spell. Its design is one of extreme dependency; the entire deck is built to facilitate, protect, and exploit this single, high-risk, high-reward card.',
+        description: 'A high-risk fairy-tale engine built entirely around protecting and exploiting Golden Castle of Stromberg for Deck summons and battle reflection.',
         filepath: 'pages/Golden Castle of Stromberg Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
                         <defs>
@@ -19278,7 +19278,7 @@ const archetypes = [
 
     {
         name: 'Labrynth',
-        description: 'A trap-heavy control archetype that excels at resource management and board control, using maze-like trap networks and Fiend monsters to create overwhelming advantage while disrupting opponent strategies.',
+        description: 'A premier DARK Fiend Normal Trap control deck led by Lovely and Lady Labrynth, recycling Welcome traps to out-grind opponents turn after turn.',
         filepath: 'pages/Labrynth Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
                         <defs>
@@ -23037,7 +23037,7 @@ const archetypes = [
     },
     {
         name: 'Metalmorph',
-        description: 'A modern Machine archetype that evolved from classic Trap Card origins into a sophisticated interruption-based control strategy, tributing monsters to summon heavily protected boss monsters during the opponent\'s turn.',
+        description: 'Classic Trap upgrades reimagined as an opponent-turn control engine, tributing Warriors, Dragons, or Machines into Spell/Trap-negating Metal bosses.',
         filepath: 'pages/Metalmorph Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
                             <defs>
@@ -25382,7 +25382,7 @@ const archetypes = [
     },
     {
         name: 'Phantom Beast',
-        description: 'Every card with "Phantom Beast" in its name: the original Beast-Warriors, the WIND Machine Mecha Phantom Beasts and their Tokens, and now Blue-Eyes White Dragon, the White Phantom Beast, which turns a battle loss into a board wipe.',
+        description: 'Covers the classic Beast-Warriors, token-generating Mecha Phantom Beasts, and Blue-Eyes White Dragon, the White Phantom Beast\'s board-wiping retrain.',
         filepath: 'pages/Mega Phantom Beast Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -25446,7 +25446,7 @@ const archetypes = [
     },
     {
         name: 'Phantom Knights',
-        description: 'A DARK Warrior archetype specializing in graveyard recursion and rapid swarming, the Phantom Knights enable powerful Rank 3 Xyz plays while providing unique Trap cards that turn into monsters. Their resource loop and disruption tools make them a staple for combo and control strategies alike.',
+        description: 'A DARK Warrior archetype specializing in GY recursion, Rank 3 Xyz plays, and Trap monsters like Fog Blade for resilient combo and control boards.',
         filepath: 'pages/Phantom knights Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -26124,7 +26124,7 @@ const archetypes = [
     },
     {
         name: 'Psychic',
-        description: 'The Psychic monster type represents one of the most dynamic and evolving design philosophies in Yu-Gi-Oh!, featuring versatile engines capable of enabling vast strategies through psionic minds and powerful archetypes like P.U.N.K., Kozmo, and Virtual World.',
+        description: 'A versatile monster Type spanning LP-fueled telekinetic engines, Synchro/Xyz toolboxes, and standout strategies like P.U.N.K., Kozmo, and Virtual World.',
         filepath: 'pages/Psychic Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -26446,7 +26446,7 @@ const archetypes = [
     },
     {
         name: 'Radiant Typhoon',
-        description: 'A WIND archetype that synergizes with Mystical Space Typhoon, featuring Quick-Play Spells that recover when destroyed by MST and monsters that Special Summon or trigger powerful effects when Quick-Play Spells are activated, enabling aggressive swarming and disruption.',
+        description: 'A WIND Quick-Play Spell strategy built around Mystical Space Typhoon, triggering swarms and disruption whenever Quick-Play Spells resolve or are destroyed.',
         filepath: 'pages/Radiant Typhoon Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -26551,7 +26551,7 @@ const archetypes = [
     },
     {
         name: 'Raise Moon',
-        description: 'A Glorious Victors casino theme of six Level 7 monsters with different Attributes that Special Summon themselves when drawn, stacking the top of the Deck instead of searching to reach the Rank 7 bosses No More Bets! and JACKPOT!.',
+        description: 'A Glorious Victors casino deck of Level 7 monsters that Special Summon when drawn, stacking the Deck to make Rank 7 bosses No More Bets! and JACKPOT!.',
         filepath: 'pages/Raise Moon Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -26995,7 +26995,7 @@ const archetypes = [
     },
     {
         name: 'Ritual Beast',
-        description: 'A WIND Psychic/Beast archetype featuring Spirit Tamers and their Spirit Beast partners that Contact Fuse into Ritual Beast Ulti- Fusions, capable of de-fusing back to the field for resource loops, banishing, and non-targeting disruption.',
+        description: 'WIND Psychic Tamers and Spiritual Beasts that Contact Fuse into Ulti- bosses and de-fuse mid-turn for banish loops and non-targeting disruption.',
         filepath: 'pages/Ritual Beast Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -27352,7 +27352,7 @@ const archetypes = [
     },
     {
         name: 'Ryzeal',
-        description: 'A LIGHT Pyro and FIRE Thunder Rank 4 Xyz archetype featuring easy self-Special Summoning monsters that lock you into Rank 4 Xyz plays, culminating in powerful boss monsters like Ryzeal Detonator for destruction and Duo Drive for searching.',
+        description: 'An explosive LIGHT Pyro and FIRE Thunder Rank 4 Xyz engine of self-summoning extenders culminating in Duo Drive searches and Detonator pops.',
         filepath: 'pages/Ryzeal Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -27596,7 +27596,7 @@ const archetypes = [
     },
     {
         name: 'X-Saber',
-        description: 'A Warrior and Beast-Warrior archetype that specializes in Synchro Summoning, featuring swarming capabilities, hand destruction effects, and powerful boss monsters like XX-Saber Gottoms and XX-Saber Hyunlei.',
+        description: 'Classic EARTH Warrior and Beast-Warrior Synchro swarmers famous for XX-Saber Faultroll loops, Hyunlei backrow wipes, and Gottoms handrips.',
         filepath: 'pages/X-saber Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -29768,7 +29768,7 @@ const archetypes = [
 
     {
         name: 'The Weather',
-        description: 'A LIGHT Fairy archetype featuring Weather Painters that banish themselves to activate effects granted by their Continuous Spell/Trap "Canvas" cards, returning during the next Standby Phase for resource-efficient control and recursion loops.',
+        description: 'LIGHT Fairy Weather Painters that banish themselves for Quick Effects granted by Continuous "Canvas" Spells/Traps, returning each Standby Phase.',
         filepath: 'pages/The Weather Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -30347,7 +30347,7 @@ const archetypes = [
     },
     {
         name: "Time Thief",
-        description: "A DARK Machine and Psychic Rank 4 Xyz archetype featuring steampunk thieves that attach opponent's cards as Xyz Materials, with Time Thief Redoer providing non-targeting banishment and recycling while Perpetua enables loops and recovery.",
+        description: "Steampunk Rank 4 Xyz thieves that steal cards off the opponent's deck as materials, led by Time Thief Redoer's non-targeting spin and Perpetua's recursion.",
         filepath: "pages/Time Thief Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -30453,7 +30453,7 @@ const archetypes = [
     },
     {
         name: "Tistina",
-        description: "A LIGHT Fairy and Fiend archetype featuring crystalline divine beings, centered around the Tistina monster that Special Summons itself when your Set card is destroyed, with powerful field wipes and synergy with Demise and Ruin Ritual monsters.",
+        description: "Crystalline divine beings that Special Summon when Set cards are destroyed, delivering board wipes and strong synergy with Demise and Ruin Rituals.",
         filepath: "pages/Tistina Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -30683,7 +30683,7 @@ const archetypes = [
     },
     {
         name: "Tri-Brigade",
-        description: "A WIND/EARTH Beast, Beast-Warrior, and Winged Beast archetype that Link Summons by banishing monsters of those Types from field or GY, enabling powerful toolbox plays with Shuraig for banishment removal and Bearbrumm/Ferrijit for recursion.",
+        description: "Beast, Beast-Warrior, and Winged Beast monsters that banish materials from the GY to cheat out Link Monsters like Shuraig for non-targeting banishes.",
         filepath: "pages/Tri-Brigade Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -32355,7 +32355,7 @@ const archetypes = [
     },
     {
         name: "Yokai Girl",
-        description: "A supernatural archetype featuring Yokai Girl monsters that utilize hand trap mechanics, disruption effects, and mystical abilities to control the duel through strategic interference and banishing tactics.",
+        description: "The iconic Ghost Sister hand traps—Ash Blossom, Ghost Ogre, Ghost Belle, and kin—providing reactive disruption across nearly every modern format.",
         filepath: "pages/Yokai Girl Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -32722,7 +32722,7 @@ const archetypes = [
     },
     {
         name: 'Zenet',
-        description: 'A Glorious Victors Ritual deck whose Zombie Ritual Monsters discard themselves for value and are Ritual Summoned back from the GY with Normal Monsters from the Deck, beside non-Effect Fusions treated as Normal Monster Cards.',
+        description: 'A Glorious Victors Ritual deck whose Zombie Rituals discard themselves for searches and Ritual Summon back from the GY using Normal Monsters from the Deck.',
         filepath: 'pages/Zenet Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -33603,7 +33603,7 @@ const archetypes = [
     },
     {
         name: "P series",
-        description: "The :P series (I:P Masquerena, S:P Little Knight, EM:P Meowmine) is a cornerstone of modern deckbuilding, providing generic, powerful, and recursive interruptions that convert minimal board presence into multiple layers of reactive disruption during the opponent's turn.",
+        description: "Generic Cyberse Link staples (I:P Masquerena, S:P Little Knight, EM:P Meowmine) that convert minimal board presence into layered opponent-turn disruption.",
         filepath: "pages/P series Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -34356,7 +34356,7 @@ const archetypes = [
     },
     {
         name: "From the Underworld",
-        description: "A DARK Fiend archetype featuring powerful monsters that banish themselves to the underworld for strategic advantage, focusing on graveyard setup and explosive summoning plays through underworld mechanics.",
+        description: "DARK Fiend support centered on Tour Guide and Doomdog/Underworld pieces that tutor Fiends, set up the GY, and kickstart Link or Rank 3 lines.",
         filepath: "pages/From the Underworld Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -34410,7 +34410,7 @@ const archetypes = [
     },
     {
         name: "Sacred Beast",
-        description: "A DARK archetype featuring three legendary beasts—Uria, Hamon, and Raviel—that evolved from anime icons to a consistent control deck with modern support enabling efficient deployment and devastating OTK potential.",
+        description: "GX's iconic trio—Uria, Hamon, and Raviel—backed by modern Awakening and Chaos Summoning Beast support for fast deployment, draw power, and OTKs.",
         filepath: "pages/Sacred Beast Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -34452,7 +34452,7 @@ const archetypes = [
     },
     {
         name: "Salamangreat",
-        description: "Salamangreat is a resilient FIRE Cyberse mid-range strategy built around Reincarnation Link Summoning, where Salamangreat Sanctuary lets a Link monster use its own copy as material to unlock powerful bonus effects, while Gazelle, Sunlight Wolf, and Raging Phoenix search and recycle resources into a self-sustaining engine that out-grinds opponents over multiple turns.",
+        description: "A resilient FIRE Cyberse midrange strategy built around Reincarnation Link Summoning, recycling resources via Gazelle, Sunlight Wolf, and Raging Phoenix.",
         filepath: "pages/Salamangreat Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35053,7 +35053,7 @@ const archetypes = [
     },
     {
         name: "Lair of Darkness",
-        description: "A synergistic engine centered around the Lair of Darkness Field Spell, enabling control strategies by tributing opponent's monsters to fuel disruptive effects and resource denial for DARK attribute decks.",
+        description: "A DARK control engine whose Field Spell turns every monster DARK and lets you tribute the opponent's monsters as cost for Virus traps and Diabolos.",
         filepath: "pages/Lair of Darkness Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35139,7 +35139,7 @@ const archetypes = [
     },
     {
         name: "Ecclesia",
-        description: "A versatile engine centered around Ecclesia monsters, providing powerful support and synergy across multiple strategies including Branded, Despia, and Swordsoul through resource generation, revival effects, and enabling unaffected boss monsters.",
+        description: "A splashable LIGHT Spellcaster engine bridging Branded, Despia, and Swordsoul through recursion, Special Summons, and quick access to Fusion/Synchro bosses.",
         filepath: "pages/Ecclesia Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35186,7 +35186,7 @@ const archetypes = [
     },
     {
         name: "Inca",
-        description: "A thematic Synchro series centered around Sun Dragon Inti and Moon Dragon Quilla, featuring a recursive loop between the two boss monsters for resilient, self-sustaining gameplay and celestial-themed strategies.",
+        description: "An Earthbound-era Synchro duo—Sun Dragon Inti and Moon Dragon Quilla—forming a self-reviving celestial loop of destruction and burn damage.",
         filepath: "pages/Inca Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35235,7 +35235,7 @@ const archetypes = [
     },
     {
         name: "Imperial traps",
-        description: "A series of powerful Trap Cards including Imperial Order, Imperial Iron Wall, Imperial Custom, and Imperial Tombs of Necrovalley, providing versatile control and disruption effects for various strategies.",
+        description: "Classic floodgate and protection Traps—including Imperial Order, Imperial Iron Wall, and Imperial Tombs of Necrovalley—for targeted meta lockouts.",
         filepath: "pages/Imperial traps Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35277,7 +35277,7 @@ const archetypes = [
     },
     {
         name: "Inpachi",
-        description: "A thematic collection of Normal Monsters including Inpachi, Blazing Inpachi, Charcoal Inpachi, and Woodborg Inpachi, providing versatile support for generic engines through their EARTH/Machine and FIRE/Pyro attributes.",
+        description: "A classic lore-linked series of Normal Monsters—Inpachi, Blazing, Charcoal, and Woodborg Inpachi—supporting FIRE/Pyro and EARTH/Machine Normal engines.",
         filepath: "pages/Inpachi Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35326,7 +35326,7 @@ const archetypes = [
     },
     {
         name: "Jar",
-        description: "A thematic series of monsters with powerful Flip effects, centered around the infamous 'Empty Jar' deck-out strategy featuring Morphing Jar, Cyber Jar, and other jar-themed cards for explosive turn plays.",
+        description: "Infamous Flip-effect monsters like Morphing Jar and Cyber Jar that power Empty Jar deck-out loops and dramatic mass-draw board resets.",
         filepath: "pages/Jar Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35370,7 +35370,7 @@ const archetypes = [
     },
     {
         name: "Lightray",
-        description: "A series of powerful LIGHT attribute boss monsters that require specific resource thresholds in the Graveyard or banished zone to summon, enabling control strategies when paired with engines like Lightsworn or Thunder Dragon.",
+        description: "LIGHT boss monsters summoned by meeting Graveyard or banished LIGHT thresholds, pairing naturally with milling engines like Lightsworn.",
         filepath: "pages/Lightray Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35469,7 +35469,7 @@ const archetypes = [
     },
     {
         name: "Light and Darkness Dragon",
-        description: "A Chaos Dragon archetype centered around Light and Darkness Dragon and its Fusion evolution Dragonlord, featuring powerful negation effects, revival mechanics, and LIGHT/DARK Dragon support for strategic control.",
+        description: "A Chaos Dragon control strategy built around Light and Darkness Dragon and its Fusion Dragonlord for repeatable omni-negates and GY revival.",
         filepath: "pages/Light and Darkness Dragon Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35515,7 +35515,7 @@ const archetypes = [
     },
     {
         name: "Majestic Mech",
-        description: "A GX-era series of three powerful Main Deck monsters (Ohka, Goryu, Senku) that function as standalone Synchro tools rather than a cohesive archetype, featuring mechanical themes and high-level mechanics.",
+        description: "A GX-era trio of LIGHT Fairy monsters (Ohka, Goryu, Senku) offering Normal-Summon shortcuts with End Phase self-send tradeoffs.",
         filepath: "pages/Majestic Mech Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35565,7 +35565,7 @@ const archetypes = [
     },
     {
         name: "Madoor",
-        description: "A series of thematically linked aquatic monsters (Aqua Madoor, Neo Aqua Madoor, Lightray Madoor, Glacier Aqua Madoor) spanning two decades, representing the evolution of Yu-Gi-Oh! card design from individual monsters to modern archetypes.",
+        description: "A two-decade series of defensive aquatic Spellcasters—from Aqua Madoor to Neo, Lightray, and Glacier Aqua Madoor—tracing Yu-Gi-Oh!'s design evolution.",
         filepath: "pages/Madoor Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35611,7 +35611,7 @@ const archetypes = [
     },
     {
         name: "Maju",
-        description: "A series of Fiend monsters focused on achieving overwhelming ATK values through banished card accumulation (Gren Maju Da Eiza) or tribute mechanics (Garzett variants), enabling OTK and beatdown strategies.",
+        description: "High-ATK Fiend beatdown monsters led by Gren Maju Da Eiza and Great Maju Garzett, converting mass banishment or tributes into one-punch OTKs.",
         filepath: "pages/Maju Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35741,7 +35741,7 @@ const archetypes = [
     },
     {
         name: "Mystical Elf",
-        description: "A sophisticated Normal Monster control strategy centered around Mystical Elf - White Lightning, featuring powerful interaction effects and revival mechanics for strategic LIGHT Spellcaster support in a modern Yu-Gi-Oh! context.",
+        description: "A classic Normal Monster control theme revitalized by Mystical Elf - White Lightning for quick revival, attack redirection, and LIGHT Spellcaster synergy.",
         filepath: "pages/Mystical Elf Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
                         <defs>
@@ -35796,7 +35796,7 @@ const archetypes = [
     },
     {
         name: "Monarch",
-        description: "A control-oriented strategy built upon Tribute Summoning mechanics, featuring powerful monarch monsters and support cards that transform tributing into advantage generation while invalidating opponents' Extra Deck access.",
+        description: "A classic Tribute Summon control strategy that tributes across turns for heavy removal while Domain of the True Monarchs locks out the Extra Deck.",
         filepath: "pages/Monarch Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35834,7 +35834,7 @@ const archetypes = [
     },
     {
         name: "Legendary Planet",
-        description: "A thematic series of ten formidable monsters representing celestial bodies from our solar system, functioning as individual boss monsters rather than a mechanically cohesive archetype, each requiring specialized external support engines to unlock their potential.",
+        description: "Ten celestial boss monsters themed after our solar system, functioning as standalone payoffs unlocked through dedicated external support engines.",
         filepath: "pages/Legendary Planet Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35871,7 +35871,7 @@ const archetypes = [
     },
     {
         name: "Lost World",
-        description: "A Dinosaur archetype centered around the powerful Lost World Field Spell that creates tokens, provides targeting protection, and enables devastating combo chains through strategic destruction and revival mechanics.",
+        description: "A Dinosaur combo-control strategy using Lost World tokens for targeting protection while destroying Babycerasaurus to swarm Ultimate Conductor Tyranno.",
         filepath: "pages/Lost World Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35929,7 +35929,7 @@ const archetypes = [
     },
     {
         name: "Mudragon",
-        description: "A versatile series of three monsters that serve as strategic enablers bridging different summoning mechanics, featuring a Tuner, Synchro conduit, and powerful Fusion boss monster with Attribute manipulation effects.",
+        description: "Three Attribute-shifting Extra Deck staples—Mudragon of the Swamp, Muddy Mudragon, and Bystial synergy tools—bridging Fusion and Synchro lines.",
         filepath: "pages/Mudragon Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -35977,7 +35977,7 @@ const archetypes = [
     },
     {
         name: "Kaiser Glider",
-        description: "A series of retrained monsters featuring the powerful Kaiser Glider - Golden Burst, a high-skill disruption tool that can remove protected monsters by tributing them as cost, bypassing targeting and destruction immunities.",
+        description: "Retrained Dragon disruptors led by Kaiser Glider - Golden Burst, tributing threats as Quick Effect cost to bypass targeting and destruction protection.",
         filepath: "pages/Kaiser Glider Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -36024,7 +36024,7 @@ const archetypes = [
     },
     {
         name: "Die Roll",
-        description: "A unique strategy centered around dice-rolling mechanics, featuring cards like Dice Dungeon and Dimension Dice that create explosive, unpredictable game states through calculated probability and risk management.",
+        description: "High-variance dice strategies built around Dice Dungeon and Dimension Dice, turning probability manipulation into explosive board swings.",
         filepath: "pages/Die Roll Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -36073,7 +36073,7 @@ const archetypes = [
     },
     {
         name: "Digital Bug",
-        description: "A LIGHT Insect-Type archetype that manipulates battle positions to generate advantage and swarm the field for Xyz Summons, featuring a xenophobic system where monsters can only be used for Insect-Type Xyz Summons.",
+        description: "LIGHT Insect monsters that switch battle positions to trigger effects and climb exclusively into Insect-Type Rank 3, 5, and 7 Xyz bosses.",
         filepath: "pages/Digital Bug Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -36121,7 +36121,7 @@ const archetypes = [
     },
     {
         name: "Doriado",
-        description: "An elemental-themed archetype centered around Ritual Summoning and attribute manipulation, featuring powerful cards like Elemental Mistress Doriado that count as all four main attributes to enable devastating trap effects.",
+        description: "An Attribute-manipulating Ritual and Spellcaster theme where Elemental Mistress Doriado counts as four Attributes at once to unlock devastating payoffs.",
         filepath: "pages/Doriado Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -36267,7 +36267,7 @@ const archetypes = [
     },
     {
         name: "Trains",
-        description: "A mechanical archetype featuring powerful train monsters that focus on level manipulation and special summoning mechanics, utilizing railway-themed effects for strategic deployment and overwhelming momentum.",
+        description: "Heavy EARTH Machine Level 10 artillery that swarms the field for Rank 10 Xyz juggernauts like Gustav Max, Dora, and Juggernaut Liebe OTKs.",
         filepath: "pages/Trains Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -36316,7 +36316,7 @@ const archetypes = [
     },
     {
         name: "Zombie World",
-        description: "An undead archetype featuring zombie monsters that utilize field control and graveyard mechanics, creating resilient strategies through attrition and the symbiotic relationship between Zombie World and powerful boss monsters.",
+        description: "An attrition control deck centered on the Zombie World Field Spell, turning all monsters into Zombies to fuel Doomking Balerdroch and Super Polymerization.",
         filepath: "pages/Zombie World Deck Analysis.html",
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>
@@ -36588,7 +36588,7 @@ const archetypes = [
     },
     {
         name: 'Power Patron',
-        description: 'A Tier 0 multi-dimensional archetype centered on protagonist Medius the Pure. Uses Pendulum "Shadow Patrons" to bypass summoning locks and cheat out Fusion (Artmage), Synchro (Elvennotes), and Xyz (DoomZ) boss monsters for a "Divine Convergence" that wipes resources, destroys threats, and locks zones simultaneously.',
+        description: 'A multi-dimensional Pendulum strategy around Medius the Pure that cheats out Artmage Fusion, Elvennotes Synchro, and DoomZ Xyz bosses to lock zones.',
         filepath: 'pages/Power Patron Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
                         <defs>
@@ -36654,7 +36654,7 @@ const archetypes = [
     },
     {
         name: 'Topologic',
-        description: "A Cyberse series of Link Monsters that act as 'environmental hazards', triggering powerful field-nuke and banish effects when monsters are summoned to Linked Zones. Masters of spatial geometry and board clears.",
+        description: "DARK Cyberse Link bosses like Bomber, Trisbaena, and Zeroboros that act as spatial landmines, wiping monsters or backrow whenever Linked Zones are triggered.",
         filepath: 'pages/Topologic Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
                         <defs>
