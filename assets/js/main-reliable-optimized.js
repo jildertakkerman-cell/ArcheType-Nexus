@@ -12,7 +12,9 @@ class ArchetypeLoader {
         this.alphabetFilter = 'all';
         this.categoryFilter = 'all';
         this.quickFilter = 'all'; // 'all' | 'recent' | 'archetypes' | 'series'
-        this.mobileView = 'grid'; // 'grid' | 'list'
+        this.mobileView = 'rows'; // 'rows' | 'tiles'
+        this.mobileAzOpen = false;
+        this._autoSortedRecent = false;
         this.recentCutoffStr = null;
         this.lastSummonedName = null;
         this.scrollPosition = 0;
@@ -21,17 +23,18 @@ class ArchetypeLoader {
         this.alphabetRestoreKey = 'archetype-alphabet-filter';
         this.searchRestoreKey = 'archetype-search-query';
         this.quickFilterRestoreKey = 'archetype-quick-filter';
+        this.categoryRestoreKey = 'archetype-category-filter';
         this.sortRestoreKey = 'archetype-sort-by';
         this.mobileViewRestoreKey = 'archetype-mobile-view';
         this.recentViewsKey = 'archetype-recent-views';
 
-        this.sortShortLabels = {
-            az: 'A\u2013Z',
-            za: 'Z\u2013A',
-            latestDesc: 'Newest',
-            firstDesc: 'Latest',
-            firstAsc: 'Earliest',
-            latestAsc: 'Oldest'
+        this.mobileSortLabels = {
+            az: 'Name A\u2013Z',
+            za: 'Name Z\u2013A',
+            latestDesc: 'Newest Support',
+            firstDesc: 'Latest Release',
+            firstAsc: 'Earliest Release',
+            latestAsc: 'Oldest Support'
         };
 
         this.init();
@@ -63,7 +66,6 @@ class ArchetypeLoader {
         this.filterAndSort();
         this.renderHeroUpdatesBar();
         this.refreshBannerCards();
-        this.renderRecentSpotlight();
         this.displayArchetypes();
         this.updateAlphabetButtons();
         this.syncFilterUI();
@@ -111,34 +113,85 @@ class ArchetypeLoader {
             });
         });
 
-        // Quick Filter Chips (Shared across Desktop & Mobile)
+        // Desktop Quick Filter Chips
         document.querySelectorAll('[data-quick-filter]').forEach(chip => {
             chip.addEventListener('click', () => {
                 this.handleQuickFilter(chip.dataset.quickFilter);
             });
         });
 
-        // Mobile "See all ->" on Recently Supported strip
-        const seeAllRecentBtn = document.getElementById('recent-see-all-btn');
-        if (seeAllRecentBtn) {
-            seeAllRecentBtn.addEventListener('click', () => {
-                this.sortBy = 'latestDesc';
-                this.saveSortBy(this.sortBy);
-                this.handleQuickFilter('recent');
+        // Clean Mobile Quiet Tabs (All · Recent · Collapsible A–Z)
+        const mobTabAll = document.getElementById('mobile-tab-all');
+        const mobTabRecent = document.getElementById('mobile-tab-recent');
+        const mobTabAz = document.getElementById('mobile-tab-az');
+
+        if (mobTabAll) {
+            mobTabAll.addEventListener('click', () => {
+                this.quickFilter = 'all';
+                this.categoryFilter = 'all';
+                this.alphabetFilter = 'all';
+                this.mobileAzOpen = false;
+                if (this._autoSortedRecent && this.sortBy === 'latestDesc') {
+                    this.sortBy = 'az';
+                    this._autoSortedRecent = false;
+                    this.saveSortBy(this.sortBy);
+                }
+                this.saveQuickFilter('all');
+                this.saveCategoryFilter('all');
+                this.saveAlphabetFilter('all');
+                this.filterAndSort();
+                this.displayArchetypes(true);
+                this.syncFilterUI();
             });
         }
+
+        if (mobTabRecent) {
+            mobTabRecent.addEventListener('click', () => {
+                this.mobileAzOpen = false;
+                if (this.quickFilter === 'recent') {
+                    this.quickFilter = this.categoryFilter !== 'all' ? this.categoryFilter : 'all';
+                    if (this._autoSortedRecent && this.sortBy === 'latestDesc') {
+                        this.sortBy = 'az';
+                        this._autoSortedRecent = false;
+                        this.saveSortBy(this.sortBy);
+                    }
+                } else {
+                    this.quickFilter = 'recent';
+                    if (this.sortBy === 'az') {
+                        this.sortBy = 'latestDesc';
+                        this._autoSortedRecent = true;
+                        this.saveSortBy(this.sortBy);
+                    }
+                }
+                this.saveQuickFilter(this.quickFilter);
+                this.filterAndSort();
+                this.displayArchetypes(true);
+                this.syncFilterUI();
+            });
+        }
+
+        if (mobTabAz) {
+            mobTabAz.addEventListener('click', () => {
+                this.mobileAzOpen = !this.mobileAzOpen;
+                this.syncFilterUI();
+            });
+        }
+
+        document.querySelectorAll('[data-mobile-letter]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                if (btn.classList.contains('disabled')) return;
+                const letter = btn.dataset.mobileLetter;
+                const nextLetter = (letter !== 'all' && this.alphabetFilter === letter) ? 'all' : letter;
+                this.mobileAzOpen = false;
+                this.handleAlphabetFilter(nextLetter);
+            });
+        });
 
         // Reset Filters buttons (Desktop & Mobile)
         ['mobile-reset-filters', 'desktop-reset-filters'].forEach(id => {
             const btn = document.getElementById(id);
             if (btn) btn.addEventListener('click', () => this.resetAllFilters());
         });
-
-        // Mobile 2-Col Grid / Compact List view toggle
-        const gridBtn = document.getElementById('mobile-view-grid');
-        const listBtn = document.getElementById('mobile-view-list');
-        if (gridBtn) gridBtn.addEventListener('click', () => this.setMobileView('grid'));
-        if (listBtn) listBtn.addEventListener('click', () => this.setMobileView('list'));
 
         // Showy Random Archetype triggers (Desktop Banner, Mobile Topbar, Shared Drawer)
         const deskRandom = document.getElementById('desktop-random-btn');
@@ -165,6 +218,7 @@ class ArchetypeLoader {
             this.saveAlphabetFilter(this.alphabetFilter);
             this.saveSearchQuery(this.searchQuery);
             this.saveQuickFilter(this.quickFilter);
+            this.saveCategoryFilter(this.categoryFilter);
             this.saveSortBy(this.sortBy);
 
             const rawHref = link.getAttribute('href') || '';
@@ -178,7 +232,6 @@ class ArchetypeLoader {
     setupOverlays() {
         const mobMenuBtn = document.getElementById('mobile-menu-btn');
         const deskMenuBtn = document.getElementById('desktop-menu-btn');
-        const mobAccountBtn = document.getElementById('mobile-account-btn');
         const deskAccountBtn = document.getElementById('desktop-account-btn');
 
         const drawerOverlay = document.getElementById('site-drawer-overlay');
@@ -214,7 +267,6 @@ class ArchetypeLoader {
 
         if (mobMenuBtn) mobMenuBtn.addEventListener('click', () => this.openSiteDrawer(false));
         if (deskMenuBtn) deskMenuBtn.addEventListener('click', () => this.openSiteDrawer(false));
-        if (mobAccountBtn) mobAccountBtn.addEventListener('click', () => this.openSiteDrawer(true));
         if (deskAccountBtn) deskAccountBtn.addEventListener('click', () => this.openSiteDrawer(true));
         if (drawerClose) drawerClose.addEventListener('click', () => this.closeSiteDrawer());
         if (drawerBackdrop) drawerBackdrop.addEventListener('click', () => this.closeSiteDrawer());
@@ -225,7 +277,7 @@ class ArchetypeLoader {
             mobSummonBackdrop.addEventListener('click', () => this.dismissSummonPreview());
         }
 
-        // Mobile Sort Bottom Sheet
+        // Unified Mobile Sort & Filter Bottom Sheet
         const sortBtn = document.getElementById('mobile-sort-btn');
         const sortSheet = document.getElementById('mobile-sort-sheet');
         const sortBackdrop = document.getElementById('mobile-sort-backdrop');
@@ -254,6 +306,18 @@ class ArchetypeLoader {
         if (sortBtn) sortBtn.addEventListener('click', openSortSheet);
         if (sortClose) sortClose.addEventListener('click', closeSortSheet);
         if (sortBackdrop) sortBackdrop.addEventListener('click', closeSortSheet);
+
+        document.querySelectorAll('[data-sheet-category]').forEach(catBtn => {
+            catBtn.addEventListener('click', () => {
+                this.handleSheetCategory(catBtn.dataset.sheetCategory);
+            });
+        });
+
+        document.querySelectorAll('[data-sheet-view]').forEach(viewBtn => {
+            viewBtn.addEventListener('click', () => {
+                this.setMobileView(viewBtn.dataset.sheetView);
+            });
+        });
 
         document.querySelectorAll('[data-sort-option]').forEach(optBtn => {
             optBtn.addEventListener('click', () => {
@@ -1110,7 +1174,6 @@ class ArchetypeLoader {
         this.displayedArchetypes = filtered;
         this.updateCounter();
         this.updateAlphabetButtons();
-        this.updateSpotlightVisibility();
     }
 
     compareDates(dateA, dateB, ascending) {
@@ -1119,80 +1182,6 @@ class ArchetypeLoader {
         if (!dateB) return -1;
         const comparison = dateA.localeCompare(dateB);
         return ascending ? comparison : -comparison;
-    }
-
-    renderRecentSpotlight() {
-        const section = document.getElementById('recent-spotlight-section');
-        const track = document.getElementById('recent-spotlight-track');
-        if (!section || !track) return;
-
-        const recentItems = this.archetypes
-            .filter(a => a.latestReleaseDate)
-            .sort((a, b) => b.latestReleaseDate.localeCompare(a.latestReleaseDate))
-            .slice(0, 10);
-
-        if (recentItems.length === 0) {
-            section.classList.add('hidden');
-            return;
-        }
-
-        track.innerHTML = '';
-        const fragment = document.createDocumentFragment();
-
-        recentItems.forEach((archetype, idx) => {
-            const tile = document.createElement('a');
-            tile.href = archetype.filepath;
-            tile.className = 'shrink-0 w-[138px] text-left p-2.5 rounded-xl bg-[#1a2234] hover:bg-[#222d44] border border-emerald-500/30 hover:border-amber-400/70 transition-all no-underline flex flex-col gap-2';
-
-            const topRow = document.createElement('div');
-            topRow.className = 'flex items-center justify-between gap-2';
-
-            const emblem = document.createElement('div');
-            emblem.className = 'spotlight-emblem w-10 h-10 rounded-full bg-[#111827] border border-gray-600 p-1 shrink-0 flex items-center justify-center';
-            emblem.innerHTML = this.scopeSvgIds(archetype.icon, `spot-${idx}`);
-
-            const yearBadge = document.createElement('span');
-            yearBadge.className = 'px-2 py-0.5 rounded-full text-xs font-bold text-white';
-            yearBadge.style.background = 'linear-gradient(135deg, #10b981, #059669)';
-            yearBadge.textContent = archetype.latestReleaseDate.slice(0, 4);
-
-            topRow.appendChild(emblem);
-            topRow.appendChild(yearBadge);
-
-            const info = document.createElement('div');
-            info.className = 'min-w-0';
-
-            const nameEl = document.createElement('div');
-            nameEl.className = 'text-xs font-bold text-white truncate';
-            nameEl.textContent = archetype.name;
-
-            const catEl = document.createElement('div');
-            catEl.className = 'text-xs text-gray-400 truncate';
-            catEl.textContent = archetype.fromAPI ? 'Archetype' : 'Series';
-
-            info.appendChild(nameEl);
-            info.appendChild(catEl);
-
-            tile.appendChild(topRow);
-            tile.appendChild(info);
-            fragment.appendChild(tile);
-        });
-
-        track.appendChild(fragment);
-        this.updateSpotlightVisibility();
-    }
-
-    updateSpotlightVisibility() {
-        const section = document.getElementById('recent-spotlight-section');
-        const track = document.getElementById('recent-spotlight-track');
-        if (!section || !track) return;
-
-        const isUnfiltered =
-            this.searchQuery.trim() === '' &&
-            this.alphabetFilter === 'all' &&
-            this.quickFilter === 'all';
-
-        section.classList.toggle('hidden', !(isUnfiltered && track.children.length > 0));
     }
 
     displayArchetypes(reset = true) {
@@ -1212,7 +1201,15 @@ class ArchetypeLoader {
         const pageArchetypes = this.displayedArchetypes.slice(startIndex, endIndex);
 
         if (pageArchetypes.length === 0 && this.currentPage === 0) {
-            grid.innerHTML = '<p class="text-center text-sm md:text-base col-span-full text-gray-400 py-10">No archetypes found matching your search.</p>';
+            grid.innerHTML = `
+                <div class="col-span-full py-12 text-center space-y-3">
+                    <p class="text-sm md:text-base text-gray-400">No matching archetypes found.</p>
+                    <button type="button" data-empty-reset class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition-colors">
+                        Reset filters
+                    </button>
+                </div>
+            `;
+            grid.querySelector('[data-empty-reset]')?.addEventListener('click', () => this.resetAllFilters());
             loadMoreContainer.classList.add('hidden');
             grid.classList.remove('hidden');
             this.updateCounter();
@@ -1272,11 +1269,16 @@ class ArchetypeLoader {
         title.textContent = archetype.name;
         titleRow.appendChild(title);
 
-        if (recent) {
-            const inlineNewPill = document.createElement('span');
-            inlineNewPill.className = 'card-new-pill-inline';
-            inlineNewPill.textContent = 'New';
-            titleRow.appendChild(inlineNewPill);
+        if ((recent && latestYear) || firstYear) {
+            const yearInline = document.createElement('span');
+            if (recent && latestYear) {
+                yearInline.className = 'card-year-inline text-emerald-400 font-semibold';
+                yearInline.textContent = `New ${latestYear}`;
+            } else {
+                yearInline.className = 'card-year-inline text-gray-500';
+                yearInline.textContent = firstYear;
+            }
+            titleRow.appendChild(yearInline);
         }
 
         body.appendChild(titleRow);
@@ -1302,12 +1304,6 @@ class ArchetypeLoader {
         body.appendChild(description);
 
         card.appendChild(body);
-
-        const chevron = document.createElement('span');
-        chevron.className = 'card-chevron';
-        chevron.setAttribute('aria-hidden', 'true');
-        chevron.innerHTML = '<svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 6l6 6-6 6"/></svg>';
-        card.appendChild(chevron);
 
         return card;
     }
@@ -1389,6 +1385,7 @@ class ArchetypeLoader {
     }
 
     handleSort(newSort) {
+        this._autoSortedRecent = false;
         this.sortBy = newSort;
         this.saveSortBy(this.sortBy);
         this.filterAndSort();
@@ -1403,10 +1400,26 @@ class ArchetypeLoader {
         this.quickFilter = filterKey;
         this.categoryFilter = (filterKey === 'archetypes' || filterKey === 'series') ? filterKey : 'all';
         this.saveQuickFilter(this.quickFilter);
+        this.saveCategoryFilter(this.categoryFilter);
 
         this.filterAndSort();
         this.displayArchetypes(true);
         this.syncFilterUI();
+    }
+
+    handleSheetCategory(cat) {
+        const nextCat = ['archetypes', 'series'].includes(cat) ? cat : 'all';
+        this.categoryFilter = nextCat;
+        if (this.quickFilter !== 'recent') {
+            this.quickFilter = nextCat;
+            this.saveQuickFilter(this.quickFilter);
+        }
+        this.saveCategoryFilter(this.categoryFilter);
+
+        this.filterAndSort();
+        this.displayArchetypes(true);
+        this.syncFilterUI();
+        this.syncSortSheetSelection();
     }
 
     handleAlphabetFilter(letter) {
@@ -1431,10 +1444,17 @@ class ArchetypeLoader {
         this.alphabetFilter = 'all';
         this.quickFilter = 'all';
         this.categoryFilter = 'all';
+        this.mobileAzOpen = false;
+        if (this._autoSortedRecent && this.sortBy === 'latestDesc') {
+            this.sortBy = 'az';
+            this._autoSortedRecent = false;
+            this.saveSortBy('az');
+        }
 
         this.clearSearchQuery();
         this.clearAlphabetFilter();
         this.saveQuickFilter('all');
+        this.saveCategoryFilter('all');
         this.syncSearchClearButton();
 
         this.filterAndSort();
@@ -1443,21 +1463,16 @@ class ArchetypeLoader {
     }
 
     setMobileView(view) {
-        this.mobileView = view === 'list' ? 'list' : 'grid';
+        this.mobileView = view === 'tiles' ? 'tiles' : 'rows';
         const grid = document.getElementById('archetype-grid');
         if (grid) grid.setAttribute('data-mobile-view', this.mobileView);
 
-        const gridBtn = document.getElementById('mobile-view-grid');
-        const listBtn = document.getElementById('mobile-view-list');
-        if (gridBtn && listBtn) {
-            if (this.mobileView === 'grid') {
-                gridBtn.className = 'p-1.5 rounded-md transition-colors bg-indigo-600 text-white';
-                listBtn.className = 'p-1.5 rounded-md transition-colors text-gray-400 hover:text-white';
-            } else {
-                listBtn.className = 'p-1.5 rounded-md transition-colors bg-indigo-600 text-white';
-                gridBtn.className = 'p-1.5 rounded-md transition-colors text-gray-400 hover:text-white';
-            }
-        }
+        document.querySelectorAll('[data-sheet-view]').forEach(btn => {
+            const active = btn.dataset.sheetView === this.mobileView;
+            btn.className = active
+                ? 'sheet-view-btn py-2 rounded-lg text-xs font-bold bg-indigo-600 text-white'
+                : 'sheet-view-btn py-2 rounded-lg text-xs font-semibold text-gray-400 hover:text-white';
+        });
 
         try {
             localStorage.setItem(this.mobileViewRestoreKey, this.mobileView);
@@ -1467,12 +1482,12 @@ class ArchetypeLoader {
     restoreMobileView() {
         try {
             const saved = localStorage.getItem(this.mobileViewRestoreKey);
-            if (saved === 'list' || saved === 'grid') {
+            if (saved === 'rows' || saved === 'tiles') {
                 this.setMobileView(saved);
                 return;
             }
         } catch (e) { }
-        this.setMobileView('grid');
+        this.setMobileView('rows');
     }
 
     syncSearchClearButton() {
@@ -1483,19 +1498,30 @@ class ArchetypeLoader {
     }
 
     syncSortSheetSelection() {
+        document.querySelectorAll('[data-sheet-category]').forEach(btn => {
+            const active = btn.dataset.sheetCategory === this.categoryFilter;
+            btn.className = active
+                ? 'sheet-cat-btn py-2 rounded-lg text-xs font-bold bg-indigo-600 text-white'
+                : 'sheet-cat-btn py-2 rounded-lg text-xs font-semibold text-gray-400 hover:text-white';
+        });
+
+        document.querySelectorAll('[data-sheet-view]').forEach(btn => {
+            const active = btn.dataset.sheetView === this.mobileView;
+            btn.className = active
+                ? 'sheet-view-btn py-2 rounded-lg text-xs font-bold bg-indigo-600 text-white'
+                : 'sheet-view-btn py-2 rounded-lg text-xs font-semibold text-gray-400 hover:text-white';
+        });
+
         document.querySelectorAll('[data-sort-option]').forEach(btn => {
             const active = btn.dataset.sortOption === this.sortBy;
-            btn.className = `mobile-sort-option w-full text-left px-3.5 py-2.5 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+            btn.className = `mobile-sort-option w-full text-left px-3.5 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold transition-colors ${
                 active
-                    ? 'bg-indigo-600/25 border-indigo-400/60 text-white'
-                    : 'bg-gray-800/70 border-gray-700/80 text-gray-200 hover:bg-gray-800'
+                    ? 'bg-indigo-600/20 text-white border border-indigo-400/50'
+                    : 'text-gray-300 hover:bg-gray-800/70 border border-transparent'
             }`;
-            const radio = btn.querySelector('.sort-radio');
-            if (radio) {
-                radio.className = `sort-radio w-5 h-5 rounded-full border-2 flex items-center justify-center shrink-0 ${
-                    active ? 'border-indigo-400 bg-indigo-500' : 'border-gray-500'
-                }`;
-                radio.innerHTML = active ? '<span class="w-2 h-2 rounded-full bg-white"></span>' : '';
+            const dot = btn.querySelector('.sort-dot');
+            if (dot) {
+                dot.className = active ? 'sort-dot w-2 h-2 rounded-full bg-indigo-400 shrink-0' : 'sort-dot';
             }
         });
     }
@@ -1506,10 +1532,68 @@ class ArchetypeLoader {
 
         const mobileSortLabel = document.getElementById('mobile-sort-label');
         if (mobileSortLabel) {
-            const shortLabel = this.sortShortLabels[this.sortBy] || 'A\u2013Z';
-            mobileSortLabel.textContent = `Sort: ${shortLabel}`;
+            const baseLabel = this.mobileSortLabels[this.sortBy] || 'Name A\u2013Z';
+            const catSuffix = this.categoryFilter === 'archetypes'
+                ? ' \u00b7 Arch'
+                : this.categoryFilter === 'series'
+                    ? ' \u00b7 Series'
+                    : '';
+            mobileSortLabel.textContent = baseLabel + catSuffix;
         }
 
+        // Clean Mobile Quiet Tabs (All · Recent · Collapsible A–Z)
+        const mobTabAll = document.getElementById('mobile-tab-all');
+        const mobTabRecent = document.getElementById('mobile-tab-recent');
+        const mobTabAz = document.getElementById('mobile-tab-az');
+        const mobTabAzLabel = document.getElementById('mobile-tab-az-label');
+        const mobTabAzChevron = document.getElementById('mobile-tab-az-chevron');
+        const mobAzTray = document.getElementById('mobile-az-tray');
+
+        const allActive =
+            this.quickFilter !== 'recent' &&
+            this.alphabetFilter === 'all' &&
+            this.categoryFilter === 'all';
+
+        if (mobTabAll) {
+            mobTabAll.className = allActive
+                ? 'px-3 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white transition-colors'
+                : 'px-3 py-1 rounded-lg text-xs font-medium text-gray-400 hover:text-white transition-colors';
+        }
+
+        if (mobTabRecent) {
+            mobTabRecent.className = this.quickFilter === 'recent'
+                ? 'px-3 py-1 rounded-lg text-xs font-bold bg-emerald-600 text-white transition-colors'
+                : 'px-3 py-1 rounded-lg text-xs font-medium text-gray-400 hover:text-white transition-colors';
+        }
+
+        const azActive = this.alphabetFilter !== 'all' || this.mobileAzOpen;
+        if (mobTabAzLabel) {
+            mobTabAzLabel.textContent = this.alphabetFilter !== 'all'
+                ? `Letter: ${this.alphabetFilter.toUpperCase()}`
+                : 'A\u2013Z';
+        }
+        if (mobTabAzChevron) {
+            mobTabAzChevron.style.transform = this.mobileAzOpen ? 'rotate(180deg)' : 'rotate(0deg)';
+        }
+        if (mobTabAz) {
+            mobTabAz.setAttribute('aria-expanded', this.mobileAzOpen ? 'true' : 'false');
+            mobTabAz.className = azActive
+                ? 'px-2.5 py-1 rounded-lg text-xs font-bold bg-gray-800 text-indigo-300 border border-indigo-400/40 flex items-center gap-1 transition-colors'
+                : 'px-2.5 py-1 rounded-lg text-xs font-medium text-gray-400 hover:text-white flex items-center gap-1 transition-colors';
+        }
+        if (mobAzTray) {
+            mobAzTray.classList.toggle('hidden', !this.mobileAzOpen);
+        }
+
+        document.querySelectorAll('[data-mobile-letter]').forEach(btn => {
+            if (btn.classList.contains('disabled')) return;
+            const active = btn.dataset.mobileLetter === this.alphabetFilter;
+            btn.className = active
+                ? 'mobile-az-btn h-8 rounded-lg text-xs font-bold bg-indigo-600 text-white'
+                : 'mobile-az-btn h-8 rounded-lg text-xs font-semibold bg-gray-800/80 text-gray-200 hover:bg-gray-700';
+        });
+
+        // Desktop Quick Filter Pills
         document.querySelectorAll('[data-quick-filter]').forEach(chip => {
             const key = chip.dataset.quickFilter;
             const active = this.quickFilter === key;
@@ -1526,21 +1610,28 @@ class ArchetypeLoader {
         const hasFilter =
             this.searchQuery.trim() !== '' ||
             this.alphabetFilter !== 'all' ||
-            this.quickFilter !== 'all';
+            this.quickFilter !== 'all' ||
+            this.categoryFilter !== 'all';
 
-        ['mobile-reset-filters', 'desktop-reset-filters'].forEach(id => {
-            const btn = document.getElementById(id);
-            if (btn) btn.classList.toggle('hidden', !hasFilter);
-        });
+        const deskReset = document.getElementById('desktop-reset-filters');
+        if (deskReset) deskReset.classList.toggle('hidden', !hasFilter);
+
+        const mobileFilterBar = document.getElementById('mobile-active-filter-bar');
+        if (mobileFilterBar) {
+            mobileFilterBar.classList.toggle('hidden', !hasFilter);
+            mobileFilterBar.classList.toggle('flex', hasFilter);
+        }
+
+        this.syncSortSheetSelection();
     }
 
     updateDeckTotals() {
-        const mobTotal = document.getElementById('mobile-deck-total');
         const deskTotal = document.getElementById('desktop-deck-total');
+        const searchInput = document.getElementById('search-input');
         const n = this.archetypes.length;
         if (n > 0) {
-            if (mobTotal) mobTotal.textContent = `${n} Yu-Gi-Oh! Decks`;
             if (deskTotal) deskTotal.textContent = `${n} archetypes & series`;
+            if (searchInput) searchInput.placeholder = `Search ${n} archetypes...`;
         }
     }
 
@@ -1554,7 +1645,8 @@ class ArchetypeLoader {
         const isFiltered =
             this.searchQuery.trim() !== '' ||
             this.alphabetFilter !== 'all' ||
-            this.quickFilter !== 'all';
+            this.quickFilter !== 'all' ||
+            this.categoryFilter !== 'all';
 
         const text = isFiltered
             ? `${totalMatches} of ${totalAll} matching`
@@ -1563,7 +1655,9 @@ class ArchetypeLoader {
                 : `${totalAll} decks`;
 
         if (counter) counter.textContent = text;
-        if (mobileCounter) mobileCounter.textContent = text;
+        if (mobileCounter) {
+            mobileCounter.textContent = `${totalMatches} matching ${totalMatches === 1 ? 'deck' : 'decks'}`;
+        }
     }
 
     showLoading() {
@@ -1661,6 +1755,20 @@ class ArchetypeLoader {
             }
             btn.classList.toggle('disabled', !availableLetters.has(letter));
         });
+
+        document.querySelectorAll('[data-mobile-letter]').forEach(btn => {
+            const letter = btn.dataset.mobileLetter;
+            const enabled = letter === 'all' || availableLetters.has(letter);
+            btn.disabled = !enabled;
+            if (!enabled) {
+                btn.className = 'mobile-az-btn disabled h-8 rounded-lg text-xs text-gray-600 bg-gray-900/40 cursor-not-allowed';
+            } else {
+                const active = letter === this.alphabetFilter;
+                btn.className = active
+                    ? 'mobile-az-btn h-8 rounded-lg text-xs font-bold bg-indigo-600 text-white'
+                    : 'mobile-az-btn h-8 rounded-lg text-xs font-semibold bg-gray-800/80 text-gray-200 hover:bg-gray-700';
+            }
+        });
     }
 
     saveAlphabetFilter(letter) {
@@ -1688,12 +1796,23 @@ class ArchetypeLoader {
         try { localStorage.setItem(this.quickFilterRestoreKey, filter); } catch (e) { }
     }
 
+    saveCategoryFilter(cat) {
+        try { localStorage.setItem(this.categoryRestoreKey, cat); } catch (e) { }
+    }
+
     restoreQuickFilter() {
         try {
             const saved = localStorage.getItem(this.quickFilterRestoreKey);
             if (saved && ['all', 'recent', 'archetypes', 'series'].includes(saved)) {
                 this.quickFilter = saved;
-                this.categoryFilter = (saved === 'archetypes' || saved === 'series') ? saved : 'all';
+            }
+            const savedCat = localStorage.getItem(this.categoryRestoreKey);
+            if (savedCat && ['all', 'archetypes', 'series'].includes(savedCat)) {
+                this.categoryFilter = savedCat;
+            } else {
+                this.categoryFilter = (this.quickFilter === 'archetypes' || this.quickFilter === 'series')
+                    ? this.quickFilter
+                    : 'all';
             }
         } catch (e) {
             this.quickFilter = 'all';
@@ -1708,7 +1827,7 @@ class ArchetypeLoader {
     restoreSortBy() {
         try {
             const saved = localStorage.getItem(this.sortRestoreKey);
-            if (saved && Object.prototype.hasOwnProperty.call(this.sortShortLabels, saved)) {
+            if (saved && Object.prototype.hasOwnProperty.call(this.mobileSortLabels, saved)) {
                 this.sortBy = saved;
             }
         } catch (e) {
