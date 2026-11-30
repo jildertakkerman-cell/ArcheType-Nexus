@@ -109,14 +109,20 @@
     function tuckIconWhileReading() {
         var lastY = window.scrollY;
         var ticking = false;
+        var isTucked = false;
         window.addEventListener('scroll', function () {
             if (ticking) return;
             ticking = true;
             requestAnimationFrame(function () {
                 ticking = false;
                 var y = window.scrollY;
-                if (Math.abs(y - lastY) < 6) return;
-                iconButton.classList.toggle('is-tucked', y > lastY && y > 200);
+                var delta = y - lastY;
+                if (delta > -6 && delta < 6) return;
+                var shouldTuck = delta > 0 && y > 200;
+                if (shouldTuck !== isTucked) {
+                    isTucked = shouldTuck;
+                    iconButton.classList.toggle('is-tucked', shouldTuck);
+                }
                 lastY = y;
             });
         }, { passive: true });

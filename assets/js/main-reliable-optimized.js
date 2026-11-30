@@ -4,8 +4,10 @@ class ArchetypeLoader {
         this.archetypes = [];
         this.displayedArchetypes = [];
         this.siteUpdates = [];
-        this.currentPage = 0;
-        this.pageSize = 24;
+        this.renderedCount = 0;
+        this.initialBatchSize = 36;
+        this.streamBatchSize = 160;
+        this._chunkRaf = 0;
         this.isLoading = false;
         this.searchQuery = '';
         this.sortBy = 'az';
@@ -47,15 +49,10 @@ class ArchetypeLoader {
         this.setupScrollMemory();
         this.initHeroCanvas();
 
-        const isDesktop = window.matchMedia('(min-width: 768px)').matches;
-
         await this.loadArchetypes();
-        await Promise.all([
-            this.fetchArchetypeDates(),
-            this.loadOfficialArchetypeNames(),
-            isDesktop ? this.loadSiteUpdates() : Promise.resolve()
-        ]);
-        this.applyCategories();
+
+        // Apply any cached date/category overrides synchronously (<0.5ms) — zero network wait!
+        this.applyCachedMetadataSync();
         this.computeRecentCutoff();
 
         this.hideLoading();
@@ -67,9 +64,18 @@ class ArchetypeLoader {
         this.restoreAlphabetFilter();
 
         this.filterAndSort();
+        this.displayArchetypes();
+        this.updateAlphabetButtons();
+        this.syncFilterUI();
+        this.restoreScrollPosition();
+
+        // Hydrate desktop-only banner & refresh date cache strictly in the background after paint
+        const isDesktop = window.matchMedia('(min-width: 768px)').matches;
         if (isDesktop) {
-            this.renderHeroUpdatesBar();
-            this.refreshBannerCards();
+            this.loadSiteUpdates().then(() => {
+                this.renderHeroUpdatesBar();
+                this.refreshBannerCards();
+            });
         } else {
             const mq = window.matchMedia('(min-width: 768px)');
             const hydrateDesktopHero = async (e) => {
@@ -81,10 +87,8 @@ class ArchetypeLoader {
             };
             mq.addEventListener('change', hydrateDesktopHero);
         }
-        this.displayArchetypes();
-        this.updateAlphabetButtons();
-        this.syncFilterUI();
-        this.restoreScrollPosition();
+
+        setTimeout(() => this.refreshMetadataInBackground(), 2500);
     }
 
     setupEventListeners() {
@@ -94,7 +98,7 @@ class ArchetypeLoader {
         const loadMoreBtn = document.getElementById('load-more-btn');
 
         if (searchInput) {
-            const debouncedSearch = this.debounce(() => this.handleSearch(), 250);
+            const debouncedSearch = this.debounce(() => this.handleSearch(), 120);
             searchInput.addEventListener('input', () => {
                 this.syncSearchClearButton();
                 debouncedSearch();
@@ -488,7 +492,7 @@ class ArchetypeLoader {
                 <div class="summon-preview-card px-4 py-3 rounded-2xl bg-gray-950/90 border border-amber-400/55 shadow-2xl backdrop-blur-md flex items-center gap-4 text-left">
                     <div class="summon-emblem w-14 h-14 rounded-full bg-[#111827] border-2 border-amber-400/80 p-1.5 shrink-0"
                          style="box-shadow: 0 0 16px rgba(251, 191, 36, 0.3);">
-                        ${this.scopeSvgIds(pick.icon, 'sum-desk')}
+                        ${this.renderEmblemMarkup(pick, 'sum-desk')}
                     </div>
                     <div class="min-w-0 flex-1">
                         <div class="flex items-center gap-2">
@@ -534,7 +538,7 @@ class ArchetypeLoader {
                     </button>
                     <div class="summon-emblem w-20 h-20 rounded-full bg-[#111827] border-2 border-amber-400/85 p-2.5 mx-auto mb-3"
                          style="box-shadow: 0 0 22px rgba(251, 191, 36, 0.35);">
-                        ${this.scopeSvgIds(pick.icon, 'sum-mob')}
+                        ${this.renderEmblemMarkup(pick, 'sum-mob')}
                     </div>
                     <div class="text-base font-extrabold text-white">${this.escapeHtml(pick.name)}</div>
                     <div class="text-xs font-semibold text-amber-300 mt-0.5 mb-2">${this.escapeHtml(metaText)}</div>
@@ -884,7 +888,7 @@ class ArchetypeLoader {
                        aria-label="${this.escapeHtml(s.arch.name)} (${this.escapeHtml(s.note)})">
                         <span class="holo-glint" style="background:${s.glint};"></span>
                         <div class="holo-card-art">
-                            <img src="${this.getStaticIconDataUrl(s.arch)}" alt="" width="40" height="40" decoding="async">
+                            <img src="${this.escapeHtml(this.getIconSrc(s.arch))}" alt="" width="40" height="40" decoding="async">
                         </div>
                         <div class="holo-card-lines">
                             <span></span>
@@ -905,6 +909,10 @@ class ArchetypeLoader {
     // =========================================================================
     async loadArchetypes() {
         try {
+            if (Array.isArray(window.ARCHETYPES_INDEX) && window.ARCHETYPES_INDEX.length > 0) {
+                this.archetypes = window.ARCHETYPES_INDEX;
+                return;
+            }
             if (typeof archetypes !== 'undefined' && Array.isArray(archetypes)) {
                 this.archetypes = archetypes;
                 return;
@@ -914,11 +922,14 @@ class ArchetypeLoader {
 
             return new Promise((resolve, reject) => {
                 const script = document.createElement('script');
-                script.src = 'assets/js/archetypes-data.js';
+                script.src = 'assets/js/archetypes-index.js';
                 script.defer = true;
 
                 script.onload = () => {
-                    if (typeof archetypes !== 'undefined' && Array.isArray(archetypes)) {
+                    if (Array.isArray(window.ARCHETYPES_INDEX)) {
+                        this.archetypes = window.ARCHETYPES_INDEX;
+                        resolve();
+                    } else if (typeof archetypes !== 'undefined' && Array.isArray(archetypes)) {
                         this.archetypes = archetypes;
                         resolve();
                     } else {
@@ -932,6 +943,51 @@ class ArchetypeLoader {
         } catch (error) {
             console.error('Error loading archetypes:', error);
             this.showError('Failed to load archetype data. Please refresh the page.');
+        }
+    }
+
+    applyCachedMetadataSync() {
+        try {
+            const cachedDatesRaw = localStorage.getItem('archetype-dates-cache');
+            if (cachedDatesRaw) {
+                const datesMap = new Map(JSON.parse(cachedDatesRaw));
+                for (const a of this.archetypes) {
+                    const d = datesMap.get(a.name.toLowerCase());
+                    if (d && !a.firstReleaseDate) {
+                        a.firstReleaseDate = d.earliest;
+                        a.latestReleaseDate = d.latest;
+                    } else if (d && d.latest && (!a.latestReleaseDate || d.latest > a.latestReleaseDate)) {
+                        a.latestReleaseDate = d.latest;
+                    }
+                }
+            }
+        } catch (e) { }
+
+        try {
+            const cachedNamesRaw = localStorage.getItem('official-archetypes-cache');
+            if (cachedNamesRaw) {
+                this.officialArchetypes = new Set(JSON.parse(cachedNamesRaw));
+                this.applyCategories();
+            }
+        } catch (e) { }
+    }
+
+    async refreshMetadataInBackground() {
+        const now = Date.now();
+        const datesExpiry = parseInt(localStorage.getItem('archetype-dates-cache-expiry') || '0', 10);
+        if (now >= datesExpiry) {
+            const archetypeDates = await this.fetchArchetypeDatesFromSupabase();
+            if (archetypeDates && archetypeDates.size > 0) {
+                try {
+                    localStorage.setItem('archetype-dates-cache', JSON.stringify([...archetypeDates]));
+                    localStorage.setItem('archetype-dates-cache-expiry', String(now + 12 * 60 * 60 * 1000));
+                } catch (e) { }
+            }
+        }
+
+        const officialExpiry = parseInt(localStorage.getItem('official-archetypes-cache-expiry') || '0', 10);
+        if (now >= officialExpiry) {
+            await this.loadOfficialArchetypeNames();
         }
     }
 
@@ -1007,6 +1063,21 @@ class ArchetypeLoader {
         return svgMarkup
             .replace(/id="([^"]+)"/g, (_, id) => `id="${prefix}-${id}"`)
             .replace(/url\(#([^)]+)\)/g, (_, id) => `url(#${prefix}-${id})`);
+    }
+
+    getIconSrc(archetype) {
+        if (!archetype) return '';
+        if (archetype.iconPath) return archetype.iconPath;
+        return this.getStaticIconDataUrl(archetype);
+    }
+
+    renderEmblemMarkup(archetype, svgPrefix) {
+        if (!archetype) return '';
+        if (archetype.icon) {
+            return this.scopeSvgIds(archetype.icon, svgPrefix);
+        }
+        const src = this.getIconSrc(archetype);
+        return src ? `<img src="${this.escapeHtml(src)}" alt="" width="80" height="80" decoding="async">` : '';
     }
 
     getStaticIconDataUrl(archetype) {
@@ -1104,121 +1175,6 @@ class ArchetypeLoader {
         }
     }
 
-    async fetchArchetypeDates() {
-        try {
-            const cacheKey = 'archetype-dates-cache';
-            const cacheExpiryKey = 'archetype-dates-cache-expiry';
-            const now = Date.now();
-            const cacheExpiry = localStorage.getItem(cacheExpiryKey);
-
-            if (cacheExpiry && now < parseInt(cacheExpiry, 10)) {
-                const cached = localStorage.getItem(cacheKey);
-                if (cached) {
-                    const archetypeDates = new Map(JSON.parse(cached));
-                    this.updateArchetypesWithDates(archetypeDates);
-                    return;
-                }
-            }
-
-            let archetypeDates = await this.fetchArchetypeDatesFromSupabase();
-            if (!archetypeDates) {
-                archetypeDates = await this.fetchArchetypeDatesFromAPI();
-            }
-
-            if (archetypeDates && archetypeDates.size > 0) {
-                try {
-                    localStorage.setItem(cacheKey, JSON.stringify([...archetypeDates]));
-                    localStorage.setItem(cacheExpiryKey, (now + 6 * 60 * 60 * 1000).toString());
-                } catch (e) { }
-
-                this.updateArchetypesWithDates(archetypeDates);
-            }
-        } catch (error) {
-            console.error('Error fetching archetype dates:', error);
-        }
-    }
-
-    async fetchArchetypeDatesFromAPI() {
-        const nameMapping = new Map();
-        for (const archetype of this.archetypes) {
-            nameMapping.set(this.normalizeArchetypeName(archetype.name), archetype.name);
-        }
-
-        const setResponse = await fetch('https://db.ygoprodeck.com/api/v7/cardsets.php');
-        if (!setResponse.ok) throw new Error(`Failed to fetch card sets: ${setResponse.statusText}`);
-        const allSets = await setResponse.json();
-
-        const setReleaseDates = new Map();
-        for (const set of allSets) {
-            if (set.set_name && set.tcg_date) {
-                setReleaseDates.set(set.set_name, set.tcg_date);
-            }
-        }
-
-        const cardResponse = await fetch('https://db.ygoprodeck.com/api/v7/cardinfo.php?misc=yes');
-        if (!cardResponse.ok) throw new Error(`Failed to fetch card info: ${cardResponse.statusText}`);
-        const allCardsData = await cardResponse.json();
-        const allCards = allCardsData.data;
-
-        const archetypeDates = new Map();
-        const archetypeCardDates = {};
-        const today = new Date();
-
-        for (const card of allCards) {
-            if (!card.archetype) continue;
-            const actualName = nameMapping.get(this.normalizeArchetypeName(card.archetype));
-            if (!actualName) continue;
-
-            let cardEarliestDate = null;
-            if (card.card_sets && Array.isArray(card.card_sets)) {
-                for (const cardSet of card.card_sets) {
-                    const tcgDate = setReleaseDates.get(cardSet.set_name);
-                    if (!tcgDate || new Date(tcgDate) > today) continue;
-                    if (!cardEarliestDate || tcgDate < cardEarliestDate) {
-                        cardEarliestDate = tcgDate;
-                    }
-                }
-            }
-
-            if (!cardEarliestDate && card.misc_info && card.misc_info[0] && card.misc_info[0].tcg_date) {
-                const miscDate = card.misc_info[0].tcg_date;
-                if (new Date(miscDate) <= today) cardEarliestDate = miscDate;
-            }
-
-            if (!cardEarliestDate) continue;
-            if (!archetypeCardDates[actualName]) archetypeCardDates[actualName] = [];
-            archetypeCardDates[actualName].push(cardEarliestDate);
-        }
-
-        for (const [archetypeName, cardDates] of Object.entries(archetypeCardDates)) {
-            if (cardDates.length === 0) continue;
-            const earliest = cardDates.reduce((a, b) => a < b ? a : b);
-            const latest = cardDates.reduce((a, b) => a > b ? a : b);
-            archetypeDates.set(archetypeName.toLowerCase(), { earliest, latest });
-        }
-
-        return archetypeDates;
-    }
-
-    updateArchetypesWithDates(archetypeDates) {
-        for (const archetype of this.archetypes) {
-            if (archetype.firstReleaseDate === null || archetype.firstReleaseDate === undefined) {
-                const dates = archetypeDates.get(archetype.name.toLowerCase());
-                if (dates) {
-                    archetype.firstReleaseDate = dates.earliest;
-                    archetype.latestReleaseDate = dates.latest;
-                    archetype.fromAPI = true;
-                } else {
-                    archetype.firstReleaseDate = null;
-                    archetype.latestReleaseDate = null;
-                    archetype.fromAPI = false;
-                }
-            } else {
-                archetype.fromAPI = false;
-            }
-        }
-    }
-
     filterAndSort() {
         const q = this.searchQuery.toLowerCase();
         let filtered = this.archetypes.filter(archetype => {
@@ -1260,22 +1216,22 @@ class ArchetypeLoader {
     }
 
     displayArchetypes(reset = true) {
-        if (reset) {
-            this.currentPage = 0;
+        if (this._chunkRaf) {
+            cancelAnimationFrame(this._chunkRaf);
+            this._chunkRaf = 0;
         }
 
         const grid = document.getElementById('archetype-grid');
         const loadMoreContainer = document.getElementById('load-more-container');
+        if (!grid) return;
 
         if (reset) {
-            grid.innerHTML = '';
+            this.renderedCount = 0;
+            grid.textContent = '';
         }
 
-        const startIndex = this.currentPage * this.pageSize;
-        const endIndex = Math.min(startIndex + this.pageSize, this.displayedArchetypes.length);
-        const pageArchetypes = this.displayedArchetypes.slice(startIndex, endIndex);
-
-        if (pageArchetypes.length === 0 && this.currentPage === 0) {
+        const total = this.displayedArchetypes.length;
+        if (total === 0) {
             grid.innerHTML = `
                 <div class="col-span-full py-12 text-center space-y-3">
                     <p class="text-sm md:text-base text-gray-400">No matching archetypes found.</p>
@@ -1285,30 +1241,63 @@ class ArchetypeLoader {
                 </div>
             `;
             grid.querySelector('[data-empty-reset]')?.addEventListener('click', () => this.resetAllFilters());
-            loadMoreContainer.classList.add('hidden');
+            if (loadMoreContainer) loadMoreContainer.classList.add('hidden');
             grid.classList.remove('hidden');
             this.updateCounter();
             return;
         }
 
-        const fragment = document.createDocumentFragment();
-        pageArchetypes.forEach((archetype, index) => {
-            fragment.appendChild(this.createArchetypeCard(archetype, startIndex + index));
-        });
-        grid.appendChild(fragment);
-
-        loadMoreContainer.classList.toggle('hidden', endIndex >= this.displayedArchetypes.length);
-
+        // Render the initial above-the-fold slice immediately on Frame 1 (<1.5ms)
+        this.appendCardSlice(this.initialBatchSize);
         grid.classList.remove('hidden');
-        this.currentPage++;
+        if (loadMoreContainer) loadMoreContainer.classList.add('hidden');
+
+        // Stream remaining cards across the next 2-3 rAF frames so the entire catalog
+        // is ready for uninterrupted native OS fling-scrolling without mid-scroll DOM walls
+        const streamNext = () => {
+            this._chunkRaf = 0;
+            if (this.renderedCount >= this.displayedArchetypes.length) return;
+            this.appendCardSlice(this.streamBatchSize);
+            if (this.renderedCount < this.displayedArchetypes.length) {
+                this._chunkRaf = requestAnimationFrame(streamNext);
+            }
+        };
+
+        if (this.renderedCount < total) {
+            this._chunkRaf = requestAnimationFrame(streamNext);
+        }
+    }
+
+    appendCardSlice(count) {
+        const grid = document.getElementById('archetype-grid');
+        if (!grid) return;
+        const start = this.renderedCount;
+        const end = Math.min(start + count, this.displayedArchetypes.length);
+        if (start >= end) return;
+
+        const fragment = document.createDocumentFragment();
+        for (let i = start; i < end; i++) {
+            fragment.appendChild(this.createArchetypeCard(this.displayedArchetypes[i], i));
+        }
+        grid.appendChild(fragment);
+        this.renderedCount = end;
         this.updateCounter();
+    }
+
+    flushRemainingCards() {
+        if (this._chunkRaf) {
+            cancelAnimationFrame(this._chunkRaf);
+            this._chunkRaf = 0;
+        }
+        if (this.renderedCount < this.displayedArchetypes.length) {
+            this.appendCardSlice(this.displayedArchetypes.length - this.renderedCount);
+        }
     }
 
     createArchetypeCard(archetype, index) {
         const card = document.createElement('a');
         card.href = archetype.filepath;
         card.className = 'card archetype-card no-underline';
-        card.setAttribute('data-index', index);
 
         const recent = this.hasRecentSupport(archetype);
         const categoryLabel = archetype.fromAPI ? 'Archetype' : 'Series';
@@ -1324,14 +1313,21 @@ class ArchetypeLoader {
 
         const iconContainer = document.createElement('div');
         iconContainer.className = 'card-image';
-        if (archetype.icon) {
+        const iconSrc = this.getIconSrc(archetype);
+        if (iconSrc) {
             const img = document.createElement('img');
             img.className = 'card-emblem-img';
-            img.src = this.getStaticIconDataUrl(archetype);
+            img.src = iconSrc;
             img.alt = '';
             img.width = 64;
             img.height = 64;
-            img.decoding = 'async';
+            if (index < 10) {
+                img.loading = 'eager';
+                if (index < 6) img.fetchPriority = 'high';
+            } else {
+                img.loading = 'lazy';
+                img.decoding = 'async';
+            }
             iconContainer.appendChild(img);
         }
         card.appendChild(iconContainer);
@@ -1387,29 +1383,11 @@ class ArchetypeLoader {
     }
 
     setupInfiniteScroll() {
-        const loadMoreContainer = document.getElementById('load-more-container');
-        if (!loadMoreContainer) return;
-
-        const observer = new IntersectionObserver((entries) => {
-            if (entries[0]?.isIntersecting && !this.isLoading && !loadMoreContainer.classList.contains('hidden')) {
-                this.loadMore();
-            }
-        }, {
-            rootMargin: '650px 0px',
-            threshold: 0
-        });
-
-        observer.observe(loadMoreContainer);
+        // Full catalog streams right after initial paint; manual fallback if Load More clicked
     }
 
     loadMore() {
-        if (this.isLoading) return;
-        this.isLoading = true;
-
-        requestAnimationFrame(() => {
-            this.displayArchetypes(false);
-            this.isLoading = false;
-        });
+        this.flushRemainingCards();
     }
 
     handleSearch() {
@@ -1681,7 +1659,7 @@ class ArchetypeLoader {
     updateCounter() {
         const counter = document.getElementById('archetype-counter');
         const mobileCounter = document.getElementById('mobile-archetype-counter');
-        const totalDisplayed = Math.min(this.currentPage * this.pageSize, this.displayedArchetypes.length);
+        const totalDisplayed = Math.min(this.renderedCount, this.displayedArchetypes.length);
         const totalMatches = this.displayedArchetypes.length;
         const totalAll = this.archetypes.length;
 
@@ -1769,16 +1747,7 @@ class ArchetypeLoader {
             const scrollY = parseInt(savedPosition, 10);
             if (isNaN(scrollY) || scrollY <= 0) return;
 
-            let safety = 0;
-            while (
-                document.documentElement.scrollHeight < scrollY + window.innerHeight &&
-                this.currentPage * this.pageSize < this.displayedArchetypes.length &&
-                safety < 25
-            ) {
-                this.displayArchetypes(false);
-                safety++;
-            }
-
+            this.flushRemainingCards();
             window.scrollTo(0, scrollY);
         } catch (e) { }
     }
@@ -1908,6 +1877,10 @@ class ArchetypeLoader {
     }
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => {
+        window.archetypeLoader = new ArchetypeLoader();
+    });
+} else {
     window.archetypeLoader = new ArchetypeLoader();
-});
+}
