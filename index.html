@@ -25,10 +25,10 @@
     }
     </script>
     <script src="assets/js/google-analytics.js"></script>
-    <!-- Supabase CDN for gameplay tags (optional - tags will silently skip if not configured) -->
-    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-    <script src="assets/js/supabase-config.js"></script>
-    <script src="assets/js/auth.js"></script>
+    <!-- Supabase CDN for auth & personal banner cards (deferred so HTML never blocks) -->
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2" defer></script>
+    <script src="assets/js/supabase-config.js" defer></script>
+    <script src="assets/js/auth.js" defer></script>
     <script>
         async function syncAuthIndicators(session) {
             const loggedIn = Boolean(session);
@@ -69,7 +69,6 @@
             }
         });
     </script>
-    <script src="assets/js/card-loader.js"></script>
     <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="32x32" href="favicon-32x32.png">
     <link rel="icon" type="image/png" sizes="16x16" href="favicon-16x16.png">
@@ -77,10 +76,10 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css" media="print" onload="this.media='all'">
+    <noscript><link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css"></noscript>
     <link href="./output.css" rel="stylesheet">
     <link rel="stylesheet" href="assets/css/styles.css">
-    <link rel="stylesheet" href="assets/css/updates.css">
     <link rel="stylesheet" href="assets/css/cookie-consent.css">
 
 <style>
@@ -254,6 +253,7 @@
     }
 
     .holo-card-art svg,
+    .holo-card-art img,
     .summon-emblem svg {
         width: 100%;
         height: 100%;
@@ -421,6 +421,8 @@
         flex-direction: column;
         align-items: center;
         text-align: center;
+        contain: layout paint;
+        touch-action: manipulation;
     }
 
     #archetype-grid .card-recent-dot {
@@ -442,15 +444,14 @@
         margin: 0 auto 0.75rem auto;
     }
 
-    #archetype-grid .card-image svg {
+    #archetype-grid .card-image svg,
+    #archetype-grid .card-image img {
         width: 100%;
         height: 100%;
-    }
-
-    #archetype-grid .card-image .icon-loading {
-        width: 44px !important;
-        height: 44px !important;
-        margin: 0 !important;
+        display: block;
+        pointer-events: none;
+        user-select: none;
+        -webkit-user-drag: none;
     }
 
     #archetype-grid .card-body {
@@ -511,12 +512,28 @@
         }
     }
 
+    body[data-page="index"] .cc-icon-btn {
+        transition: transform 0.22s ease, opacity 0.22s ease, visibility 0.22s ease;
+        will-change: transform, opacity;
+    }
+
+    body[data-page="index"] .cc-icon-btn.visible {
+        animation: none;
+    }
+
+    body[data-page="index"] footer {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 130px;
+    }
+
     /* =====================================================================
-       CLEAN, CALM MOBILE LAYOUT (< 768px)
+       CLEAN, CALM MOBILE LAYOUT (< 768px) — GPU COMPOSITOR OPTIMIZED
        ===================================================================== */
     @media (max-width: 767px) {
         body[data-page="index"] {
             padding: 0 0 2rem 0;
+            background-color: #111827;
+            background-image: none;
         }
 
         .nexus-hero {
@@ -528,8 +545,8 @@
             top: 0;
             z-index: 35;
             height: 54px;
-            background: rgba(17, 24, 39, 0.96);
-            backdrop-filter: blur(12px);
+            background-color: #111827;
+            transform: translateZ(0);
         }
 
         .mobile-controls-dock {
@@ -539,21 +556,31 @@
             margin-left: -1rem;
             margin-right: -1rem;
             padding: 0 1rem 0.75rem 1rem;
-            background: rgba(17, 24, 39, 0.96);
-            border-bottom: 1px solid rgba(30, 41, 59, 0.85);
-            backdrop-filter: blur(12px);
+            background-color: #111827;
+            border-bottom: 1px solid rgba(30, 41, 59, 0.9);
+            transform: translateZ(0);
         }
 
         #archetype-grid .archetype-card {
             background-color: #1b2434;
             border-color: rgba(30, 41, 59, 0.95);
             box-shadow: none;
+            transition: none;
+        }
+
+        #archetype-grid .card-image {
+            transition: none;
         }
 
         #archetype-grid .archetype-card:hover {
             transform: none;
-            border-color: #475569;
+            border-color: rgba(30, 41, 59, 0.95);
             box-shadow: none;
+        }
+
+        #archetype-grid .archetype-card:hover .card-image {
+            transform: none;
+            border-color: #334155;
         }
 
         /* -----------------------------------------------------------------
@@ -587,11 +614,6 @@
             flex-shrink: 0;
             background-color: #101624;
             border: 1px solid #334155;
-        }
-
-        #archetype-grid[data-mobile-view="rows"] .card-image .icon-loading {
-            width: 30px !important;
-            height: 30px !important;
         }
 
         #archetype-grid[data-mobile-view="rows"] .card-body {
@@ -667,11 +689,6 @@
             border: 1px solid #334155;
         }
 
-        #archetype-grid[data-mobile-view="tiles"] .card-image .icon-loading {
-            width: 34px !important;
-            height: 34px !important;
-        }
-
         #archetype-grid[data-mobile-view="tiles"] .card-title {
             font-size: 0.875rem;
             line-height: 1.3;
@@ -710,7 +727,14 @@
         <div class="flex items-center gap-1.5 shrink-0">
             <button id="mobile-random-btn" type="button" title="Random Archetype" aria-label="Summon a random archetype"
                 class="w-9 h-9 rounded-xl bg-gray-800/70 hover:bg-gray-800 border border-gray-700/80 flex items-center justify-center text-amber-300 transition-colors">
-                <i class="fas fa-dice text-sm"></i>
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="3" width="18" height="18" rx="4" />
+                    <circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
+                    <circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
+                    <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+                    <circle cx="8.5" cy="15.5" r="1.2" fill="currentColor" stroke="none" />
+                    <circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" stroke="none" />
+                </svg>
             </button>
 
             <button id="mobile-menu-btn" type="button" title="Menu" aria-label="Open navigation menu" aria-expanded="false"
@@ -764,7 +788,14 @@
                 <div class="flex items-center gap-2">
                     <button id="desktop-random-btn" type="button"
                         class="px-3.5 py-1.5 rounded-xl bg-gray-950/65 hover:bg-indigo-500/35 border border-indigo-400/40 hover:border-amber-400/70 text-xs font-semibold text-indigo-100 flex items-center gap-1.5 backdrop-blur-sm transition-all">
-                        <i class="fas fa-dice text-amber-300 text-xs"></i>
+                        <svg class="w-3.5 h-3.5 text-amber-300 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <rect x="3" y="3" width="18" height="18" rx="4" />
+                            <circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
+                            <circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none" />
+                            <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+                            <circle cx="8.5" cy="15.5" r="1.2" fill="currentColor" stroke="none" />
+                            <circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" stroke="none" />
+                        </svg>
                         <span>Random</span>
                     </button>
 
@@ -825,7 +856,10 @@
                         <div class="relative w-full md:w-80">
                             <input type="text" id="search-input" placeholder="Search archetypes..."
                                 class="w-full bg-[#1b2434] md:bg-[#1f2937] text-white placeholder-gray-400 text-sm py-2.5 pl-10 pr-9 rounded-xl border border-gray-700/80 focus:outline-none focus:border-indigo-400 transition-colors">
-                            <i class="fas fa-search absolute left-3.5 top-1/2 transform -translate-y-1/2 text-gray-400 text-sm"></i>
+                            <svg class="w-4 h-4 absolute left-3.5 top-1/2 transform -translate-y-1/2 text-gray-400 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <circle cx="11" cy="11" r="7" />
+                                <path d="M20 20l-3.5-3.5" />
+                            </svg>
                             <button id="search-clear-btn" type="button" aria-label="Clear search"
                                 class="hidden absolute right-2.5 top-1/2 transform -translate-y-1/2 w-6 h-6 rounded-full bg-gray-700 hover:bg-gray-600 text-gray-200 text-xs flex items-center justify-center">
                                 &times;
@@ -1100,7 +1134,7 @@
          SHARED SLIDE-OVER NAVIGATION & TOOLS DRAWER (Desktop & Mobile)
          =================================================================== -->
     <div id="site-drawer-overlay" style="z-index: 99998;" class="hidden fixed inset-0" role="dialog" aria-modal="true" aria-label="Navigation and tools">
-        <div id="site-drawer-backdrop" class="overlay-backdrop absolute inset-0 bg-black/65 backdrop-blur-sm opacity-0"></div>
+        <div id="site-drawer-backdrop" class="overlay-backdrop absolute inset-0 bg-black/75 md:bg-black/65 md:backdrop-blur-sm opacity-0"></div>
         <aside id="site-drawer-panel"
             class="drawer-panel absolute top-0 right-0 bottom-0 w-80 max-w-[85vw] bg-[#0f172a] border-l border-gray-800 shadow-2xl flex flex-col translate-x-full">
             <div class="px-5 py-4 border-b border-gray-800 flex items-center justify-between">
@@ -1163,7 +1197,7 @@
          MOBILE SHOWY RANDOM SUMMON OVERLAY (< 768px)
          =================================================================== -->
     <div id="mobile-summon-overlay" style="z-index: 99998;" class="hidden md:hidden fixed inset-0 flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-label="Summoned random archetype">
-        <div id="mobile-summon-backdrop" class="overlay-backdrop absolute inset-0 bg-black/75 backdrop-blur-sm"></div>
+        <div id="mobile-summon-backdrop" class="overlay-backdrop absolute inset-0 bg-black/80"></div>
         <div id="mobile-summon-stage" class="relative z-10 w-full max-w-sm"></div>
     </div>
 
@@ -1171,7 +1205,7 @@
          UNIFIED MOBILE SORT & FILTER BOTTOM SHEET (< 768px)
          =================================================================== -->
     <div id="mobile-sort-sheet" style="z-index: 99998;" class="hidden md:hidden fixed inset-0" role="dialog" aria-modal="true" aria-label="Sort and filter archetypes">
-        <div id="mobile-sort-backdrop" class="overlay-backdrop absolute inset-0 bg-black/65 backdrop-blur-sm opacity-0"></div>
+        <div id="mobile-sort-backdrop" class="overlay-backdrop absolute inset-0 bg-black/75 opacity-0"></div>
         <div id="mobile-sort-panel"
             class="sheet-panel absolute left-0 right-0 bottom-0 max-h-[85vh] overflow-y-auto bg-[#0f172a] border-t border-gray-800 rounded-t-3xl p-4 pb-6 shadow-2xl translate-y-full space-y-4">
             <div class="w-10 h-1 rounded-full bg-gray-700 mx-auto"></div>
@@ -1232,40 +1266,12 @@
         </div>
     </div>
 
-    <!-- Scripts -->
-    <script src="assets/js/main-reliable-optimized.js"></script>
-    <script>
-        function updateNewestSupportLink() {
-            if (typeof archetypes === 'undefined' || !Array.isArray(archetypes)) {
-                setTimeout(updateNewestSupportLink, 100);
-                return;
-            }
-
-            const withDates = archetypes.filter(a => a.latestReleaseDate);
-            if (withDates.length === 0) {
-                setTimeout(updateNewestSupportLink, 200);
-                return;
-            }
-
-            withDates.sort((a, b) => b.latestReleaseDate.localeCompare(a.latestReleaseDate));
-            const newest = withDates[0];
-
-            const link = document.getElementById('newest-support-link');
-            const nameSpan = document.getElementById('newest-support-name');
-
-            if (link && nameSpan && newest) {
-                link.href = newest.filepath;
-                nameSpan.textContent = newest.name;
-            }
-        }
-
-        document.addEventListener('DOMContentLoaded', () => {
-            setTimeout(updateNewestSupportLink, 500);
-        });
-    </script>
+    <!-- Scripts (deferred in order so HTML renders immediately & archetypes-data preloads in parallel) -->
+    <script src="assets/js/archetypes-data.js" defer></script>
+    <script src="assets/js/main-reliable-optimized.js" defer></script>
     <!-- Cookie Consent Banner -->
-    <script src="assets/js/cookie-consent.js"></script>
-    <script src="assets/js/cookie-consent-config.js"></script>
+    <script src="assets/js/cookie-consent.js" defer></script>
+    <script src="assets/js/cookie-consent-config.js" defer></script>
 </body>
 
 </html>

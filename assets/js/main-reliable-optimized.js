@@ -47,25 +47,40 @@ class ArchetypeLoader {
         this.setupScrollMemory();
         this.initHeroCanvas();
 
+        const isDesktop = window.matchMedia('(min-width: 768px)').matches;
+
         await this.loadArchetypes();
         await Promise.all([
             this.fetchArchetypeDates(),
             this.loadOfficialArchetypeNames(),
-            this.loadSiteUpdates()
+            isDesktop ? this.loadSiteUpdates() : Promise.resolve()
         ]);
         this.applyCategories();
         this.computeRecentCutoff();
 
         this.hideLoading();
         this.updateDeckTotals();
+        this.updateNewestSupportFooterLink();
         this.restoreSortBy();
         this.restoreQuickFilter();
         this.restoreSearchQuery();
         this.restoreAlphabetFilter();
 
         this.filterAndSort();
-        this.renderHeroUpdatesBar();
-        this.refreshBannerCards();
+        if (isDesktop) {
+            this.renderHeroUpdatesBar();
+            this.refreshBannerCards();
+        } else {
+            const mq = window.matchMedia('(min-width: 768px)');
+            const hydrateDesktopHero = async (e) => {
+                if (!e.matches) return;
+                mq.removeEventListener('change', hydrateDesktopHero);
+                await this.loadSiteUpdates();
+                this.renderHeroUpdatesBar();
+                this.refreshBannerCards();
+            };
+            mq.addEventListener('change', hydrateDesktopHero);
+        }
         this.displayArchetypes();
         this.updateAlphabetButtons();
         this.syncFilterUI();
@@ -344,12 +359,17 @@ class ArchetypeLoader {
         const canvas = document.getElementById('hero-canvas');
         if (!hero || !canvas) return;
 
+        const desktopMq = window.matchMedia('(min-width: 768px)');
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (reduceMotion) return;
+
         const ctx = canvas.getContext('2d');
         if (!ctx) return;
 
         let width = 0;
         let height = 0;
         let heroVisible = true;
+        let rafId = 0;
 
         const palette = ['#818cf8', '#cbd5e1', '#93c5fd', '#fcd34d'];
         const particles = Array.from({ length: 16 }, (_, i) => ({
@@ -363,6 +383,7 @@ class ArchetypeLoader {
         }));
 
         const resize = () => {
+            if (!desktopMq.matches) return;
             const rect = hero.getBoundingClientRect();
             const dpr = Math.min(window.devicePixelRatio || 1, 2);
             width = rect.width;
@@ -374,29 +395,20 @@ class ArchetypeLoader {
             }
         };
 
-        resize();
-        window.addEventListener('resize', resize);
-
-        const io = new IntersectionObserver((entries) => {
-            heroVisible = entries[0]?.isIntersecting ?? true;
-            if (heroVisible && width === 0) resize();
-        }, { threshold: 0.05 });
-        io.observe(hero);
-
-        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
         const draw = (now) => {
+            if (!desktopMq.matches) {
+                rafId = 0;
+                return;
+            }
             if (heroVisible && !document.hidden && width > 0 && height > 0) {
                 ctx.clearRect(0, 0, width, height);
 
                 for (const p of particles) {
-                    if (!reduceMotion) {
-                        p.x += p.vx;
-                        p.y += p.vy;
-                        if (p.y < -0.05) { p.y = 1.05; p.x = Math.random(); }
-                        if (p.x < -0.05) p.x = 1.05;
-                        if (p.x > 1.05) p.x = -0.05;
-                    }
+                    p.x += p.vx;
+                    p.y += p.vy;
+                    if (p.y < -0.05) { p.y = 1.05; p.x = Math.random(); }
+                    if (p.x < -0.05) p.x = 1.05;
+                    if (p.x > 1.05) p.x = -0.05;
                     ctx.globalAlpha = 0.22 + 0.2 * Math.sin(now * 0.0012 + p.phase);
                     ctx.fillStyle = p.color;
                     ctx.beginPath();
@@ -405,10 +417,29 @@ class ArchetypeLoader {
                 }
                 ctx.globalAlpha = 1;
             }
-            if (!reduceMotion) requestAnimationFrame(draw);
+            rafId = requestAnimationFrame(draw);
         };
 
-        requestAnimationFrame(draw);
+        const startOrStop = () => {
+            if (desktopMq.matches) {
+                resize();
+                if (!rafId) rafId = requestAnimationFrame(draw);
+            } else if (rafId) {
+                cancelAnimationFrame(rafId);
+                rafId = 0;
+            }
+        };
+
+        window.addEventListener('resize', resize, { passive: true });
+        desktopMq.addEventListener('change', startOrStop);
+
+        const io = new IntersectionObserver((entries) => {
+            heroVisible = entries[0]?.isIntersecting ?? true;
+            if (heroVisible && width === 0 && desktopMq.matches) resize();
+        }, { threshold: 0.05 });
+        io.observe(hero);
+
+        startOrStop();
     }
 
     // =========================================================================
@@ -474,7 +505,7 @@ class ArchetypeLoader {
                         <button type="button" data-summon-again
                             class="px-2.5 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 border border-gray-600 text-amber-300 text-xs font-bold transition-colors flex items-center gap-1">
                             <span>Spin</span>
-                            <i class="fas fa-dice text-xs"></i>
+                            <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/></svg>
                         </button>
                         <button type="button" data-summon-close title="Dismiss" aria-label="Dismiss summoned archetype"
                             class="w-7 h-7 rounded-lg text-gray-400 hover:text-white hover:bg-gray-800 flex items-center justify-center text-sm">
@@ -511,7 +542,7 @@ class ArchetypeLoader {
                     <div class="grid grid-cols-2 gap-2">
                         <button type="button" data-summon-again
                             class="py-2.5 px-3 rounded-xl bg-gray-800 hover:bg-gray-700 border border-gray-600 text-amber-300 text-xs font-bold flex items-center justify-center gap-1.5">
-                            <i class="fas fa-dice text-xs"></i>
+                            <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="8.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/><circle cx="8.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/><circle cx="15.5" cy="15.5" r="1.2" fill="currentColor" stroke="none"/></svg>
                             <span>Spin Again</span>
                         </button>
                         <a href="${this.escapeHtml(pick.filepath)}"
@@ -774,6 +805,7 @@ class ArchetypeLoader {
     }
 
     async refreshBannerCards() {
+        if (!window.matchMedia('(min-width: 768px)').matches) return;
         const container = document.getElementById('hero-holo-cards');
         if (!container || this.archetypes.length === 0) return;
 
@@ -852,7 +884,7 @@ class ArchetypeLoader {
                        aria-label="${this.escapeHtml(s.arch.name)} (${this.escapeHtml(s.note)})">
                         <span class="holo-glint" style="background:${s.glint};"></span>
                         <div class="holo-card-art">
-                            ${this.scopeSvgIds(s.arch.icon, `hero-${idx}`)}
+                            <img src="${this.getStaticIconDataUrl(s.arch)}" alt="" width="40" height="40" decoding="async">
                         </div>
                         <div class="holo-card-lines">
                             <span></span>
@@ -873,6 +905,11 @@ class ArchetypeLoader {
     // =========================================================================
     async loadArchetypes() {
         try {
+            if (typeof archetypes !== 'undefined' && Array.isArray(archetypes)) {
+                this.archetypes = archetypes;
+                return;
+            }
+
             this.showLoading();
 
             return new Promise((resolve, reject) => {
@@ -972,6 +1009,44 @@ class ArchetypeLoader {
             .replace(/url\(#([^)]+)\)/g, (_, id) => `url(#${prefix}-${id})`);
     }
 
+    getStaticIconDataUrl(archetype) {
+        if (!archetype || !archetype.icon) return '';
+        if (archetype._staticIconUrl) return archetype._staticIconUrl;
+
+        let svg = archetype.icon
+            .replace(/<!--[\s\S]*?-->/g, '')
+            .replace(/(<[a-zA-Z0-9]+\b[^>]*?\bopacity=")0("[^>]*?>\s*<animate\b[^>]*?\battributeName="opacity")/gi, '$10.75$2')
+            .replace(/<animate(?:Transform|Motion)?\b[\s\S]*?(?:\/>|<\/animate(?:Transform|Motion)?>)/gi, '')
+            .replace(/<set\b[\s\S]*?(?:\/>|<\/set>)/gi, '')
+            .replace(/&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)/g, '&amp;')
+            .replace(/\s{2,}/g, ' ')
+            .trim();
+
+        if (!/xmlns=/.test(svg)) {
+            svg = svg.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+        }
+
+        archetype._staticIconUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+        return archetype._staticIconUrl;
+    }
+
+    updateNewestSupportFooterLink() {
+        const link = document.getElementById('newest-support-link');
+        const nameSpan = document.getElementById('newest-support-name');
+        if (!link || !nameSpan || !this.archetypes.length) return;
+
+        let newest = null;
+        for (const a of this.archetypes) {
+            if (a.latestReleaseDate && (!newest || a.latestReleaseDate > newest.latestReleaseDate)) {
+                newest = a;
+            }
+        }
+        if (newest) {
+            link.href = newest.filepath;
+            nameSpan.textContent = newest.name;
+        }
+    }
+
     escapeHtml(str) {
         if (str === null || str === undefined) return '';
         return String(str)
@@ -1053,7 +1128,7 @@ class ArchetypeLoader {
             if (archetypeDates && archetypeDates.size > 0) {
                 try {
                     localStorage.setItem(cacheKey, JSON.stringify([...archetypeDates]));
-                    localStorage.setItem(cacheExpiryKey, (now + 10 * 60 * 1000).toString());
+                    localStorage.setItem(cacheExpiryKey, (now + 6 * 60 * 60 * 1000).toString());
                 } catch (e) { }
 
                 this.updateArchetypesWithDates(archetypeDates);
@@ -1227,7 +1302,6 @@ class ArchetypeLoader {
         grid.classList.remove('hidden');
         this.currentPage++;
         this.updateCounter();
-        this.lazyLoadIcons();
     }
 
     createArchetypeCard(archetype, index) {
@@ -1250,12 +1324,16 @@ class ArchetypeLoader {
 
         const iconContainer = document.createElement('div');
         iconContainer.className = 'card-image';
-        iconContainer.setAttribute('data-archetype-name', archetype.name);
-        iconContainer.innerHTML = `
-            <div class="icon-loading bg-gray-700 rounded-full w-11 h-11 flex items-center justify-center">
-                <div class="animate-spin rounded-full h-6 w-6 border-b-2 border-blue-400"></div>
-            </div>
-        `;
+        if (archetype.icon) {
+            const img = document.createElement('img');
+            img.className = 'card-emblem-img';
+            img.src = this.getStaticIconDataUrl(archetype);
+            img.alt = '';
+            img.width = 64;
+            img.height = 64;
+            img.decoding = 'async';
+            iconContainer.appendChild(img);
+        }
         card.appendChild(iconContainer);
 
         const body = document.createElement('div');
@@ -1308,46 +1386,18 @@ class ArchetypeLoader {
         return card;
     }
 
-    lazyLoadIcons() {
-        const iconContainers = document.querySelectorAll('.card-image .icon-loading');
-
-        iconContainers.forEach(container => {
-            const iconContainer = container.parentElement;
-            const archetypeName = iconContainer.getAttribute('data-archetype-name');
-            const idx = iconContainer.closest('.archetype-card')?.getAttribute('data-index') || '0';
-            const archetype = this.archetypes.find(a => a.name === archetypeName);
-
-            if (archetype && archetype.icon) {
-                const observer = new IntersectionObserver((entries) => {
-                    entries.forEach(entry => {
-                        if (entry.isIntersecting) {
-                            setTimeout(() => {
-                                iconContainer.innerHTML = this.scopeSvgIds(archetype.icon, `grid-${idx}`);
-                            }, Math.random() * 90);
-                            observer.unobserve(entry.target);
-                        }
-                    });
-                }, {
-                    threshold: 0.05,
-                    rootMargin: '80px'
-                });
-
-                observer.observe(iconContainer);
-            }
-        });
-    }
-
     setupInfiniteScroll() {
         const loadMoreContainer = document.getElementById('load-more-container');
         if (!loadMoreContainer) return;
 
         const observer = new IntersectionObserver((entries) => {
-            entries.forEach(entry => {
-                if (entry.isIntersecting && !this.isLoading && !loadMoreContainer.classList.contains('hidden')) {
-                    this.loadMore();
-                }
-            });
-        }, { threshold: 0.5 });
+            if (entries[0]?.isIntersecting && !this.isLoading && !loadMoreContainer.classList.contains('hidden')) {
+                this.loadMore();
+            }
+        }, {
+            rootMargin: '650px 0px',
+            threshold: 0
+        });
 
         observer.observe(loadMoreContainer);
     }
@@ -1356,17 +1406,10 @@ class ArchetypeLoader {
         if (this.isLoading) return;
         this.isLoading = true;
 
-        const loadBtn = document.getElementById('load-more-btn');
-        const originalText = loadBtn.textContent;
-        loadBtn.textContent = 'Loading...';
-        loadBtn.disabled = true;
-
-        setTimeout(() => {
+        requestAnimationFrame(() => {
             this.displayArchetypes(false);
-            loadBtn.textContent = originalText;
-            loadBtn.disabled = false;
             this.isLoading = false;
-        }, 200);
+        });
     }
 
     handleSearch() {
@@ -1694,50 +1737,49 @@ class ArchetypeLoader {
     }
 
     setupScrollMemory() {
-        window.addEventListener('beforeunload', () => {
+        window.addEventListener('pagehide', () => {
             this.saveScrollPosition();
             this.saveAlphabetFilter(this.alphabetFilter);
         });
 
-        let scrollTimeout;
-        window.addEventListener('scroll', () => {
-            clearTimeout(scrollTimeout);
-            scrollTimeout = setTimeout(() => {
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') {
                 this.saveScrollPosition();
-            }, 100);
+            }
         });
 
         window.addEventListener('popstate', () => {
-            setTimeout(() => {
-                this.restoreAlphabetFilter();
-                this.restoreScrollPosition();
-            }, 100);
+            this.restoreAlphabetFilter();
+            this.restoreScrollPosition();
         });
     }
 
     saveScrollPosition() {
-        const scrollY = window.scrollY || window.pageYOffset;
+        const scrollY = window.scrollY || window.pageYOffset || 0;
+        this.scrollPosition = scrollY;
         try {
-            localStorage.setItem(this.scrollRestoreKey, scrollY.toString());
-            this.scrollPosition = scrollY;
-        } catch (e) {
-            this.scrollPosition = scrollY;
-        }
+            sessionStorage.setItem(this.scrollRestoreKey, String(Math.round(scrollY)));
+        } catch (e) { }
     }
 
     restoreScrollPosition() {
         try {
-            const savedPosition = localStorage.getItem(this.scrollRestoreKey);
-            if (savedPosition !== null) {
-                const scrollY = parseInt(savedPosition, 10);
-                if (!isNaN(scrollY) && scrollY > 0) {
-                    requestAnimationFrame(() => {
-                        setTimeout(() => {
-                            window.scrollTo({ top: scrollY, behavior: 'smooth' });
-                        }, 200);
-                    });
-                }
+            const savedPosition = sessionStorage.getItem(this.scrollRestoreKey);
+            if (!savedPosition) return;
+            const scrollY = parseInt(savedPosition, 10);
+            if (isNaN(scrollY) || scrollY <= 0) return;
+
+            let safety = 0;
+            while (
+                document.documentElement.scrollHeight < scrollY + window.innerHeight &&
+                this.currentPage * this.pageSize < this.displayedArchetypes.length &&
+                safety < 25
+            ) {
+                this.displayArchetypes(false);
+                safety++;
             }
+
+            window.scrollTo(0, scrollY);
         } catch (e) { }
     }
 
