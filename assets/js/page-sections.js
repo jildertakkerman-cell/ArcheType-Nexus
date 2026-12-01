@@ -1911,3 +1911,149 @@ async function _pcsRenderHistory(slot, ctx, sectionKey, style, originalHTML) {
         </div>`;
     _pcsLoadCardImages(mergedCardMap);
 }
+
+// ---- Mobile Quote-Only Lore Archive compacting (<= 639px) -------------------
+// Pages with a Lore Archive interactive reel are handled by lore-reel.js; this
+// compacts the remaining ~204 quote-only Lore Archive boxes on phones into a
+// 3-line clamped epigraph with a "Read full archive" disclosure toggle.
+function _pcsInitMobileQuoteArchives() {
+    const sections = [...document.querySelectorAll('section')].filter(sec => {
+        if (sec.querySelector('[data-lore-reel]')) return false;
+        const h = sec.querySelector('h2, h3');
+        return h && /^lore archive\b/i.test(h.textContent.trim());
+    });
+    if (!sections.length) return;
+
+    if (!document.getElementById('lore-quote-mobile-style')) {
+        const st = document.createElement('style');
+        st.id = 'lore-quote-mobile-style';
+        st.textContent = `
+            .lore-quote-toggle { display: none; }
+            .lore-quote-head-bare { display: contents; }
+            @media (max-width: 639px) {
+                section.lore-quote-archive {
+                    padding-left: .25rem !important;
+                    padding-right: .25rem !important;
+                    margin-bottom: 1.5rem !important;
+                }
+                section.lore-quote-archive > div {
+                    padding: .875rem .875rem 1rem !important;
+                }
+                .lore-quote-head-row {
+                    display: flex;
+                    align-items: center;
+                    gap: .5rem;
+                    margin-bottom: .5rem !important;
+                }
+                .lore-quote-head-row > div:first-child,
+                section.lore-quote-archive > div > .absolute {
+                    width: 1.65rem !important;
+                    height: 1.65rem !important;
+                    border-radius: .4rem !important;
+                    font-size: .78rem !important;
+                }
+                section.lore-quote-archive > div > .absolute {
+                    top: -.45rem !important;
+                    left: -.45rem !important;
+                }
+                .lore-quote-head-row h2,
+                .lore-quote-head-row h3 {
+                    margin: 0 !important;
+                    min-width: 0;
+                    font-size: .82rem !important;
+                    line-height: 1.25 !important;
+                }
+                .lore-quote-head-bare h2,
+                .lore-quote-head-bare h3 {
+                    margin-left: 1.15rem !important;
+                    padding-top: 0 !important;
+                }
+                section.lore-quote-archive .lore-quote-body {
+                    font-size: .86rem !important;
+                    line-height: 1.55 !important;
+                }
+                section.lore-quote-archive:not(.is-quote-open) .lore-quote-body-first {
+                    display: -webkit-box;
+                    -webkit-line-clamp: 3;
+                    -webkit-box-orient: vertical;
+                    overflow: hidden;
+                    margin-bottom: 0 !important;
+                }
+                section.lore-quote-archive:not(.is-quote-open) .lore-quote-body-extra {
+                    display: none !important;
+                }
+                .lore-quote-toggle {
+                    display: inline-flex;
+                    align-items: center;
+                    gap: .25rem;
+                    margin-top: .5rem;
+                    padding: 0;
+                    border: 0;
+                    background: none;
+                    font: 600 .72rem/1 'Inter', system-ui, sans-serif;
+                    cursor: pointer;
+                }
+                .lore-quote-toggle[hidden] {
+                    display: none;
+                }
+            }
+        `;
+        document.head.appendChild(st);
+    }
+
+    sections.forEach(sec => {
+        if (sec.classList.contains('lore-quote-archive')) return;
+        const heading = sec.querySelector('h2, h3');
+        const card = [...sec.children].find(c => c.contains(heading)) || sec;
+        let headRow = heading.parentElement !== card ? heading.parentElement : null;
+        const quotes = [...card.querySelectorAll('p, blockquote')].filter(p => !p.querySelector('h1, h2, h3'));
+        if (!quotes.length) return;
+
+        sec.classList.add('lore-quote-archive');
+        if (!headRow) {
+            headRow = document.createElement('div');
+            headRow.className = 'lore-quote-head-bare';
+            heading.before(headRow);
+            headRow.appendChild(heading);
+        }
+        headRow.classList.add('lore-quote-head-row');
+
+        quotes.forEach((q, idx) => {
+            q.classList.add('lore-quote-body', idx === 0 ? 'lore-quote-body-first' : 'lore-quote-body-extra');
+        });
+
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'lore-quote-toggle';
+        const accent = getComputedStyle(heading).color;
+        if (accent) toggle.style.color = accent;
+
+        let open = false;
+        const syncToggle = () => {
+            sec.classList.toggle('is-quote-open', open);
+            toggle.setAttribute('aria-expanded', String(open));
+            toggle.innerHTML = open
+                ? 'Show less <span aria-hidden="true">\u25B4</span>'
+                : 'Read full archive <span aria-hidden="true">\u25BE</span>';
+            if (!open && window.innerWidth <= 639) {
+                const overflows = quotes.length > 1 || quotes[0].scrollHeight > quotes[0].clientHeight + 2;
+                toggle.hidden = !overflows;
+            } else {
+                toggle.hidden = false;
+            }
+        };
+        toggle.addEventListener('click', () => {
+            open = !open;
+            syncToggle();
+        });
+        quotes[quotes.length - 1].after(toggle);
+        syncToggle();
+        window.addEventListener('resize', () => { if (!open) syncToggle(); });
+    });
+}
+
+if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', _pcsInitMobileQuoteArchives);
+} else {
+    _pcsInitMobileQuoteArchives();
+}

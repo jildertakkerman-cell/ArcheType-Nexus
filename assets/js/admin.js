@@ -198,11 +198,13 @@
     // Sidebar badge: pending count per moderation group, or the number of
     // test decks needing attention ("!" when the report is out of date).
     function setModeCount(mode, value, title) {
-        const el = document.getElementById(`mode-count-${mode}`);
-        if (!el) return;
-        el.textContent = value ? String(value) : '';
-        el.hidden = !value;
-        if (title) el.title = title; else el.removeAttribute('title');
+        [`mode-count-${mode}`, `mob-mode-count-${mode}`].forEach(id => {
+            const el = document.getElementById(id);
+            if (!el) return;
+            el.textContent = value ? String(value) : '';
+            el.hidden = !value;
+            if (title) el.title = title; else el.removeAttribute('title');
+        });
     }
 
     window.switchTab = function (group, tab, btn) {
@@ -228,8 +230,16 @@
         });
         const active = btn || document.querySelector(`.mode-btn[data-mode="${mode}"]`);
         document.querySelectorAll('.mode-btn').forEach(b => {
-            b.classList.toggle('active', b === active);
-            b.setAttribute('aria-pressed', String(b === active));
+            const isMatch = b.dataset.mode === mode;
+            b.classList.toggle('active', isMatch);
+            b.setAttribute('aria-pressed', String(isMatch));
+        });
+        document.querySelectorAll('.admin-mob-mode-btn').forEach(b => {
+            const isMatch = b.dataset.mobMode === mode;
+            b.classList.toggle('active', isMatch);
+            if (isMatch && window.innerWidth <= 768) {
+                b.scrollIntoView({ inline: 'center', block: 'nearest' });
+            }
         });
         if (location.hash.slice(1) !== mode) history.replaceState(null, '', `#${mode}`);
 
@@ -544,14 +554,11 @@
     }
 
     function findArchetypePageUrl(archetypeName) {
-        // archetypes comes from archetypes-data.js — a bare top-level `const`,
-        // not window-scoped, but still an ordinary global visible here since
-        // both scripts share the same page. Filenames aren't a fixed pattern
-        // ("Deck Analysis" vs "Archetype Breakdown" vs others), so this lookup
-        // is the only reliable way to get the real link — see Admin.html's
-        // script-tag comment.
-        if (typeof archetypes === 'undefined' || !Array.isArray(archetypes)) return null;
-        const match = archetypes.find(a => a.name === archetypeName);
+        const list = Array.isArray(window.ARCHETYPES_INDEX)
+            ? window.ARCHETYPES_INDEX
+            : (typeof archetypes !== 'undefined' && Array.isArray(archetypes) ? archetypes : null);
+        if (!list) return null;
+        const match = list.find(a => a.name === archetypeName);
         return match ? `../${match.filepath}` : null;
     }
 
@@ -2347,12 +2354,16 @@
         }
 
         document.getElementById('admin-content').style.display = '';
+        const mobModes = document.getElementById('admin-mobile-modes');
+        if (mobModes) mobModes.style.display = '';
         try {
             if (localStorage.getItem('archetype_admin_sidebar_collapsed') === '1' || location.hash.slice(1) === 'audit') {
                 document.getElementById('admin-mode-bar')?.classList.add('is-collapsed');
             }
         } catch {}
-        window.CardLoader && window.CardLoader.initAmbientBackdropForCards('admin');
+        if (window.innerWidth > 768 && window.CardLoader) {
+            window.CardLoader.initAmbientBackdropForCards('admin');
+        }
         if (MODES.includes(location.hash.slice(1))) window.switchMode(location.hash.slice(1));
         // report.json is a small static file: load it now so the sidebar badge
         // shows decks needing attention before the mode is opened.

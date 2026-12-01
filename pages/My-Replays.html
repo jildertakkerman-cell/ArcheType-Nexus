@@ -252,88 +252,6 @@
         .account-panel { animation: panelIn 0.2s ease-out; }
         @keyframes panelIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
-        @media (max-width: 768px) {
-            /* Room for the fixed bottom dock */
-            body { padding: 1.5rem 0.85rem calc(6.5rem + env(safe-area-inset-bottom)); }
-
-            .activity-toolbar { flex-direction: column; align-items: stretch; }
-            .activity-toolbar-right { margin-left: 0; }
-
-            /* align-items must reset to stretch here: the desktop flex-start
-               applies to the horizontal axis once direction is column, which
-               makes .account-content shrink-to-fit its widest nowrap child
-               and overflow the viewport (breaking the fixed dock too). */
-            .account-layout { flex-direction: column; gap: 1.25rem; align-items: stretch; }
-
-            /* Belt-and-braces: user/archetype names are arbitrary strings */
-            html, body { overflow-x: hidden; }
-            .replay-card-header { flex-wrap: wrap; }
-            .replay-arc, .replay-names { overflow-wrap: anywhere; }
-
-            /* Date/Turns block competes with the icon + archetype name for
-               row space and (being flex-shrink:0) never gives way itself —
-               that squeezes .replay-card-header-content toward 0 width,
-               which combined with overflow-wrap:anywhere above wraps the
-               archetype name to one letter per line. Bump it to its own
-               row so the name gets the full row width instead. */
-            .replay-side { flex-basis: 100%; margin-top: 0.5rem; padding-left: calc(46px + 0.875rem); }
-            .profile-name { white-space: normal; overflow-wrap: anywhere; }
-
-            /* Sidebar becomes the site's standard fixed bottom dock */
-            .account-nav {
-                position: fixed; top: auto; bottom: 0; left: 0; right: 0; z-index: 50;
-                flex: none; width: auto;
-                flex-direction: row; align-items: stretch;
-                /* Every item shrinks equally to divide the available width
-                   (see .account-nav-item flex-basis below), so the dock
-                   always fits the viewport with no horizontal scrolling. */
-                justify-content: stretch;
-                gap: 0.1rem;
-                padding: 0.35rem 0.3rem calc(0.35rem + env(safe-area-inset-bottom));
-                overflow-x: hidden;
-                background: rgba(13, 18, 28, 0.95);
-                -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
-                border-top: 1px solid rgba(99, 102, 241, 0.2);
-                box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.5);
-            }
-            .account-nav-item {
-                flex-direction: column;
-                justify-content: flex-start;
-                gap: 0.2rem;
-                padding: 0.3rem 0.15rem;
-                border-radius: 0.65rem;
-                font-size: 0.58rem;
-                width: auto;
-                /* Equal-width items that shrink together; min-width:0 lets
-                   them go narrower than their label's natural content width
-                   instead of overflowing the row. */
-                flex: 1 1 0;
-                min-width: 0;
-                text-align: center;
-            }
-            .account-nav-icon { width: 30px; height: 30px; font-size: 0.78rem; flex-shrink: 0; }
-            .account-nav-label {
-                max-width: 100%;
-                line-height: 1.1;
-                text-align: center;
-                /* Labels like "Contributions" are wider than a shrunk item;
-                   let them wrap mid-word rather than push the dock wider. */
-                overflow-wrap: anywhere;
-            }
-            .account-nav-logout { margin-top: 0; margin-left: 0; }
-
-            /* Smallest phones: six-plus items still need a bit more room */
-            @media (max-width: 400px) {
-                .account-nav-icon { width: 26px; height: 26px; font-size: 0.7rem; }
-                .account-nav-item { font-size: 0.53rem; padding: 0.28rem 0.1rem; }
-            }
-
-            /* Keep the "reopen cookie settings" circle above the dock (this
-               page has no #deck-resources-compact, so the shared lift in
-               cookie-consent.css doesn't apply here). */
-            .cc-icon-btn { bottom: calc(88px + env(safe-area-inset-bottom)); }
-        }
-
         /* ── Profile Banner ── */
         .profile-banner {
             position: relative;
@@ -475,7 +393,8 @@
             overflow: hidden; background: #111827; flex-shrink: 0;
             align-items: center; justify-content: center;
         }
-        .summary-arch-icon svg { width: 100%; height: 100%; }
+        .summary-arch-icon svg,
+        .summary-arch-icon img { width: 100%; height: 100%; display: block; }
         .summary-arch-meta { margin-left: auto; font-size: 0.72rem; color: var(--text-muted, #a3a3a3); white-space: nowrap; }
 
         /* ── Profile Settings ── */
@@ -517,7 +436,8 @@
             overflow: hidden; background: #111827; align-items: center; justify-content: center;
             flex-shrink: 0;
         }
-        .settings-fav-icon svg, .settings-fav-result-icon svg { width: 100%; height: 100%; }
+        .settings-fav-icon svg, .settings-fav-result-icon svg,
+        .settings-fav-icon img, .settings-fav-result-icon img { width: 100%; height: 100%; display: block; }
         .settings-fav-clear { color: #737373; cursor: pointer; font-size: 0.8rem; margin-left: 0.25rem; }
         .settings-fav-clear:hover { color: #f87171; }
         .settings-fav-results { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.45rem; max-width: 320px; }
@@ -733,7 +653,8 @@
             justify-content: center;
         }
 
-        .replay-icon svg {
+        .replay-icon svg,
+        .replay-icon img {
             width: 100%;
             height: 100%;
             display: block;
@@ -1001,6 +922,292 @@
             margin-bottom: 1.5rem;
         }
 
+        /* Mobile-only elements remain hidden on desktop (> 768px) */
+        .mobile-account-header,
+        .mobile-account-dock,
+        .mobile-activity-switcher,
+        .mobile-settings-topbar,
+        .mobile-edit-profile-btn {
+            display: none;
+        }
+
+        /* Placed after all base rules so mobile overrides win equal-specificity ties */
+        @media (max-width: 768px) {
+            html, body {
+                overflow-x: clip;
+                background: #111827;
+            }
+
+            body[data-page="my-replays"] {
+                padding: 0 0 calc(6.5rem + env(safe-area-inset-bottom)) 0;
+            }
+
+            .home-button {
+                display: none !important;
+            }
+
+            .account-nav {
+                display: none !important;
+            }
+
+            .container {
+                padding: 1rem 0.9rem 0;
+            }
+
+            /* Clean Sticky Mobile Top Header */
+            .mobile-account-header {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 0.75rem;
+                position: sticky;
+                top: 0;
+                z-index: 45;
+                height: 54px;
+                padding: 0 1rem;
+                background: #111827;
+                border-bottom: 1px solid #1e293b;
+                transform: translateZ(0);
+            }
+            .mobile-brand-link {
+                display: flex;
+                align-items: center;
+                gap: 0.6rem;
+                text-decoration: none;
+                min-width: 0;
+            }
+            .mobile-brand-mark {
+                width: 28px;
+                height: 28px;
+                border-radius: 0.5rem;
+                background: linear-gradient(135deg, #4f46e5, #6d28d9);
+                border: 1px solid rgba(129, 140, 248, 0.35);
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                flex-shrink: 0;
+                color: #fff;
+            }
+            .mobile-brand-title {
+                font-size: 0.95rem;
+                font-weight: 800;
+                color: #ffffff;
+                letter-spacing: -0.01em;
+                white-space: nowrap;
+            }
+            .mobile-header-actions {
+                display: flex;
+                align-items: center;
+                gap: 0.45rem;
+                flex-shrink: 0;
+            }
+            .mobile-mod-pill {
+                display: inline-flex;
+                align-items: center;
+                gap: 0.35rem;
+                padding: 0.38rem 0.65rem;
+                border-radius: 0.7rem;
+                background: rgba(245, 158, 11, 0.12);
+                border: 1px solid rgba(245, 158, 11, 0.32);
+                color: #fcd34d;
+                font-size: 0.75rem;
+                font-weight: 700;
+                text-decoration: none;
+                white-space: nowrap;
+            }
+            .mobile-icon-btn {
+                width: 36px;
+                height: 36px;
+                border-radius: 0.75rem;
+                background: #1b2434;
+                border: 1px solid #334155;
+                color: #cbd5e1;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                cursor: pointer;
+                padding: 0;
+            }
+            .mobile-icon-btn.active {
+                background: rgba(79, 70, 229, 0.22);
+                border-color: rgba(129, 140, 248, 0.55);
+                color: #a5b4fc;
+            }
+
+            /* Clean 4-Tab Mobile Bottom Dock (12px labels, zero mid-word wrapping) */
+            .mobile-account-dock {
+                display: grid;
+                grid-template-columns: repeat(4, minmax(0, 1fr));
+                gap: 0.25rem;
+                position: fixed;
+                left: 0;
+                right: 0;
+                bottom: 0;
+                z-index: 50;
+                padding: 0.35rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom));
+                background: #0f172a;
+                border-top: 1px solid #1e293b;
+                transform: translateZ(0);
+            }
+            .mobile-dock-btn {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 0.22rem;
+                padding: 0.38rem 0.25rem;
+                border-radius: 0.75rem;
+                border: none;
+                background: transparent;
+                color: #94a3b8;
+                font-family: inherit;
+                font-size: 0.75rem;
+                font-weight: 600;
+                line-height: 1.1;
+                white-space: nowrap;
+                cursor: pointer;
+            }
+            .mobile-dock-btn.active {
+                background: rgba(79, 70, 229, 0.2);
+                color: #a5b4fc;
+                font-weight: 700;
+            }
+            .mobile-dock-btn svg {
+                width: 17px;
+                height: 17px;
+                flex-shrink: 0;
+            }
+
+            /* Mobile Activity Sub-Switcher (Synergies vs Contributions) */
+            .mobile-activity-switcher {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 0.25rem;
+                padding: 0.25rem;
+                border-radius: 0.85rem;
+                background: #161e2e;
+                border: 1px solid #1e293b;
+                margin-bottom: 0.85rem;
+            }
+            .mobile-activity-tab {
+                padding: 0.45rem 0.5rem;
+                border-radius: 0.65rem;
+                border: none;
+                background: transparent;
+                color: #94a3b8;
+                font-family: inherit;
+                font-size: 0.75rem;
+                font-weight: 700;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+            .mobile-activity-tab.active {
+                background: #4f46e5;
+                color: #ffffff;
+            }
+
+            /* Mobile Settings Top Row (with safe Sign Out button) */
+            .mobile-settings-topbar {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 0.75rem;
+                margin-bottom: 0.85rem;
+            }
+            .mobile-settings-title {
+                font-size: 1rem;
+                font-weight: 800;
+                color: #ffffff;
+            }
+            .mobile-logout-btn {
+                display: inline-flex;
+                align-items: center;
+                gap: 0.35rem;
+                padding: 0.4rem 0.75rem;
+                border-radius: 0.7rem;
+                background: rgba(239, 68, 68, 0.12);
+                border: 1px solid rgba(239, 68, 68, 0.32);
+                color: #fca5a5;
+                font-family: inherit;
+                font-size: 0.75rem;
+                font-weight: 700;
+                cursor: pointer;
+                white-space: nowrap;
+            }
+
+            .mobile-edit-profile-btn {
+                display: inline-flex;
+                align-items: center;
+                margin-top: 0.75rem;
+                padding: 0.42rem 0.85rem;
+                border-radius: 0.65rem;
+                background: rgba(15, 23, 42, 0.85);
+                border: 1px solid #334155;
+                color: #e2e8f0;
+                font-family: inherit;
+                font-size: 0.75rem;
+                font-weight: 600;
+                cursor: pointer;
+            }
+
+            /* Cohesive, zero-blur mobile surfaces */
+            .activity-section,
+            .summary-card,
+            .settings-card,
+            .stat-card,
+            .replay-card {
+                background: #1b2434;
+                border-color: #1e293b;
+                backdrop-filter: none;
+                -webkit-backdrop-filter: none;
+            }
+            .replay-card--win {
+                background: linear-gradient(90deg, rgba(34, 197, 94, 0.1), rgba(27, 36, 52, 0) 45%), #1b2434;
+            }
+            .replay-card--loss {
+                background: linear-gradient(90deg, rgba(239, 68, 68, 0.09), rgba(27, 36, 52, 0) 45%), #1b2434;
+            }
+
+            .stats-bar {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+                gap: 0.65rem;
+                margin-bottom: 1rem;
+            }
+            .stat-card {
+                text-align: left;
+                padding: 0.9rem 1rem;
+                border-radius: 1rem;
+            }
+            .stat-value {
+                background: none;
+                -webkit-text-fill-color: #ffffff;
+                color: #ffffff;
+                font-size: 1.35rem;
+                font-variant-numeric: tabular-nums;
+            }
+            .summary-winrate .stat-value {
+                -webkit-text-fill-color: #34d399;
+                color: #34d399;
+            }
+
+            .activity-toolbar { flex-direction: column; align-items: stretch; }
+            .activity-toolbar-right { margin-left: 0; }
+            .account-layout { flex-direction: column; gap: 1rem; align-items: stretch; }
+            .replay-card-header { flex-wrap: wrap; }
+            .replay-arc, .replay-names { overflow-wrap: anywhere; }
+            .replay-side { flex-basis: 100%; margin-top: 0.5rem; padding-left: calc(46px + 0.875rem); }
+            .profile-name { white-space: normal; overflow-wrap: anywhere; }
+
+            .cc-icon-btn {
+                bottom: calc(70px + env(safe-area-inset-bottom));
+                left: 0.75rem;
+                width: 34px;
+                height: 34px;
+                opacity: 0.75;
+                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+            }
+        }
+
         /* This block must stay last in the stylesheet: every selector here
            also has a same-specificity base rule earlier in the file, and
            equal-specificity ties go to source order, not to which @media
@@ -1049,10 +1256,36 @@
 </head>
 
 <body data-page="my-replays">
-    <!-- Home Button -->
+    <!-- Desktop Home Button (hidden on mobile) -->
     <a href="../index.html" class="home-button" title="Return to Archetype Nexus">
         <i class="fas fa-home"></i>
     </a>
+
+    <!-- Mobile Sticky Top Header (<= 768px only) -->
+    <header class="mobile-account-header" id="mobile-account-header">
+        <a href="../index.html" class="mobile-brand-link">
+            <span class="mobile-brand-mark">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M12 2L20 7v10l-8 5-8-5V7l8-5z" />
+                </svg>
+            </span>
+            <span class="mobile-brand-title">Archetype Nexus</span>
+        </a>
+        <div class="mobile-header-actions">
+            <a href="../pages/Admin.html" class="mobile-mod-pill" id="mobile-admin-link" style="display:none;">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                </svg>
+                <span>Mod</span>
+            </a>
+            <button type="button" class="mobile-icon-btn" id="mobile-settings-btn" title="Profile &amp; Privacy Settings" aria-label="Open profile settings">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="3" />
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>
+            </button>
+        </div>
+    </header>
 
     <div class="container">
       <div class="account-layout">
@@ -1113,6 +1346,7 @@
                     </div>
                     <div class="profile-meta" id="profile-since"></div>
                     <div class="profile-meta" id="profile-favorite" style="display:none;"></div>
+                    <button type="button" class="mobile-edit-profile-btn" id="mobile-edit-profile-btn">Edit Profile</button>
                 </div>
             </div>
         </div>
@@ -1153,6 +1387,13 @@
 
         <!-- ── Panel: Profile Settings ── -->
         <div class="account-panel" id="panel-settings" style="display:none;">
+        <div class="mobile-settings-topbar">
+            <span class="mobile-settings-title">Settings</span>
+            <button type="button" class="mobile-logout-btn" id="mobile-logout-btn">
+                <i class="fas fa-sign-out-alt"></i>
+                <span>Sign out</span>
+            </button>
+        </div>
 
         <!-- Account info (read-only) -->
         <div class="settings-card" id="account-info-card" style="display:none;">
@@ -1282,6 +1523,10 @@
 
         <!-- ── Panel: Synergy Activity ── -->
         <div class="account-panel" id="panel-synergies" style="display:none;">
+            <div class="mobile-activity-switcher" role="tablist" aria-label="Activity sections">
+                <button type="button" class="mobile-activity-tab active" data-mob-subpanel="synergies">Synergy Activity</button>
+                <button type="button" class="mobile-activity-tab" data-mob-subpanel="contributions">Contributions</button>
+            </div>
             <div class="activity-section">
                 <div class="activity-heading"><i class="fas fa-link"></i>Synergy Activity</div>
                 <div class="activity-toolbar" id="synergy-toolbar" style="display:none;">
@@ -1312,6 +1557,10 @@
 
         <!-- ── Panel: My Contributions ── -->
         <div class="account-panel" id="panel-contributions" style="display:none;">
+            <div class="mobile-activity-switcher" role="tablist" aria-label="Activity sections">
+                <button type="button" class="mobile-activity-tab" data-mob-subpanel="synergies">Synergy Activity</button>
+                <button type="button" class="mobile-activity-tab active" data-mob-subpanel="contributions">Contributions</button>
+            </div>
             <div class="activity-section">
                 <div class="activity-heading"><i class="fas fa-pen-to-square"></i>My Contributions</div>
                 <div class="contribution-summary" id="contribution-summary" style="display:none;"></div>
@@ -1351,7 +1600,36 @@
       </div><!-- /.account-layout -->
     </div>
 
-    <script src="../assets/js/archetypes-data.js"></script>
+    <!-- Clean 4-Tab Mobile Bottom Dock (<= 768px only) -->
+    <nav class="mobile-account-dock" id="mobile-account-dock" aria-label="Mobile account navigation">
+        <button type="button" class="mobile-dock-btn active" data-mob-panel="home">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z" />
+            </svg>
+            <span>Overview</span>
+        </button>
+        <button type="button" class="mobile-dock-btn" data-mob-panel="replays">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="5 3 19 12 5 21 5 3" />
+            </svg>
+            <span>Replays</span>
+        </button>
+        <button type="button" class="mobile-dock-btn" data-mob-panel="followed">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+            </svg>
+            <span>Followed</span>
+        </button>
+        <button type="button" class="mobile-dock-btn" data-mob-panel="activity">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+            </svg>
+            <span>Activity</span>
+        </button>
+    </nav>
+
+    <script src="../assets/js/archetypes-index.js"></script>
     <script src="../assets/js/card-loader.js"></script>
     <script src="../assets/js/my-replays.js"></script>
     <script src="../assets/js/cookie-consent.js"></script>

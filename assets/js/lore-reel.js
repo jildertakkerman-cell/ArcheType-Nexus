@@ -98,9 +98,17 @@
         .reduce((out, [value, glyph]) => { while (n >= value) { out += glyph; n -= value; } return out; }, '');
 
     const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const mobileMQ = window.matchMedia ? window.matchMedia('(max-width: 639px)') : null;
+    const isMobile = () => !!(mobileMQ && mobileMQ.matches);
 
     // 5:2 like the page banners; 5:3 on phones, where a 5:2 strip would be under 100px tall.
     const aspectFor = width => width < 480 ? 0.6 : 0.4;
+    const storyAspectFor = width => isMobile() ? 0.54 : aspectFor(width);
+    const frameInsetOf = frame => {
+        const s = getComputedStyle(frame);
+        const pad = (parseFloat(s.paddingLeft) || 0) + (parseFloat(s.paddingRight) || 0);
+        return pad > 0 ? pad : FRAME_INSET;
+    };
     const easeInOut = x => 0.5 - Math.cos(Math.PI * Math.max(0, Math.min(1, x))) / 2;
 
     // Pixel glyphs drawn on a small grid, so they stay as crisp as the frame.
@@ -114,6 +122,8 @@
         pause: pixelIcon(7, 7, [[1, 0, 2, 7], [4, 0, 2, 7]]),
         lines: pixelIcon(7, 7, [[0, 0, 7, 1], [0, 3, 7, 1], [0, 6, 4, 1]]),
         frame: pixelIcon(7, 7, [[0, 0, 7, 1], [0, 6, 7, 1], [0, 1, 1, 5], [6, 1, 1, 5], [2, 2, 3, 3]]),
+        zoom: '<svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">'
+            + '<circle cx="7" cy="7" r="4.5"/><path stroke-linecap="round" d="M10.5 10.5L14 14M7 5v4M5 7h4"/></svg>',
         // A speaker, with sound waves while the music is on and a cross while it's off (lore-reel.css)
         sound: '<svg viewBox="0 0 10 7" width="20" height="14" shape-rendering="crispEdges" aria-hidden="true">'
             + '<rect x="0" y="2" width="2" height="3"/><rect x="2" y="1" width="1" height="5"/><rect x="3" y="0" width="1" height="7"/>'
@@ -138,6 +148,7 @@
         const name = tab.querySelector('.lore-reel-person-name');
         if (!name) return;
         name.style.fontSize = '';
+        if (getComputedStyle(name).whiteSpace === 'nowrap') return;
         const room = innerWidth(tab);
         if (room <= 0) return;
         const probe = name.cloneNode(false);
@@ -381,6 +392,54 @@
         ctx.imageSmoothingEnabled = true;
     }
 
+    // Fold the outer Lore Archive preamble quote behind an [Epigraph] header chip on phones
+    function setupMobileEpigraph(root) {
+        const archiveSection = root.closest('section');
+        if (!archiveSection) return;
+        const archiveCard = [...archiveSection.children].find(c => c !== root && c.contains(root)) || archiveSection;
+        const heading = archiveCard.querySelector('h1, h2, h3');
+        let headRow = heading && heading.parentElement !== archiveCard ? heading.parentElement : null;
+        const epigraphItems = [];
+        const collectBefore = (container, stopNode) => {
+            for (const child of container.children) {
+                if (child === stopNode) break;
+                if (child.matches('p, blockquote') && !child.querySelector('h1, h2, h3')) {
+                    epigraphItems.push(child);
+                }
+            }
+        };
+        if (root.parentElement && root.parentElement !== archiveCard) {
+            root.parentElement.classList.add('lore-reel-prose-wrap');
+            collectBefore(archiveCard, root.parentElement);
+            collectBefore(root.parentElement, root);
+        } else {
+            collectBefore(archiveCard, root);
+        }
+        if (!headRow && heading && heading.parentElement === archiveCard && epigraphItems.length) {
+            headRow = el('div', 'lore-reel-head-bare');
+            heading.before(headRow);
+            headRow.append(heading);
+        }
+        if (headRow && epigraphItems.length && !headRow.querySelector('.lore-reel-epigraph-btn')) {
+            headRow.classList.add('lore-reel-head-row');
+            epigraphItems.forEach(item => item.classList.add('lore-reel-epigraph-item'));
+            const epBtn = el('button', 'lore-reel-epigraph-btn');
+            epBtn.type = 'button';
+            let epOpen = false;
+            const syncEp = () => {
+                epBtn.setAttribute('aria-expanded', String(epOpen));
+                epBtn.innerHTML = `\u275D Epigraph <span aria-hidden="true">${epOpen ? '\u25B4' : '\u25BE'}</span>`;
+                epigraphItems.forEach(item => item.classList.toggle('is-epigraph-open', epOpen));
+            };
+            epBtn.addEventListener('click', () => {
+                epOpen = !epOpen;
+                syncEp();
+            });
+            syncEp();
+            headRow.append(epBtn);
+        }
+    }
+
     function render(root) {
         if (root.dataset.loreReelReady) return;
         const reel = window.LoreReelData && window.LoreReelData[root.dataset.loreReel];
@@ -389,15 +448,20 @@
             return;
         }
         root.dataset.loreReelReady = 'true';
-        const slides = reel.slides.filter(item => item !== '|'), count = slides.length;
+        root.classList.add('is-story');
+        const slides = reel.slides.filter(item => item !== '|'), count = slides.length, totalRoman = toRoman(count);
         // Slide indices that open a new act
         const actStarts = new Set();
         reel.slides.forEach((item, j) => { if (item === '|') actStarts.add(j - actStarts.size); });
+        const actSorted = [...actStarts].sort((a, b) => a - b), totalActs = actSorted.length + 1;
+        const actOf = k => 1 + actSorted.filter(start => start <= k).length;
         const story = root.querySelector('.lore-reel-story');
         const captions = story ? [...story.children] : [];
         if (story && captions.length !== count) {
             console.warn(`[LoreReel] ${root.dataset.loreReel}: ${captions.length} story lines for ${count} slides`);
         }
+
+        setupMobileEpigraph(root);
 
         root.setAttribute('role', 'region');
         root.setAttribute('aria-roledescription', 'carousel');
@@ -405,19 +469,26 @@
 
         // ---- DOM ----
         const frame = el('figure', 'lore-reel-frame');
+        const stage = el('div', 'lore-reel-stage');
         const artButton = el('button', 'lore-reel-art');
         artButton.type = 'button';
         const canvas = el('canvas');
         canvas.setAttribute('role', 'img');
         artButton.append(canvas);
+        const actBadge = el('span', 'lore-reel-act-badge');
+        actBadge.setAttribute('aria-hidden', 'true');
+        const zoomBtn = el('button', 'lore-reel-zoom-btn');
+        zoomBtn.type = 'button';
+        zoomBtn.innerHTML = `${ICONS.zoom}<span>Card</span>`;
+        stage.append(artButton, actBadge, zoomBtn);
         const plaque = el('figcaption', 'lore-reel-plaque');
-        frame.append(artButton, plaque);
+        frame.append(stage, plaque);
 
         const chapter = el('div', 'lore-reel-chapter');
         chapter.setAttribute('aria-live', 'off');
-        const prev = controlButton('lore-reel-btn', ICONS.prev, 'Previous chapter');
-        const next = controlButton('lore-reel-btn', ICONS.next, 'Next chapter');
-        const play = controlButton('lore-reel-btn', '', '');
+        const prev = controlButton('lore-reel-btn lore-reel-prev', ICONS.prev, 'Previous chapter');
+        const next = controlButton('lore-reel-btn lore-reel-next', ICONS.next, 'Next chapter');
+        const play = controlButton('lore-reel-btn lore-reel-play', '', '');
         const pipRow = el('div', 'lore-reel-pips');
         const pips = slides.map((slide, k) => {
             if (actStarts.has(k)) pipRow.append(el('span', 'lore-reel-act-gap'));
@@ -473,13 +544,27 @@
                 named: new RegExp(`\\b(?:${names})\\b`)
             };
         });
+        let castRow = null, sheetLink = null;
         if (people.length) {
+            root.classList.add('has-cast');
             const castBox = el('div', 'lore-reel-cast');
             castBox.setAttribute('role', 'group');
             castBox.setAttribute('aria-label', "Who's who");
-            const row = el('div', 'lore-reel-cast-row');
-            row.append(...people.map(entry => entry.button));
-            castBox.append(el('div', 'lore-reel-cast-label', "Who's who"), row);
+            const castHead = el('div', 'lore-reel-cast-head');
+            const castLabel = el('div', 'lore-reel-cast-label', "Who's who");
+            const castSub = el('span', 'lore-reel-cast-sub', ' \u00B7 Tap to inspect');
+            castSub.setAttribute('aria-hidden', 'true');
+            castLabel.append(castSub);
+            castHead.append(castLabel);
+            if (story) {
+                sheetLink = el('button', 'lore-reel-sheet-link', `Full Story (${count}) \u25B8`);
+                sheetLink.type = 'button';
+                sheetLink.setAttribute('aria-haspopup', 'dialog');
+                castHead.append(sheetLink);
+            }
+            castRow = el('div', 'lore-reel-cast-row');
+            castRow.append(...people.map(entry => entry.button));
+            castBox.append(castHead, castRow);
             (toggle || story || bar).after(castBox);
         }
 
@@ -488,24 +573,33 @@
             i: 0, t: 0,        // slide on screen, ms into its hold
             next: -1, p: 0,    // slide being changed to, and how far along (0-1)
             shown: -1,         // slide the labels describe; they swap halfway through a change
-            userPaused: reduceMotion, hover: false, visible: false, cw: 0, dpr: 1,
-            full: false, pausedBeforeFull: false   // "Read the whole story" is open; the play state it replaced
+            userPaused: reduceMotion, hover: false, visible: false, cw: 0, ch: 0, dpr: 1,
+            full: false, pausedBeforeFull: false,   // "Read the whole story" is open; the play state it replaced
+            sheetOpen: false, pausedBeforeSheet: false
         };
         const art = slides.map(() => null), requested = new Set();
         const faceUrls = new Map(), facesRequested = new Set();
         const buffer = el('canvas'), small = el('canvas');
         let loaded = 0, nearView = false, pipSteps = 8, lastKey = '', pausedShown = null, frameId = 0, last = 0;
+        let hasSwiped = false, sheetEl = null, sheetCanvas = null, sheetKicker = null, sheetHeading = null;
+        let sheetCard = null, sheetItems = [], sheetOpener = null, savedDocOverflow = '';
 
         const panAt = (k, t) => {
             const [from, to] = slides[k].pan || [0.5, 0.5];
             return reduceMotion ? to : from + (to - from) * easeInOut(t / HOLD_MS);
         };
 
+        function updateActBadge(k) {
+            const actPart = totalActs > 1 ? `Act ${toRoman(actOf(k))}` : '';
+            const swipePart = !hasSwiped ? 'Swipe \u21C4' : '';
+            actBadge.textContent = actPart && swipePart ? `${actPart} \u00B7 ${swipePart}` : (actPart || swipePart);
+        }
+
         function draw() {
             if (!st.cw) return;
             const fy = panAt(st.i, st.t);
             const step = st.next < 0 ? -1 : Math.min(MOSAIC.length - 1, Math.floor(st.p * MOSAIC.length));
-            const key = [st.i, st.next, step, fy.toFixed(4), loaded, canvas.width].join('|');
+            const key = [st.i, st.next, step, fy.toFixed(4), loaded, canvas.width, canvas.height].join('|');
             if (key === lastKey) return;   // nothing on screen would change
             lastKey = key;
             if (step < 0) {
@@ -517,6 +611,162 @@
                 paintSlide(buffer, art[st.next], panAt(st.next, 0));
                 mosaic(canvas.getContext('2d'), buffer, small, Math.max(1, Math.round(MOSAIC[step] * st.dpr)));
             }
+        }
+
+        // Mobile bottom-sheet Full Story Chronicle reader
+        function paintSheetMini() {
+            if (!st.sheetOpen || !sheetCanvas || st.shown < 0) return;
+            const dpr = window.devicePixelRatio || 1;
+            const w = Math.round(96 * dpr), h = Math.round(52 * dpr);
+            if (sheetCanvas.width !== w || sheetCanvas.height !== h) {
+                sheetCanvas.width = w;
+                sheetCanvas.height = h;
+            }
+            paintSlide(sheetCanvas, art[st.shown], panAt(st.shown, HOLD_MS * 0.5));
+        }
+
+        function syncSheet() {
+            if (!sheetEl || st.shown < 0) return;
+            const k = st.shown, slide = slides[k];
+            const rs = getComputedStyle(root);
+            ['--reel-ink', '--reel-well', '--reel-hover'].forEach(prop => {
+                const v = rs.getPropertyValue(prop).trim();
+                if (v) sheetEl.style.setProperty(prop, v);
+            });
+            sheetEl.style.setProperty('--beat', slide.color);
+            sheetKicker.textContent = totalActs > 1
+                ? `Chapter ${toRoman(k + 1)} \u00B7 Act ${toRoman(actOf(k))}`
+                : `Chapter ${toRoman(k + 1)} of ${totalRoman}`;
+            sheetHeading.textContent = slide.title;
+            sheetCard.textContent = slide.card;
+            sheetItems.forEach((btn, j) => btn.classList.toggle('is-on', j === k));
+            paintSheetMini();
+        }
+
+        function buildSheet() {
+            if (sheetEl) return;
+            sheetEl = el('div', 'lore-reel-sheet-backdrop');
+            sheetEl.hidden = true;
+            const dialog = el('div', 'lore-reel-sheet');
+            dialog.setAttribute('role', 'dialog');
+            dialog.setAttribute('aria-modal', 'true');
+            dialog.setAttribute('aria-label', reel.label || 'Full Story Chronicle');
+
+            const top = el('div', 'lore-reel-sheet-top');
+            const grab = el('div', 'lore-reel-sheet-grab');
+            grab.setAttribute('aria-hidden', 'true');
+            const barRow = el('div', 'lore-reel-sheet-bar');
+            const titleEl = el('span', 'lore-reel-sheet-title', 'Full Story Chronicle');
+            const closeBtn = el('button', 'lore-reel-sheet-close', 'Done \u2715');
+            closeBtn.type = 'button';
+            closeBtn.addEventListener('click', () => closeSheet(true));
+            barRow.append(titleEl, closeBtn);
+
+            const preview = el('button', 'lore-reel-sheet-preview');
+            preview.type = 'button';
+            preview.addEventListener('click', event => openCard(slides[st.shown].card, event));
+            const miniFrame = el('span', 'lore-reel-sheet-frame');
+            sheetCanvas = el('canvas');
+            miniFrame.append(sheetCanvas);
+            const meta = el('span', 'lore-reel-sheet-meta');
+            sheetKicker = el('span', 'lore-reel-sheet-kicker');
+            sheetHeading = el('span', 'lore-reel-sheet-heading');
+            sheetCard = el('span', 'lore-reel-sheet-card');
+            meta.append(sheetKicker, sheetHeading, sheetCard);
+            preview.append(miniFrame, meta);
+            top.append(grab, barRow, preview);
+
+            // Swipe down on the sheet header to dismiss
+            let dragY = null;
+            top.addEventListener('pointerdown', event => {
+                if (event.target.closest('button')) return;
+                dragY = event.clientY;
+            });
+            top.addEventListener('pointerup', event => {
+                if (dragY === null) return;
+                const dy = event.clientY - dragY;
+                dragY = null;
+                if (dy > 48) closeSheet(true);
+            });
+            top.addEventListener('pointercancel', () => { dragY = null; });
+
+            const list = el('ol', 'lore-reel-sheet-list');
+            sheetItems = slides.map((slide, k) => {
+                if (totalActs > 1 && (k === 0 || actStarts.has(k))) {
+                    const actLi = el('li', 'lore-reel-sheet-act', `Act ${toRoman(actOf(k))}`);
+                    list.append(actLi);
+                }
+                const li = el('li');
+                const btn = el('button', 'lore-reel-sheet-item');
+                btn.type = 'button';
+                btn.style.setProperty('--item-beat', slide.color);
+                const num = el('span', 'lore-reel-sheet-num', toRoman(k + 1));
+                const body = el('span', 'lore-reel-sheet-body');
+                const itemTitle = el('span', 'lore-reel-sheet-item-title', slide.title);
+                const passage = el('p', 'lore-reel-sheet-passage');
+                passage.innerHTML = captions[k] ? captions[k].innerHTML : '';
+                body.append(itemTitle, passage);
+                btn.append(num, body);
+                btn.addEventListener('click', event => {
+                    if (event.target.closest('a')) return;
+                    go(k, true);
+                    syncSheet();
+                });
+                li.append(btn);
+                list.append(li);
+                return btn;
+            });
+
+            dialog.append(top, list);
+            sheetEl.append(dialog);
+            sheetEl.addEventListener('click', event => {
+                if (event.target === sheetEl) closeSheet(true);
+            });
+            document.body.append(sheetEl);
+        }
+
+        function onSheetKey(event) {
+            if (event.key === 'Escape' && st.sheetOpen) {
+                event.preventDefault();
+                closeSheet(true);
+            }
+        }
+
+        function openSheet(opener) {
+            buildSheet();
+            if (st.sheetOpen) return;
+            st.sheetOpen = true;
+            sheetOpener = opener || null;
+            st.pausedBeforeSheet = st.userPaused;
+            st.userPaused = true;
+            savedDocOverflow = document.documentElement.style.overflow;
+            document.documentElement.style.overflow = 'hidden';
+            sheetEl.hidden = false;
+            document.addEventListener('keydown', onSheetKey);
+            fetchArt(st.shown, true);
+            syncSheet();
+            sync();
+            requestAnimationFrame(() => {
+                const activeBtn = sheetItems[st.shown];
+                if (activeBtn) activeBtn.scrollIntoView({ block: 'nearest' });
+                const closeBtn = sheetEl.querySelector('.lore-reel-sheet-close');
+                if (closeBtn) closeBtn.focus({ preventScroll: true });
+            });
+        }
+
+        function closeSheet(restoreFocus) {
+            if (!st.sheetOpen) return;
+            st.sheetOpen = false;
+            if (sheetEl) sheetEl.hidden = true;
+            document.documentElement.style.overflow = savedDocOverflow;
+            document.removeEventListener('keydown', onSheetKey);
+            st.userPaused = st.pausedBeforeSheet;
+            sync();
+            wake();
+            if (restoreFocus && sheetOpener && typeof sheetOpener.focus === 'function') {
+                sheetOpener.focus({ preventScroll: true });
+            }
+            sheetOpener = null;
         }
 
         // Where the label shares a row with the controls, it keeps room for its longest title,
@@ -531,7 +781,7 @@
             let widest = 0;
             slides.forEach((slide, k) => {
                 const label = el('span');
-                label.append(el('span', 'lore-reel-num', toRoman(k + 1)), ` · ${slide.title}`);
+                label.append(el('span', 'lore-reel-num', toRoman(k + 1)), ` \u00B7 ${slide.title}`);
                 probe.replaceChildren(label);
                 widest = Math.max(widest, probe.getBoundingClientRect().width);
             });
@@ -539,7 +789,7 @@
             root.classList.remove('is-stacked');
             chapter.style.minWidth = '';
             const barStyle = getComputedStyle(bar);
-            if (barStyle.flexDirection !== 'row') return;   // phones: the label has a row of its own
+            if (barStyle.display !== 'flex' || barStyle.flexDirection !== 'row') return;   // phones: grid / stacked row
             const px = value => parseFloat(value) || 0;
             const ctrlStyle = getComputedStyle(controls), pipStyle = getComputedStyle(pipRow);
             const controlsMin = prev.offsetWidth + next.offsetWidth + play.offsetWidth + sound.offsetWidth + 4 * px(ctrlStyle.columnGap)
@@ -556,10 +806,18 @@
             const slide = slides[k], numeral = toRoman(k + 1);
             root.style.setProperty('--beat', slide.color);
             plaque.textContent = slide.card;
-            const label = el('span');
-            label.append(el('span', 'lore-reel-num', numeral), ` · ${slide.title}`);
-            chapter.replaceChildren(label);
+            updateActBadge(k);
+            const chapText = el('span', 'lore-reel-chap-text');
+            chapText.append(
+                el('span', 'lore-reel-num', numeral),
+                el('span', 'lore-reel-total', `/${totalRoman}`),
+                `\u00A0\u00B7\u00A0${slide.title}`
+            );
+            const chapHint = el('span', 'lore-reel-chap-hint', 'List \u25B4');
+            chapHint.setAttribute('aria-hidden', 'true');
+            chapter.replaceChildren(chapText, chapHint);
             artButton.setAttribute('aria-label', `Show card: ${slide.card}`);
+            zoomBtn.setAttribute('aria-label', `Show card: ${slide.card}`);
             canvas.setAttribute('aria-label', `Chapter ${numeral}, ${slide.title}. Art from ${slide.card}.`);
             pips.forEach((pip, j) => j === k ? pip.setAttribute('aria-current', 'step') : pip.removeAttribute('aria-current'));
             captions.forEach((line, j) => line.classList.toggle('is-on', j === k));
@@ -581,6 +839,20 @@
                 fetchFace(formAt(entry, (k + 1) % count).card);
                 return { name: entry.person.name, el: entry.button, lit, changed };
             });
+            // Keep the first on-stage character visible in the horizontal rail without touching vertical page scroll
+            if (isMobile() && castRow) {
+                const firstLit = cast.find(c => c.lit);
+                if (firstLit) {
+                    const btn = firstLit.el;
+                    const left = btn.getBoundingClientRect().left - castRow.getBoundingClientRect().left + castRow.scrollLeft;
+                    const right = left + btn.offsetWidth;
+                    if (left < castRow.scrollLeft || right > castRow.scrollLeft + castRow.clientWidth) {
+                        const target = Math.max(0, left - (castRow.clientWidth - btn.offsetWidth) / 2);
+                        castRow.scrollTo({ left: target, behavior: reduceMotion ? 'auto' : 'smooth' });
+                    }
+                }
+            }
+            if (st.sheetOpen) syncSheet();
             emit(root, 'chapter', { kind: 'story', index: k, from, count, color: slide.color, actStart: actStarts.has(k), paused: st.userPaused, people: cast });
         }
 
@@ -672,7 +944,7 @@
             [chapter, story].forEach(node => node && node.setAttribute('aria-live', manual ? 'polite' : 'off'));
             if (k === st.i) {
                 st.t = 0;
-            } else if (reduceMotion || !st.visible) {
+            } else if (reduceMotion || !st.visible || st.sheetOpen) {
                 st.i = k;
                 st.t = 0;
                 labelBeat(k);
@@ -686,15 +958,40 @@
             wake();
         }
 
+        function syncToggleLabel() {
+            if (!toggle) return;
+            if (isMobile() && !st.full) {
+                toggle.innerHTML = `${ICONS.lines}<span>Full Story (${count}) \u25B8</span>`;
+            } else {
+                toggle.innerHTML = st.full
+                    ? `${ICONS.frame}<span>One chapter at a time</span>`
+                    : `${ICONS.lines}<span>Read the whole story</span>`;
+            }
+        }
+
         function layout() {
+            const mobile = isMobile();
+            if (!mobile && st.sheetOpen) closeSheet(false);
+            if (mobile && st.full && story) setFull(false);
+            if (story && mobile) {
+                chapter.setAttribute('role', 'button');
+                chapter.tabIndex = 0;
+                chapter.setAttribute('aria-haspopup', 'dialog');
+            } else {
+                chapter.removeAttribute('role');
+                chapter.removeAttribute('tabindex');
+                chapter.removeAttribute('aria-haspopup');
+            }
+            syncToggleLabel();
             people.forEach(entry => fitName(entry.button));
-            const cw = Math.floor((innerWidth(root) - FRAME_INSET) / 3) * 3;   // whole 3px steps, like the frame bands
+            const cw = Math.floor((innerWidth(root) - frameInsetOf(frame)) / 3) * 3;   // whole 3px steps, like the frame bands
             if (cw <= 0) return;
             fitBar();
             pipSteps = Math.max(1, Math.round(pips[0].offsetWidth / 3));   // pips fill in 3px steps
-            const ch = Math.round(cw * aspectFor(cw) / 3) * 3, dpr = window.devicePixelRatio || 1;
-            if (cw === st.cw && dpr === st.dpr) return;
+            const ch = Math.round(cw * storyAspectFor(cw) / 3) * 3, dpr = window.devicePixelRatio || 1;
+            if (cw === st.cw && ch === st.ch && dpr === st.dpr) return;
             st.cw = cw;
+            st.ch = ch;
             st.dpr = dpr;
             canvas.style.width = cw + 'px';
             canvas.style.height = ch + 'px';
@@ -717,6 +1014,7 @@
                 art[k] = img;
                 loaded++;
                 draw();
+                if (st.sheetOpen && st.shown === k) paintSheetMini();
             });
         }
 
@@ -737,7 +1035,76 @@
             sync();
             wake();
         });
-        artButton.addEventListener('click', event => openCard(slides[st.shown].card, event));
+
+        let swipeStart = null, suppressArtClickUntil = 0;
+        frame.addEventListener('pointerdown', event => {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            if (event.target.closest('.lore-reel-zoom-btn, .lore-reel-plaque')) return;
+            swipeStart = { x: event.clientX, y: event.clientY, id: event.pointerId };
+        });
+        frame.addEventListener('pointerup', event => {
+            if (!swipeStart || swipeStart.id !== event.pointerId) return;
+            const dx = event.clientX - swipeStart.x, dy = event.clientY - swipeStart.y;
+            swipeStart = null;
+            if (Math.abs(dx) < 28 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
+            suppressArtClickUntil = performance.now() + 350;
+            hasSwiped = true;
+            go(st.shown + (dx < 0 ? 1 : -1), true);
+            updateActBadge(st.next >= 0 ? st.next : st.i);
+        });
+        frame.addEventListener('pointercancel', () => { swipeStart = null; });
+
+        artButton.addEventListener('click', event => {
+            if (performance.now() < suppressArtClickUntil) {
+                event.preventDefault();
+                return;
+            }
+            openCard(slides[st.shown].card, event);
+        });
+        zoomBtn.addEventListener('click', event => openCard(slides[st.shown].card, event));
+        plaque.addEventListener('click', event => {
+            if (isMobile()) openCard(slides[st.shown].card, event);
+        });
+
+        // Touch drag-scrubbing across the segmented act bar on phones
+        let scrubbing = false;
+        const scrubAt = clientX => {
+            let best = -1, bestDist = Infinity;
+            pips.forEach((pip, k) => {
+                const r = pip.getBoundingClientRect();
+                const dist = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
+                if (dist < bestDist) { bestDist = dist; best = k; }
+            });
+            const currentTarget = st.next >= 0 ? st.next : st.shown;
+            if (best >= 0 && best !== currentTarget) go(best, true);
+        };
+        pipRow.addEventListener('pointerdown', event => {
+            if (!isMobile() || (event.pointerType === 'mouse' && event.button !== 0)) return;
+            scrubbing = true;
+            if (pipRow.setPointerCapture) {
+                try { pipRow.setPointerCapture(event.pointerId); } catch (e) { /* ignore */ }
+            }
+            scrubAt(event.clientX);
+        });
+        pipRow.addEventListener('pointermove', event => {
+            if (scrubbing) scrubAt(event.clientX);
+        });
+        ['pointerup', 'pointercancel'].forEach(type => pipRow.addEventListener(type, () => { scrubbing = false; }));
+
+        if (story) {
+            chapter.addEventListener('click', () => {
+                if (isMobile()) openSheet(chapter);
+            });
+            chapter.addEventListener('keydown', event => {
+                if (!isMobile() || (event.key !== 'Enter' && event.key !== ' ')) return;
+                event.preventDefault();
+                openSheet(chapter);
+            });
+        }
+        if (sheetLink) {
+            sheetLink.addEventListener('click', () => openSheet(sheetLink));
+        }
+
         people.forEach(entry => {
             entry.button.addEventListener('click', event => openCard(entry.form.card, event));
             entry.button.addEventListener('animationend', () => entry.button.classList.remove('is-changing'));
@@ -783,13 +1150,17 @@
             void story.offsetWidth;
             story.classList.remove('is-switching');
             toggle.setAttribute('aria-expanded', String(on));
-            toggle.innerHTML = on ? `${ICONS.frame}<span>One chapter at a time</span>` : `${ICONS.lines}<span>Read the whole story</span>`;
+            syncToggleLabel();
             sync();
             wake();
         }
 
         if (story) {
             toggle.addEventListener('click', () => {
+                if (isMobile()) {
+                    openSheet(toggle);
+                    return;
+                }
                 setFull(!st.full);
                 // Folding the whole story back up can leave the art above the screen: bring it back.
                 if (!st.full && root.getBoundingClientRect().top < 0) {
@@ -814,6 +1185,7 @@
 
         if ('ResizeObserver' in window) new ResizeObserver(layout).observe(root);
         else window.addEventListener('resize', layout);
+        if (mobileMQ && mobileMQ.addEventListener) mobileMQ.addEventListener('change', layout);
         // Titles are measured in the page font, which may still be loading.
         if (document.fonts && document.fonts.ready) document.fonts.ready.then(layout);
 
@@ -870,6 +1242,7 @@
         root.dataset.loreReelReady = 'true';
         root.classList.add('lore-roster');
         if (trail) root.classList.add('lore-trail');
+        setupMobileEpigraph(root);
         const key = root.dataset.loreReel;
         const list = root.querySelector('.lore-roster-list');
         const items = list ? [...list.children] : [];
@@ -912,13 +1285,20 @@
         });
 
         const frame = el('figure', 'lore-reel-frame');
+        const stage = el('div', 'lore-reel-stage');
         const artButton = el('button', 'lore-reel-art');
         artButton.type = 'button';
         const canvas = el('canvas');
         canvas.setAttribute('role', 'img');
         artButton.append(canvas);
+        const actBadge = el('span', 'lore-reel-act-badge');
+        actBadge.setAttribute('aria-hidden', 'true');
+        const zoomBtn = el('button', 'lore-reel-zoom-btn');
+        zoomBtn.type = 'button';
+        zoomBtn.innerHTML = `${ICONS.zoom}<span>Card</span>`;
+        stage.append(artButton, actBadge, zoomBtn);
         const plaque = el('figcaption', 'lore-reel-plaque');
-        frame.append(artButton, plaque);
+        frame.append(stage, plaque);
 
         const head = el('div', 'lore-roster-head');
         const nameLine = el('div', 'lore-roster-name');
@@ -960,21 +1340,27 @@
         }
 
         // ---- State ----
-        const st = { v: 0, next: -1, p: 0, t: 0, shown: -1, visible: false, cw: 0, dpr: 1 };
+        const st = { v: 0, next: -1, p: 0, t: 0, shown: -1, visible: false, cw: 0, ch: 0, dpr: 1 };
         const art = new Map(), requested = new Set(), faceUrls = new Map(), facesRequested = new Set();
         const buffer = el('canvas'), small = el('canvas');
-        let nearView = false, lastKey = '', frameId = 0, last = 0, loaded = 0;
+        let nearView = false, lastKey = '', frameId = 0, last = 0, loaded = 0, hasSwiped = false;
 
         const panAt = (v, t) => {
             const [from, to] = views[v].form.pan || [0.45, 0.25];
             return reduceMotion ? to : from + (to - from) * easeInOut(t / DRIFT_MS);
         };
 
+        function updateRosterBadge(k) {
+            const stopPart = trail ? `Stop ${k + 1} of ${people.length}` : '';
+            const swipePart = !hasSwiped && people.length > 1 ? 'Swipe \u21C4' : '';
+            actBadge.textContent = stopPart && swipePart ? `${stopPart} \u00B7 ${swipePart}` : (stopPart || swipePart);
+        }
+
         function draw() {
             if (!st.cw) return;
             const fy = panAt(st.v, st.t);
             const step = st.next < 0 ? -1 : Math.min(MOSAIC.length - 1, Math.floor(st.p * MOSAIC.length));
-            const drawKey = [st.v, st.next, step, fy.toFixed(4), loaded, canvas.width].join('|');
+            const drawKey = [st.v, st.next, step, fy.toFixed(4), loaded, canvas.width, canvas.height].join('|');
             if (drawKey === lastKey) return;
             lastKey = drawKey;
             const img = v => art.get(views[v].form.card) || null;
@@ -1012,7 +1398,9 @@
             picked[k] = j;
             root.style.setProperty('--beat', person.color || 'var(--reel-ink)');
             plaque.textContent = form.card;
+            updateRosterBadge(k);
             artButton.setAttribute('aria-label', `Show card: ${form.card}`);
+            zoomBtn.setAttribute('aria-label', `Show card: ${form.card}`);
             canvas.setAttribute('aria-label', `${person.name}${form.as ? `, as ${form.as}` : ''}. Art from ${form.card}.`);
             const name = el('span');
             if (trail) name.append(el('span', 'lore-reel-num', toRoman(k + 1)), ' · ');
@@ -1041,6 +1429,22 @@
                 tabs[k].tab.classList.remove('is-changing');
                 void tabs[k].tab.offsetWidth;
                 tabs[k].tab.classList.add('is-changing');
+            }
+            // Keep the active portrait & form chip centered in their horizontal mobile rails without vertical scroll
+            if (isMobile() && from >= 0) {
+                const activeTab = tabs[k].tab;
+                const tLeft = activeTab.getBoundingClientRect().left - strip.getBoundingClientRect().left + strip.scrollLeft;
+                const target = Math.max(0, tLeft - (strip.clientWidth - activeTab.offsetWidth) / 2);
+                strip.scrollTo({ left: target, behavior: reduceMotion ? 'auto' : 'smooth' });
+                const activeForm = formRow.children[j];
+                if (activeForm) {
+                    const fLeft = activeForm.getBoundingClientRect().left - formRow.getBoundingClientRect().left + formRow.scrollLeft;
+                    const fRight = fLeft + activeForm.offsetWidth;
+                    if (fLeft < formRow.scrollLeft || fRight > formRow.scrollLeft + formRow.clientWidth) {
+                        const fTarget = Math.max(0, fLeft - (formRow.clientWidth - activeForm.offsetWidth) / 2);
+                        formRow.scrollTo({ left: fTarget, behavior: reduceMotion ? 'auto' : 'smooth' });
+                    }
+                }
             }
             items.forEach((item, kk) => {
                 item.classList.toggle('is-on', kk === k);
@@ -1114,11 +1518,12 @@
 
         function layout() {
             fitNames();
-            const cw = Math.floor((innerWidth(root) - FRAME_INSET) / 3) * 3;
+            const cw = Math.floor((innerWidth(root) - frameInsetOf(frame)) / 3) * 3;
             if (cw <= 0) return;
-            const ch = Math.round(cw * aspectFor(cw) / 3) * 3, dpr = window.devicePixelRatio || 1;
-            if (cw === st.cw && dpr === st.dpr) return;
+            const ch = Math.round(cw * storyAspectFor(cw) / 3) * 3, dpr = window.devicePixelRatio || 1;
+            if (cw === st.cw && ch === st.ch && dpr === st.dpr) return;
             st.cw = cw;
+            st.ch = ch;
             st.dpr = dpr;
             canvas.style.width = cw + 'px';
             canvas.style.height = ch + 'px';
@@ -1163,7 +1568,35 @@
         }
 
         // ---- Events ----
-        artButton.addEventListener('click', event => openCard(views[st.shown].form.card, event));
+        let swipeStart = null, suppressArtClickUntil = 0;
+        frame.addEventListener('pointerdown', event => {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            if (event.target.closest('.lore-reel-zoom-btn, .lore-reel-plaque')) return;
+            swipeStart = { x: event.clientX, y: event.clientY, id: event.pointerId };
+        });
+        frame.addEventListener('pointerup', event => {
+            if (!swipeStart || swipeStart.id !== event.pointerId) return;
+            const dx = event.clientX - swipeStart.x, dy = event.clientY - swipeStart.y;
+            swipeStart = null;
+            if (people.length <= 1 || Math.abs(dx) < 28 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
+            suppressArtClickUntil = performance.now() + 350;
+            hasSwiped = true;
+            stepTo(dx < 0 ? 1 : -1);
+            updateRosterBadge(views[st.next >= 0 ? st.next : st.v].k);
+        });
+        frame.addEventListener('pointercancel', () => { swipeStart = null; });
+
+        artButton.addEventListener('click', event => {
+            if (performance.now() < suppressArtClickUntil) {
+                event.preventDefault();
+                return;
+            }
+            openCard(views[st.shown].form.card, event);
+        });
+        zoomBtn.addEventListener('click', event => openCard(views[st.shown].form.card, event));
+        plaque.addEventListener('click', event => {
+            if (isMobile()) openCard(views[st.shown].form.card, event);
+        });
         tabs.forEach(({ tab }) => tab.addEventListener('animationend', () => tab.classList.remove('is-changing')));
 
         // On a trail, a card named in a note (<span data-card="…">) walks to its stop, or opens
@@ -1204,6 +1637,7 @@
         layout();
         if ('ResizeObserver' in window) new ResizeObserver(layout).observe(root);
         else window.addEventListener('resize', layout);
+        if (mobileMQ && mobileMQ.addEventListener) mobileMQ.addEventListener('change', layout);
         if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitNames);
 
         if ('IntersectionObserver' in window) {

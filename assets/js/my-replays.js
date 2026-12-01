@@ -8,6 +8,9 @@
     const GCS_BASE = 'https://storage.googleapis.com/yugioh-card-images-archetype-nexus/';
     const ANALYZER_URL = '../pages/Replay-Analyzer.html';
     const ANALYZER_API = 'https://yrp-10714964039.europe-west1.run.app/analyze';
+    const ARCHETYPE_LIST = Array.isArray(window.ARCHETYPES_INDEX)
+        ? window.ARCHETYPES_INDEX
+        : (typeof archetypes !== 'undefined' && Array.isArray(archetypes) ? archetypes : []);
 
     let replayCache = [];
     let combosByReplayId = {};
@@ -34,16 +37,21 @@
     }
 
     function archetypeUrl(name) {
-        if (!name || typeof archetypes === 'undefined') return null;
-        const entry = archetypes.find(a => a.name.toLowerCase() === name.toLowerCase());
+        if (!name || !ARCHETYPE_LIST.length) return null;
+        const entry = ARCHETYPE_LIST.find(a => a.name.toLowerCase() === name.toLowerCase());
         if (!entry) return null;
         return entry.filepath.replace(/^pages\//, '');
     }
 
     function archetypeIcon(name) {
-        if (!name || typeof archetypes === 'undefined') return null;
-        const entry = archetypes.find(a => a.name.toLowerCase() === name.toLowerCase());
-        return entry?.icon || null;
+        if (!name || !ARCHETYPE_LIST.length) return null;
+        const entry = ARCHETYPE_LIST.find(a => a.name.toLowerCase() === name.toLowerCase());
+        if (!entry) return null;
+        if (entry.icon) return entry.icon;
+        if (entry.iconPath) {
+            return `<img src="../${_esc(entry.iconPath)}" alt="" width="46" height="46" decoding="async">`;
+        }
+        return null;
     }
 
     function _esc(str) {
@@ -226,9 +234,15 @@
         const since = document.getElementById('profile-since');
         if (since) since.textContent = 'Connect your account to get started';
 
-        // Logged out: no sidebar nav, just banner + gate stacked
+        // Logged out: no sidebar/mobile dock nav, just banner + gate stacked
         const nav = document.getElementById('account-nav');
         if (nav) nav.style.display = 'none';
+        const mobDock = document.getElementById('mobile-account-dock');
+        if (mobDock) mobDock.style.display = 'none';
+        const mobGear = document.getElementById('mobile-settings-btn');
+        if (mobGear) mobGear.style.display = 'none';
+        const mobEdit = document.getElementById('mobile-edit-profile-btn');
+        if (mobEdit) mobEdit.style.display = 'none';
         const replaysPanel = document.getElementById('panel-replays');
         if (replaysPanel) replaysPanel.style.display = '';
 
@@ -694,8 +708,8 @@
             const { data } = await client.from('archetypes').select('archetypeid, archetypename').order('archetypename');
             const all = data || [];
             // Only offer archetypes that have a page on the site
-            const withPages = typeof archetypes !== 'undefined'
-                ? new Set(archetypes.map(a => a.name.toLowerCase()))
+            const withPages = ARCHETYPE_LIST.length
+                ? new Set(ARCHETYPE_LIST.map(a => a.name.toLowerCase()))
                 : null;
             archetypeList = withPages
                 ? all.filter(a => withPages.has(a.archetypename.toLowerCase()))
@@ -1116,17 +1130,15 @@
     // (letters/digits only) → unique prefix/suffix containment. A link is
     // only produced when the match is unambiguous.
     const pageEntries = [];
-    if (typeof archetypes !== 'undefined' && Array.isArray(archetypes)) {
-        archetypes.forEach(a => {
-            if (a.name && a.filepath) {
-                const lower = a.name.toLowerCase();
-                pageEntries.push({
-                    lower, norm: lower.replace(/[^a-z0-9]/g, ''),
-                    filepath: a.filepath, latestReleaseDate: a.latestReleaseDate || null
-                });
-            }
-        });
-    }
+    ARCHETYPE_LIST.forEach(a => {
+        if (a.name && a.filepath) {
+            const lower = a.name.toLowerCase();
+            pageEntries.push({
+                lower, norm: lower.replace(/[^a-z0-9]/g, ''),
+                filepath: a.filepath, latestReleaseDate: a.latestReleaseDate || null
+            });
+        }
+    });
 
     function findEntry(name) {
         const lower = name.toLowerCase();
@@ -1667,16 +1679,36 @@
         const nav = document.getElementById('account-nav');
         if (!nav) return;
 
+        const mobDock = document.getElementById('mobile-account-dock');
+        const mobSettingsBtn = document.getElementById('mobile-settings-btn');
+        const mobEditBtn = document.getElementById('mobile-edit-profile-btn');
+        let lastActivitySub = 'synergies';
+
         const panels = { home: 'panel-home', settings: 'panel-settings', replays: 'panel-replays', synergies: 'panel-synergies', contributions: 'panel-contributions', followed: 'panel-followed' };
 
         function show(name) {
             if (!panels[name]) name = 'home';
+            if (name === 'synergies' || name === 'contributions') {
+                lastActivitySub = name;
+            }
             Object.entries(panels).forEach(([key, id]) => {
                 const el = document.getElementById(id);
                 if (el) el.style.display = key === name ? '' : 'none';
             });
             nav.querySelectorAll('.account-nav-item[data-panel]').forEach(btn => {
                 btn.classList.toggle('active', btn.dataset.panel === name);
+            });
+            if (mobDock) {
+                const mobKey = (name === 'synergies' || name === 'contributions') ? 'activity' : name;
+                mobDock.querySelectorAll('.mobile-dock-btn[data-mob-panel]').forEach(btn => {
+                    btn.classList.toggle('active', btn.dataset.mobPanel === mobKey);
+                });
+            }
+            if (mobSettingsBtn) {
+                mobSettingsBtn.classList.toggle('active', name === 'settings');
+            }
+            document.querySelectorAll('.mobile-activity-tab[data-mob-subpanel]').forEach(btn => {
+                btn.classList.toggle('active', btn.dataset.mobSubpanel === name);
             });
             if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
             if (name === 'synergies') loadSynergyActivity();
@@ -1687,19 +1719,38 @@
         nav.querySelectorAll('.account-nav-item[data-panel]').forEach(btn => {
             btn.addEventListener('click', () => show(btn.dataset.panel));
         });
+        if (mobDock) {
+            mobDock.querySelectorAll('.mobile-dock-btn[data-mob-panel]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const target = btn.dataset.mobPanel === 'activity' ? lastActivitySub : btn.dataset.mobPanel;
+                    show(target);
+                    window.scrollTo(0, 0);
+                });
+            });
+        }
+        document.querySelectorAll('.mobile-activity-tab[data-mob-subpanel]').forEach(btn => {
+            btn.addEventListener('click', () => show(btn.dataset.mobSubpanel));
+        });
+        if (mobSettingsBtn) mobSettingsBtn.addEventListener('click', () => { show('settings'); window.scrollTo(0, 0); });
+        if (mobEditBtn) mobEditBtn.addEventListener('click', () => { show('settings'); window.scrollTo(0, 0); });
+
         window.addEventListener('hashchange', () => show(location.hash.slice(1) || 'home'));
         show(location.hash.slice(1) || 'home');
 
-        // Admin item for moderators only
+        // Admin item for moderators only (desktop sidebar + mobile header pill)
         window.Auth.isModerator().then(isMod => {
             if (isMod) {
                 const adminItem = document.getElementById('account-nav-admin');
                 if (adminItem) adminItem.style.display = '';
+                const mobAdmin = document.getElementById('mobile-admin-link');
+                if (mobAdmin) mobAdmin.style.display = '';
             }
         });
 
         const logoutItem = document.getElementById('account-nav-logout');
         if (logoutItem) logoutItem.addEventListener('click', () => window.Auth.signOut());
+        const mobLogout = document.getElementById('mobile-logout-btn');
+        if (mobLogout) mobLogout.addEventListener('click', () => window.Auth.signOut());
     }
 
     async function init() {
@@ -1717,7 +1768,9 @@
         renderProfile(session);
         initProfileSettings();
         initAccountNav();
-        window.CardLoader && window.CardLoader.initAmbientBackdropForCards('my-replays');
+        if (window.innerWidth > 768 && window.CardLoader) {
+            window.CardLoader.initAmbientBackdropForCards('my-replays');
+        }
 
         // Show the section bar and wire up the file input
         const listHeader = document.getElementById('list-header');
