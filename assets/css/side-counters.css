@@ -1,0 +1,237 @@
+/* "Counters" pop-up (assets/js/side-counters.js, which loads this file).
+   Same shape as the Lore Archive block: title and choices on the left, cards on the right.
+   Pages style bare headings, paragraphs, lists and buttons, so everything here sets its own. */
+
+html.sc-open { overflow: hidden; }
+/* The cookie settings button floats above everything */
+html.sc-open .cc-icon-btn { display: none; }
+
+.sc-overlay {
+    --sc-accent: #7db5fb;
+    --sc-ink: #e7e5e4;
+    --sc-muted: #a8b3c4;
+    --sc-line: rgba(148, 163, 184, 0.26);
+    position: fixed;
+    inset: 0;
+    /* Above the page and its bar, below card-loader's card pop-up (10000) */
+    z-index: 9500;
+    display: flex;
+    align-items: flex-start;
+    justify-content: center;
+    padding: 2rem 1rem;
+    overflow-y: auto;
+    background: rgba(2, 6, 23, 0.78);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+}
+.sc-overlay[hidden] { display: none; }
+
+.sc-dialog {
+    position: relative;
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 75rem;
+    margin: auto 0;
+    padding: 2rem;
+    border-radius: 0.75rem;
+    background: #11141b;
+    box-shadow: 0 25px 60px rgba(0, 0, 0, 0.6);
+    color: var(--sc-ink);
+    font-family: Inter, system-ui, sans-serif;
+    font-size: 1rem;
+    line-height: 1.5;
+    text-align: left;
+}
+.sc-dialog :is(h2, h3, h4, p, ul, li) {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    font-family: inherit;
+    letter-spacing: normal;
+    text-align: left;
+    text-shadow: none;
+    text-transform: none;
+    list-style: none;
+}
+.sc-dialog button {
+    margin: 0;
+    font-family: inherit;
+    letter-spacing: normal;
+    text-transform: none;
+    cursor: pointer;
+}
+.sc-dialog button:focus-visible { outline: 2px solid var(--sc-accent); outline-offset: 2px; }
+
+.sc-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.75rem 2.5rem;
+}
+
+/* ---- Left: title and choices ---- */
+
+.sc-dialog h2 {
+    padding-right: 3rem;
+    font-size: 1.875rem;
+    font-weight: 700;
+    line-height: 1.1;
+    letter-spacing: -0.01em;
+    color: var(--sc-accent);
+}
+.sc-dialog .sc-sub {
+    margin-top: 0.5rem;
+    font-size: 1.0625rem;
+    line-height: 1.35;
+    color: var(--sc-ink);
+}
+.sc-groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    gap: 0.5rem;
+    margin-top: 1.25rem;
+}
+.sc-dialog .sc-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 0.625rem;
+    min-height: 2.75rem;
+    padding: 0.5rem 0.875rem;
+    border: 1px solid var(--sc-line);
+    border-radius: 0.625rem;
+    background: transparent;
+    color: #cbd5e1;
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.25;
+    text-align: left;
+}
+.sc-dialog .sc-group small { font-size: 0.8125rem; font-weight: 400; color: var(--sc-muted); }
+.sc-dialog .sc-group:hover { background: #1c2331; color: #fff; }
+.sc-dialog .sc-group[aria-pressed="true"] { border-color: var(--sc-accent); background: #26334a; color: #fff; }
+.sc-dialog .sc-source { margin-top: 1.25rem; font-size: 0.8125rem; line-height: 1.55; color: var(--sc-muted); }
+.sc-dialog .sc-message { margin-top: 1.25rem; color: var(--sc-ink); }
+
+/* ---- Right: the cards ---- */
+
+.sc-main { min-width: 0; }
+.sc-view-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem 1.25rem;
+    min-height: 2.5rem;
+}
+.sc-dialog h3 { font-size: 1.1875rem; font-weight: 600; line-height: 1.3; color: #fff; }
+.sc-view-own,
+.sc-hits { display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; }
+.sc-more { padding-left: 0.25rem; font-size: 0.8125rem; color: var(--sc-muted); }
+
+.sc-dialog .sc-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+    gap: 0.75rem;
+    margin-top: 1rem;
+}
+.sc-dialog .sc-card {
+    display: flex;
+    gap: 0.875rem;
+    padding: 0.875rem;
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    border-radius: 0.625rem;
+    background: #191e29;
+}
+
+/* A whole card image, cropped to its art */
+.sc-dialog :is(.sc-art, .sc-own) {
+    position: relative;
+    flex: none;
+    display: block;
+    overflow: hidden;
+    padding: 0;
+    border: 0;
+    background: #0b0e14;
+}
+.sc-dialog :is(.sc-art, .sc-own) img {
+    position: absolute;
+    top: -35%;
+    left: -16%;
+    width: 132%;
+    max-width: none;
+    height: auto;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    transform: none;
+}
+.sc-dialog .sc-art { width: 4.75rem; height: 4.75rem; border-radius: 0.5rem; }
+.sc-dialog .sc-own { width: 1.75rem; height: 1.75rem; border-radius: 0.3rem; }
+.sc-dialog .sc-view-own .sc-own { width: 2.25rem; height: 2.25rem; }
+.sc-dialog :is(.sc-art, .sc-own):hover img { filter: brightness(1.15); }
+
+.sc-text { flex: 1; min-width: 0; }
+.sc-dialog h4 { font-size: 0.9375rem; font-weight: 600; line-height: 1.3; color: #fff; }
+.sc-dialog :is(.sc-name, .sc-inline) {
+    display: inline;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: inherit;
+    font-size: inherit;
+    font-weight: inherit;
+    line-height: inherit;
+    text-align: left;
+}
+.sc-dialog .sc-inline { color: #cbd5e1; }
+.sc-dialog :is(.sc-name, .sc-inline):hover { color: var(--sc-accent); text-decoration: underline; text-underline-offset: 0.2em; }
+.sc-new {
+    display: inline-block;
+    margin-left: 0.25rem;
+    padding: 0.05rem 0.45rem;
+    border-radius: 9999px;
+    background: #e0f2fe;
+    color: #0f172a;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    line-height: 1.5;
+}
+.sc-dialog .sc-note { margin-top: 0.3rem; font-size: 0.875rem; line-height: 1.45; color: #cbd5e1; text-wrap: pretty; }
+.sc-dialog .sc-use { margin-top: 0.3rem; font-size: 0.8125rem; line-height: 1.45; color: var(--sc-muted); }
+.sc-dialog .sc-use strong,
+.sc-dialog .sc-general strong { font-weight: 600; color: var(--sc-ink); }
+.sc-hits { margin-top: 0.5rem; font-size: 0.8125rem; color: var(--sc-muted); }
+.sc-hits > span:first-child { padding-right: 0.25rem; }
+.sc-dialog .sc-general { margin-top: 1.125rem; font-size: 0.875rem; line-height: 1.6; color: var(--sc-muted); }
+
+.sc-dialog .sc-close {
+    position: absolute;
+    top: 0.75rem;
+    right: 0.75rem;
+    z-index: 2;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+    border: 1px solid var(--sc-line);
+    border-radius: 9999px;
+    background: #1e293b;
+    color: #e2e8f0;
+    font-size: 1rem;
+}
+.sc-dialog .sc-close:hover { background: #334155; }
+
+@media (min-width: 900px) {
+    .sc-body { grid-template-columns: 17rem minmax(0, 1fr); }
+    .sc-main { padding-right: 2.25rem; }
+}
+@media (max-width: 640px) {
+    .sc-overlay { padding: 0; }
+    .sc-dialog { min-height: 100%; padding: 1.25rem 1rem 2rem; border-radius: 0; }
+    .sc-dialog .sc-group { flex-direction: column; align-items: flex-start; justify-content: center; }
+}
+
+/* The link card-loader.js adds under a page's Weaknesses is styled in synergy-tags.css,
+   which every deck page loads. */

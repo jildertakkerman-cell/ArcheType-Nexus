@@ -53,6 +53,7 @@ window.CardLoader = (function () {
     const DECKLIST_INDEX_URL = resolveAssetUrl('../data/decklists/index.json', '../assets/data/decklists/index.json');
     const TCG_NAMES_URL = resolveAssetUrl('../data/tcg-card-names.json', '../assets/data/tcg-card-names.json');
     const DECKLIST_SCRIPT_URL = resolveAssetUrl('decklist.js', '../assets/js/decklist.js');
+    const COUNTERS_SCRIPT_URL = resolveAssetUrl('side-counters.js', '../assets/js/side-counters.js');
 
     // Banlist format display names and icons
     // NOTE: Full class names must be spelled out for Tailwind to detect them at build time
@@ -4683,6 +4684,13 @@ window.CardLoader = (function () {
                     deckListHashHandled = true;
                     openDeckList(archetypeName, container.querySelector('.decks-menu-btn'));
                 }
+                if (hasDeckList) {
+                    addCountersLink(archetypeName);
+                    if (!countersHashHandled && location.hash === '#counters') {
+                        countersHashHandled = true;
+                        openCounters(archetypeName, container.querySelector('[data-counters-open]'));
+                    }
+                }
             })
             .catch(error => console.error('[CardLoader] Failed to finish deck resources:', error));
     }
@@ -4742,6 +4750,18 @@ window.CardLoader = (function () {
                     </a>` : ''}
                 </div>
             </div>
+
+            ${hasDeckList ? `
+            <!-- Counters: Side Deck cards against this archetype (assets/js/side-counters.js) -->
+            <a href="#counters" data-counters-open="${name}" aria-haspopup="dialog" aria-label="Counters"
+               class="counters-btn group flex items-center justify-center lg:justify-start gap-3 w-full lg:px-4 lg:py-2 lg:rounded-full hover:bg-slate-800 transition-colors"
+               title="What to side against ${name}">
+                <div class="relative flex items-center justify-center w-10 h-10 lg:w-12 lg:h-12 rounded-full bg-[#1e293b] text-rose-400 group-hover:text-white transition-all duration-300 shadow-md border border-indigo-500/30 lg:border-none">
+                    <i class="fas fa-shield-alt text-lg lg:text-xl" aria-hidden="true"></i>
+                </div>
+                <span class="hidden lg:inline-block font-semibold text-gray-300 group-hover:text-white transition-colors text-left">Counters</span>
+            </a>
+            ` : ''}
 
             ${discordUrl ? `
             <!-- Discord Button -->
@@ -4848,6 +4868,90 @@ window.CardLoader = (function () {
         const wrap = trigger.closest('.decks-menu-wrap');
         openDeckList(trigger.dataset.decklistOpen, wrap ? wrap.querySelector('.decks-menu-btn') : trigger);
     });
+
+    // ========================================
+    // COUNTERS (assets/js/side-counters.js)
+    // ========================================
+    // Archetypes with a test deck get a "Counters" button in the bar and a link under the page's
+    // Weaknesses. Both open the pop-up; its script loads on the first click.
+
+    let countersModulePromise = null;
+    let countersHashHandled = false;
+
+    function openCounters(archetypeName, opener) {
+        if (!countersModulePromise) {
+            countersModulePromise = new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = COUNTERS_SCRIPT_URL;
+                script.onload = () => resolve(window.SideCounters);
+                script.onerror = () => {
+                    countersModulePromise = null;
+                    reject(new Error('side-counters.js failed to load'));
+                };
+                document.head.appendChild(script);
+            });
+        }
+        countersModulePromise
+            .then(counters => counters.open(archetypeName, opener))
+            .catch(error => console.error('[CardLoader] Counters unavailable:', error));
+    }
+
+    document.addEventListener('click', event => {
+        const trigger = event.target.closest && event.target.closest('[data-counters-open]');
+        if (!trigger) return;
+        event.preventDefault();
+        openCounters(trigger.dataset.countersOpen, trigger);
+    });
+
+    // page-sections.js keys readers' saved edits by what it finds in each card when the page starts, so
+    // nothing may be added inside one before it has looked. It says when it has.
+    function whenPageSectionsReady(callback) {
+        const run = () => {
+            if (window.pageSectionsReady || !document.querySelector('script[src*="page-sections.js"]')) callback();
+            else document.addEventListener('pagesections:ready', callback, { once: true });
+        };
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run, { once: true });
+        else run();
+    }
+
+    // "See what to side against Blue-Eyes", at the end of the page's Weaknesses
+    function addCountersLink(archetypeName) {
+        whenPageSectionsReady(() => {
+            if (document.querySelector('.counters-link')) return;
+            const headings = [...document.querySelectorAll('h2, h3, h4')].filter(h => {
+                const text = h.textContent.trim();
+                return /weakness|vulnerabilit/i.test(text) && !/solv|patch|\bfix/i.test(text) && !h.closest('[role="dialog"], [data-combo-system], nav');
+            });
+            // One on the tab that's showing, if there is one; then the plainest title, then the smallest
+            // heading ("Vulnerabilities" before "Piloting, Vulnerabilities and Viability")
+            const rank = h => (h.offsetParent ? 0 : 4) + (/^weaknesses$/i.test(h.textContent.trim()) ? 0 : 2);
+            headings.sort((a, b) => rank(a) - rank(b) || b.tagName.localeCompare(a.tagName));
+            const heading = headings[0];
+            if (!heading) return;
+            const ownOrHigher = ['h1', 'h2', 'h3', 'h4'].slice(0, Number(heading.tagName[1])).join(', ');
+
+            // Out of a row that holds only the heading and its icon, then past the text under it
+            let last = heading;
+            while (!last.nextElementSibling && last.parentElement && last.parentElement !== document.body) last = last.parentElement;
+            while (last.nextElementSibling && !last.nextElementSibling.matches(`${ownOrHigher}, script, style`)
+                && !last.nextElementSibling.querySelector(ownOrHigher)) last = last.nextElementSibling;
+            const section = last.closest('.cms-section');
+            if (section) last = section;
+            if (last === heading) return;
+
+            const link = document.createElement('a');
+            link.href = '#counters';
+            link.className = 'counters-link';
+            link.dataset.countersOpen = archetypeName;
+            link.dataset.pcsSkip = '';
+            link.setAttribute('aria-haspopup', 'dialog');
+            link.innerHTML = '<i class="fas fa-shield-alt" aria-hidden="true"></i><span></span>';
+            link.lastElementChild.textContent = `See what to side against ${archetypeName}`;
+            last.after(link);
+            // Two lines in a narrow column, where it sits right under the Weaknesses: shorten it
+            if (link.offsetHeight > 46) link.lastElementChild.textContent = 'See what to side against it';
+        });
+    }
 
     // ========================================
     // ARCHETYPE CARDS BROWSER (Supabase)

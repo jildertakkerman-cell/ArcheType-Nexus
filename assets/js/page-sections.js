@@ -1216,13 +1216,24 @@ function _pcsAttachToolLinks() {
     if (sections.size) _pcsInjectStyle();
 }
 
+// Every section now has its key, so other scripts can add to the page without
+// changing one (card-loader.js puts its Counters link under the Weaknesses).
+function _pcsAnnounceReady() {
+    window.pageSectionsReady = true;
+    document.dispatchEvent(new Event('pagesections:ready'));
+}
+
 async function initPageSections(archetypeName) {
     _pcsAttachToolLinks();
 
     const client = window.Auth?._getClient?.();
-    if (!client) return;
+    if (!client) {
+        _pcsAnnounceReady();
+        return;
+    }
 
     _pcsAutoDiscoverBlocks();
+    _pcsAnnounceReady();
 
     const containers = [...document.querySelectorAll('.cms-section[data-section-key]')];
     if (!containers.length) return;
