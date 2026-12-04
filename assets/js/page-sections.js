@@ -1932,8 +1932,6 @@ function _pcsInitMobileQuoteArchives() {
             .lore-quote-head-bare { display: contents; }
             @media (max-width: 639px) {
                 section.lore-quote-archive {
-                    padding-left: .25rem !important;
-                    padding-right: .25rem !important;
                     margin-bottom: 1.5rem !important;
                 }
                 section.lore-quote-archive > div {

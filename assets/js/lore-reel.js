@@ -1,8 +1,8 @@
 /**
  * lore-reel.js — the story of a page's Lore Archive, told as a framed slideshow of card art.
  *
- * Markup, in the Lore Archive after its quote: the story itself, one <li> per
- * slide in the same order as the slides in lore-reel-data.js.
+ * Markup, in the Lore Archive's right column (see lore-archive.css): the story itself,
+ * one <li> per slide in the same order as the slides in lore-reel-data.js.
  *   <div class="lore-reel" data-lore-reel="artmage" data-pcs-scope="lore-reel"
  *        data-suggest-context="Lore Archive: story slideshow">
  *     <ol class="lore-reel-story" data-pcs-skip>
@@ -43,12 +43,13 @@
  * their j-th card.
  *   <div class="lore-reel" data-lore-reel="k9" data-pcs-scope="lore-roster"
  *        data-suggest-context="Lore Archive: roster">
- *     <p class="lore-roster-intro">…</p>
  *     <ol class="lore-roster-list" data-pcs-skip>
  *       <li><p>One of the new squadron's commanders, <strong>Izuna</strong> …</p>
  *           <p data-form="1">Released, Izuna is registered as <strong>Ripper</strong> …</p></li>
  *     </ol>
  *   </div>
+ * The intro sits under the quote in the left column, in a scope of the same name:
+ *   <div class="lore-archive-intro" data-pcs-scope="lore-roster"><p class="lore-roster-intro">…</p></div>
  * The portraits (grouped by each person's `group`) pick whose art is in the
  * frame; a person with several cards gets a button per card. Nothing plays by
  * itself: the art drifts once and rests.
@@ -398,7 +399,10 @@
         if (!archiveSection) return;
         const archiveCard = [...archiveSection.children].find(c => c !== root && c.contains(root)) || archiveSection;
         const heading = archiveCard.querySelector('h1, h2, h3');
-        let headRow = heading && heading.parentElement !== archiveCard ? heading.parentElement : null;
+        // Two-column markup (lore-archive.css): the title and quote share the left column
+        const side = archiveCard.querySelector(':scope > .lore-archive-side');
+        const headBox = side || archiveCard;
+        let headRow = heading && heading.parentElement !== headBox ? heading.parentElement : null;
         const epigraphItems = [];
         const collectBefore = (container, stopNode) => {
             for (const child of container.children) {
@@ -408,14 +412,17 @@
                 }
             }
         };
-        if (root.parentElement && root.parentElement !== archiveCard) {
+        if (side) {
+            collectBefore(side, null);
+            archiveCard.querySelectorAll(':scope > .lore-archive-note > p').forEach(p => epigraphItems.push(p));
+        } else if (root.parentElement && root.parentElement !== archiveCard) {
             root.parentElement.classList.add('lore-reel-prose-wrap');
             collectBefore(archiveCard, root.parentElement);
             collectBefore(root.parentElement, root);
         } else {
             collectBefore(archiveCard, root);
         }
-        if (!headRow && heading && heading.parentElement === archiveCard && epigraphItems.length) {
+        if (!headRow && heading && heading.parentElement === headBox && epigraphItems.length) {
             headRow = el('div', 'lore-reel-head-bare');
             heading.before(headRow);
             headRow.append(heading);
@@ -544,12 +551,13 @@
                 named: new RegExp(`\\b(?:${names})\\b`)
             };
         });
-        let castRow = null, sheetLink = null;
+        let castBox = null, castRow = null, sheetLink = null;
         if (people.length) {
             root.classList.add('has-cast');
-            const castBox = el('div', 'lore-reel-cast');
+            castBox = el('div', 'lore-reel-cast');
             castBox.setAttribute('role', 'group');
             castBox.setAttribute('aria-label', "Who's who");
+            castBox.dataset.pcsSkip = '';   // page-sections.js: these buttons don't make the card around them a tool
             const castHead = el('div', 'lore-reel-cast-head');
             const castLabel = el('div', 'lore-reel-cast-label', "Who's who");
             const castSub = el('span', 'lore-reel-cast-sub', ' \u00B7 Tap to inspect');
@@ -566,6 +574,21 @@
             castRow.append(...people.map(entry => entry.button));
             castBox.append(castHead, castRow);
             (toggle || story || bar).after(castBox);
+        }
+        // In the two-column Lore Archive (lore-archive.css), Who's who is a row of its own under both columns.
+        // It leaves the reel there, so it takes the reel's colours along.
+        const inColumns = !!root.parentElement && root.parentElement.classList.contains('lore-archive-card');
+        function placeCast() {
+            if (!castBox || !inColumns) return;
+            const below = window.matchMedia('(min-width: 1024px)').matches;
+            if (below === (castBox.parentElement === root.parentElement)) return;
+            if (below) {
+                const colours = getComputedStyle(root);
+                ['--reel-ink', '--reel-well', '--reel-hover'].forEach(name => castBox.style.setProperty(name, colours.getPropertyValue(name)));
+                root.after(castBox);
+            } else {
+                (toggle || story || bar).after(castBox);
+            }
         }
 
         // ---- State ----
@@ -983,6 +1006,7 @@
                 chapter.removeAttribute('aria-haspopup');
             }
             syncToggleLabel();
+            placeCast();
             people.forEach(entry => fitName(entry.button));
             const cw = Math.floor((innerWidth(root) - frameInsetOf(frame)) / 3) * 3;   // whole 3px steps, like the frame bands
             if (cw <= 0) return;
@@ -1109,7 +1133,13 @@
             entry.button.addEventListener('click', event => openCard(entry.form.card, event));
             entry.button.addEventListener('animationend', () => entry.button.classList.remove('is-changing'));
         });
-        root.addEventListener('keydown', event => {
+        // Keys and focus count in the reel and in Who's who, also when that sits outside it (placeCast)
+        const inReel = node => root.contains(node) || (!!castBox && castBox.contains(node));
+        const listen = (type, handler) => {
+            root.addEventListener(type, handler);
+            if (castBox) castBox.addEventListener(type, event => { if (!root.contains(castBox)) handler(event); });
+        };
+        listen('keydown', event => {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
             event.preventDefault();
             go(st.shown + (event.key === 'ArrowRight' ? 1 : -1), true);
@@ -1124,11 +1154,11 @@
             st.hover = false;
             wake();
         });
-        root.addEventListener('focusin', event => {
+        listen('focusin', event => {
             if (event.target.matches(':focus-visible')) st.hover = true;
         });
-        root.addEventListener('focusout', event => {
-            if (root.contains(event.relatedTarget)) return;
+        listen('focusout', event => {
+            if (inReel(event.relatedTarget)) return;
             st.hover = false;
             wake();
         });
