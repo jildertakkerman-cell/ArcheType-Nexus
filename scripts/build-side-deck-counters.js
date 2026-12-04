@@ -31,7 +31,8 @@
 //                    "groups": the same for each button in the pop-up (GROUPS below). Cards are numbers
 //                    into "cards", [name, passcode], so each name is in the file once.
 //   candidates.json  see 4.
-// assets/js/side-counters.js draws the "Counters" pop-up on the deck pages from these.
+// assets/js/side-counters.js draws the "Counters" pop-up on the deck pages from these. Its "How this works"
+// text tells readers what this script does: change it there too when the counting or matching changes.
 // Usage numbers live only in pool.json, and fit is rounded to 5, so a per-deck file changes when its deck
 // or a rule does, not every week.
 // If YGOProDeck can't be reached the files stay as they are (exit 0). getDecks.php is the endpoint behind
@@ -50,7 +51,7 @@ const DECKS_DIR = path.join(OUT_DIR, 'decks');
 const HISTORY = path.join(__dirname, 'data', 'side-deck-lists.json');
 const CARD_API = 'https://db.ygoprodeck.com/api/v7/cardinfo.php?misc=yes';
 const DECK_API = 'https://ygoprodeck.com/api/decks/getDecks.php?_sft_category=Tournament%20Meta%20Decks&limit=20&offset=';
-const AGENT = { 'User-Agent': 'ArcheTypeNexus-side-deck' };
+const AGENT = { 'User-Agent': 'Mozilla/5.0' };
 
 const WEEKS = 10;           // weeks of tournament lists kept
 const NOW_WEEKS = 4;        // "now"; the weeks before that are "before"

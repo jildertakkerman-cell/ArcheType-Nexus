@@ -21,6 +21,7 @@ window.SideCounters = (function () {
     const DATA_URL = assetUrl('../data/side-deck-counters/', '../assets/data/side-deck-counters/');
     const INDEX_URL = assetUrl('../data/decklists/index.json', '../assets/data/decklists/index.json');
     const CSS_URL = assetUrl('../css/side-counters.css', '../assets/css/side-counters.css');
+    const LISTS_URL = 'https://ygoprodeck.com/category/format/tournament%20meta%20decks';
     const HASH = '#counters';
 
     const FIRST = 6;         // cards under "Side these first"
@@ -145,7 +146,7 @@ window.SideCounters = (function () {
 
     function answerHtml({ card, hit, weak }, deck, showHits) {
         const change = card.now - card.before;
-        const trend = change >= 3 ? ` up from ${card.before}%` : change <= -3 ? ` down from ${card.before}%` : '';
+        const trend = change >= 3 ? ` <span>up from ${card.before}%</span>` : change <= -3 ? ` <span>down from ${card.before}%</span>` : '';
         const name = escapeHtml(card.name);
         return `
             <li class="sc-card">
@@ -153,7 +154,7 @@ window.SideCounters = (function () {
                 <div class="sc-text">
                     <h4><button type="button" class="sc-name" data-sc-card="${name}">${name}</button>${card.isNew ? ' <span class="sc-new">New</span>' : ''}</h4>
                     <p class="sc-note">${escapeHtml(card.note || PLAIN_NOTE[hit] || '')}</p>
-                    <p class="sc-use"><strong>${card.now ? `In ${card.now}% of Side Decks` : 'Rarely sided'}</strong>${trend}</p>
+                    <p class="sc-use">Recent popularity: <strong>${card.now ? `${card.now}%` : 'under 1%'}</strong>${trend}</p>
                     ${showHits ? `<div class="sc-hits"><span>Hits ${plural(weak.total, 'card', 'cards')}</span>${ownCards(deck, weak.cards, weak.cards.length)}</div>` : ''}
                 </div>
             </li>`;
@@ -166,7 +167,25 @@ window.SideCounters = (function () {
                 <h3>${escapeHtml(view.title)}</h3>
                 ${view.own ? `<div class="sc-view-own">${ownCards(data.deck, view.own.cards, view.own.total)}</div>` : ''}
             </div>
+            <p class="sc-scale">Recent popularity is the share of all tournament Side Decks that run the card. It isn't specific to ${escapeHtml(data.deck.archetype)}.</p>
             <ul class="sc-cards">${view.answers.map(a => answerHtml(a, data.deck, view.showHits)).join('')}</ul>`;
+    }
+
+    // Keep in step with scripts/build-side-deck-counters.js, which does the counting and matching
+    function howHtml(deck) {
+        const name = escapeHtml(deck.archetype);
+        return `
+            <details class="sc-how">
+                <summary>How this works</summary>
+                <h4>Recent popularity</h4>
+                <p>This is the share of Side Decks from the last four weeks that run at least one copy of a card. They come from lists that placed at TCG tournaments, as posted on <a href="${LISTS_URL}" target="_blank" rel="noopener">YGOProDeck</a>, and are counted again every Sunday.</p>
+                <p>A list doesn't say which matchup a card was for, so the percentages are the same on every page.</p>
+                <p>"Up from" and "down from" compare with the weeks before.</p>
+                <h4>The cards</h4>
+                <p>The official card text of the ${name} test deck shows what it relies on, such as searching or the GY, compared with the other test decks on this site. The cards here stop those things.</p>
+                <h4>The order</h4>
+                <p>Cards that stop what ${name} relies on most come first. Cards that more players side move up.</p>
+            </details>`;
     }
 
     function render(body, data) {
@@ -178,6 +197,7 @@ window.SideCounters = (function () {
                     ${data.views.map((view, i) => `<button type="button" class="sc-group" data-sc-view="${i}" aria-pressed="${i === 0}"><span>${escapeHtml(view.label)}</span>${view.total ? `<small>${plural(view.total, 'card', 'cards')}</small>` : ''}</button>`).join('')}
                 </div>
                 <p class="sc-source">${escapeHtml(data.source)}</p>
+                ${howHtml(data.deck)}
             </div>
             <div class="sc-main">
                 <div class="sc-view" aria-live="polite">${viewHtml(data, 0)}</div>
