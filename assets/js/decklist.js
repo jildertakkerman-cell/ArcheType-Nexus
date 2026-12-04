@@ -8,6 +8,11 @@
  *   profiles.json     file -> its Main Deck monsters by Level/Attribute/Type; same script
  *   packages.generated.json  Extra Deck packages for "auto" fill, rebuilt weekly
  *                     by scripts/build-extra-packages.js
+ * The "Draw a hand" report has no data file per list: it reads what each card
+ * does from the card database when the list opens (handRoles below), and
+ * simulates 10,000 hands with it. Only the
+ * curated combo lines are built: assets/data/combo-openings.json, by
+ * scripts/build-combo-openings.js. scripts/verify-hand-report.js checks both.
  *
  * A list is its own cards topped up to 40 (and 15) from the staples packages it
  * names. assemble() applies the current banlist as it goes: a Forbidden or
@@ -35,6 +40,7 @@
  *              profile (profiles.json) can reach: see autoSpecs()
  *   smallWorld { starters: { add: [...], remove: [...], addMatching: [...] }, note } corrects the
  *              starters that scripts/build-small-world-scores.js finds from the card database
+ *              (the hand report's Starter chips follow the same corrections)
  *              (optional; addMatching takes name fragments, any case: "lswarm" counts every Evilswarm)
  * After adding or editing one, run: node scripts/check-decklists.js
  *
@@ -607,7 +613,514 @@
         };
     }
 
-    const core = { SIZE, banMapFromJson, banStatus, copyLimit, ownMatcher, readRow, extraLock, deckProfile, autoSpecs, autoSpellSpecs, assemble, expand, toYdk, toYdke, toText, verifyGenesys };
+    // ------------------------------------------------------------------
+    // What each card does in an opening hand
+    //
+    // The page reads the list's cards from the card database when the list opens
+    // (fetchRoleRows), so a new card counts as soon as the database has it.
+    // scripts/build-small-world-scores.js uses the same starter rule
+    // (markStarters). Tag names: docs/supabase-tags.md.
+    // ------------------------------------------------------------------
+
+    const SMALL_WORLD = 'Small World';
+    const STARTER_TAG = 'Starter';
+    const HAND_TRAP_TAG = 'Hand Trap';
+
+    const stat = v => (v === null || v === undefined || v === '' || Number(v) < 0 || !Number.isFinite(Number(v))) ? null : Number(v);
+
+    function cardKind(type) {
+        const t = String(type || '');
+        if (/spell/i.test(t)) return 'spell';
+        if (/trap/i.test(t)) return 'trap';
+        if (/monster|tuner|normal|effect|ritual|pendulum|fusion|synchro|xyz|link/i.test(t)) return 'monster';
+        return 'unknown';
+    }
+
+    // One record per card name: stats from the site's card data (`c`), the Supabase row as the fallback
+    function cardRecord(name, c, row, tags) {
+        const type = (c && c.type) || (row && row.cardtype) || '';
+        const kind = cardKind(type);
+        return {
+            name,
+            // The card browser matches by passcode: Supabase files a new set's cards under their OCG names
+            passcode: row && row.passcode ? Number(row.passcode) : null,
+            kind: kind === 'monster' && /fusion|synchro|xyz|link/i.test(type) ? 'extra' : kind,
+            field: kind === 'spell' && ((c && c.race === 'Field') || /field/i.test((row && row.types) || '')),
+            race: (c && c.race) || (row && row.types) || null,
+            attribute: (c && c.attribute) || (row && row.attribute) || null,
+            level: stat(c ? c.level : row && row.level),
+            atk: stat(c ? c.atk : row && row.atk),
+            def: stat(c ? c.def : row && row.def),
+            type,
+            tags: tags || new Set(),
+            known: !!(c || row)
+        };
+    }
+
+    // The database's Starter tag; Small World itself and hand traps never count
+    const isStarter = r => r.name !== SMALL_WORLD && r.tags.has(STARTER_TAG) && !r.tags.has(HAND_TRAP_TAG);
+
+    // Whether a generic searcher's target rule (assets/data/generic-searchers.json) takes in this card
+    // (same rule as card-browser.js gsFits() and find-generic-searchers.js fitsTarget())
+    function fitsTarget(target, c) {
+        if (!target || !c || !c.known) return false;
+        if (target.spell) return c.kind === 'spell' && target.spell === 'Field' && !!c.field;
+        if (target.monster && c.kind !== 'monster') return false;
+        if (target.race && c.race !== target.race) return false;
+        if (target.attribute && c.attribute !== target.attribute) return false;
+        if (target.level !== undefined && c.level !== target.level) return false;
+        if (target.levelMax !== undefined && !(c.level !== null && c.level <= target.levelMax)) return false;
+        if (target.levelMin !== undefined && !(c.level !== null && c.level >= target.levelMin)) return false;
+        if (target.frame === 'Normal' && !(/Normal/i.test(c.type || '') && !/Effect/i.test(c.type || ''))) return false;
+        if (target.frame === 'Ritual' && !/Ritual/i.test(c.type || '')) return false;
+        return true;
+    }
+
+    // Indexes of the starters (not searchers themselves) a searcher's target rule takes in
+    function starterTargets(cards, def, searchers) {
+        return cards.map((t, i) => (t.starter && !searchers.has(t.name) && fitsTarget(def.target, t) ? i : -1)).filter(i => i >= 0);
+    }
+
+    /**
+     * Which cards of a list start a hand. `entries` are list rows ({ name, count }), `records` maps a
+     * name to its cardRecord(), `searchers` a name to its generic-searchers.json entry. Each card gets:
+     *   starter   the Starter tag, or a test deck's correction ("smallWorld": { "starters": { add,
+     *             remove, addMatching } } in its file)
+     *   source    'tag', 'added' or 'removed'
+     *   handTrap  the Hand Trap tag
+     *   searcher  for a generic searcher the correction left alone: its definition, with `targets`
+     *             (indexes of the starters it can fetch), `cost` ('monster' for One for One),
+     *             `excavate` (Pot of Prosperity) and `reaches` (it can start a hand at all)
+     * Also returns whether a correction changed anything, and corrections that matched nothing or that
+     * the tag already agrees with.
+     */
+    function markStarters(deck, entries, records, searchers) {
+        const override = (deck.smallWorld && deck.smallWorld.starters) || {};
+        const add = new Set(override.add || []);
+        const remove = new Set(override.remove || []);
+        // Name fragments, any case: every card in the list whose name holds one counts ("lswarm" -> Evilswarm)
+        const addMatching = (override.addMatching || []).map(s => String(s).toLowerCase()).filter(Boolean);
+        const matches = name => addMatching.some(p => name.toLowerCase().includes(p));
+        const cards = entries.map(e => {
+            const r = records.get(e.name);
+            return Object.assign({}, r, {
+                count: e.count, starter: r ? isStarter(r) : false, source: 'tag',
+                handTrap: !!(r && r.tags.has(HAND_TRAP_TAG))
+            });
+        });
+        // The test deck's corrections; one the tag already agrees with changes nothing and is reported
+        const redundant = [];
+        cards.forEach(c => {
+            if (remove.has(c.name)) {
+                if (c.starter) { c.starter = false; c.source = 'removed'; } else redundant.push(`remove "${c.name}"`);
+            }
+            if (add.has(c.name) || matches(c.name)) {
+                if (!c.starter) { c.starter = true; c.source = 'added'; } else if (add.has(c.name)) redundant.push(`add "${c.name}"`);
+            }
+        });
+        const corrected = cards.some(c => c.source === 'added' || c.source === 'removed');
+        const unused = [...add, ...remove].filter(n => !cards.some(c => c.name === n))
+            .concat(addMatching.filter(p => !cards.some(c => c.name.toLowerCase().includes(p))).map(p => `addMatching "${p}"`));
+
+        // Generic searchers are only as good as what they find: one in the list counts in a hand when a
+        // starter it can fetch is still in the Deck (a test deck's correction still wins)
+        const anyStarter = cards.some(c => c.starter);
+        cards.forEach(c => {
+            const def = searchers.get(c.name);
+            if (!def || c.source === 'added' || c.source === 'removed') return;
+            c.starter = false;
+            c.searcher = def;
+            c.cost = def.cost || null;
+            c.excavate = def.excavate || 0;
+            c.targets = def.excavate ? [] : starterTargets(cards, def, searchers);
+            c.reaches = def.excavate ? anyStarter : c.targets.length > 0;
+        });
+        return { cards, anyStarter, corrected, unused, redundant };
+    }
+
+    // ---------- Reading the card database ----------
+
+    const ROLE_COLUMNS = 'cardname,passcode,format,cardtype,attribute,types,level,atk,def,'
+        + 'cardactions(actions(actionname,actiontags(tags(tagname)))),cardtags(tags(tagname))';
+
+    /**
+     * Supabase rows, with their actions and tags, for these card names. `ids` (passcodes) also find a
+     * new card that is still filed under its Japanese name. One request per 60 names; throws when the
+     * database can't be read.
+     */
+    async function fetchRoleRows(config, names, ids = []) {
+        if (!config || !config.url || !config.anonKey) throw new Error('Supabase is not configured');
+        const quoted = name => '"' + name.replace(/\\/g, '\\\\').replace(/"/g, '\\"') + '"';
+        const headers = { apikey: config.anonKey };
+        if (/^eyJ/.test(config.anonKey)) headers.Authorization = `Bearer ${config.anonKey}`;
+        const rows = [];
+        for (let i = 0; i < names.length; i += 60) {
+            const codes = ids.slice(i, i + 60).filter(Boolean);
+            const filter = `(cardname.in.(${names.slice(i, i + 60).map(quoted).join(',')})${codes.length ? `,passcode.in.(${codes.join(',')})` : ''})`;
+            const response = await fetch(`${config.url}/rest/v1/cards?select=${encodeURIComponent(ROLE_COLUMNS)}&or=${encodeURIComponent(filter)}`, {
+                headers,
+                signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(20000) : undefined
+            });
+            if (!response.ok) throw new Error(`Supabase returned ${response.status}`);
+            rows.push(...await response.json());
+        }
+        return rows;
+    }
+
+    /**
+     * name -> cardRecord, plus `actions` (action names), `desc` and `rated`: the database has usable
+     * data for the card. `cardOf(name)` is the site's own card data ({ id, type, level, desc, ... }).
+     * Rows marked "Anime Only" or without a passcode are left out, as in the Small World scores.
+     */
+    function roleRecords(names, rows, cardOf) {
+        const usable = rows.filter(r => r.passcode && !/anime/i.test(r.format || ''));
+        return new Map(names.map(name => {
+            const c = cardOf(name);
+            const named = usable.filter(r => r.cardname === name);
+            const own = named.length ? named : usable.filter(r => c && c.id && Number(r.passcode) === Number(c.id));
+            const tags = new Set();
+            const actions = new Set();
+            const addTag = t => { if (t && t.tags) tags.add(t.tags.tagname); };
+            own.forEach(r => {
+                (r.cardtags || []).forEach(addTag);
+                (r.cardactions || []).forEach(({ actions: a }) => {
+                    if (!a) return;
+                    // Yugipedia escapes left in a few names: "-2D" is "-", "-2F" is "/"
+                    actions.add(String(a.actionname).replace(/-2D/g, '-').replace(/-2F/g, '/'));
+                    (a.actiontags || []).forEach(addTag);
+                });
+            });
+            const record = cardRecord(name, c && c.type ? c : null, own[0], tags);
+            return [name, Object.assign(record, { actions, desc: (c && c.desc) || '', rated: own.length > 0 })];
+        }));
+    }
+
+    // ---------- Roles ----------
+    //   starter   the Starter tag plus the test deck's corrections (markStarters)
+    //   searcher  a generic searcher; analyzeHand checks whether it can still fetch a starter
+    //   handtrap  the Hand Trap tag, or the shared hand-trap package (packages.json "handtraps")
+    //   breaker   the shared board-breaker, anti-backrow and board-flipper packages; a Spell or Trap that
+    //             removes or negates cards on the opponent's field; a monster that Tributes or takes
+    //             control of the opponent's monsters
+    //   extender  not a starter: Special Summons itself or another monster, and can reach the field alone
+    //   draw      draws cards (not a starter or hand trap)
+    //   setup     a monster with no other role that can't be played on its own
+    //   smallworld  Small World (analyzeHand works out its bridges)
+    //   nodata    the card database has nothing usable on the card yet
+    // Breaker, extender and draw read action names, because the tags over them are too broad: "Negate"
+    // also holds "Cannot be Special Summoned from the Extra Deck".
+
+    const OPP_FIELD = /^(Destroys your opponent's .*Cards|Banishes from your opponent's field|Sends from your opponent's field to|Returns from your opponent's field to|Negates the effects of your opponent's (Effect Monsters|Spell Cards|Trap Cards)|Tributes opponent's monsters|Takes control of an opponent's monster|Flips your opponent's monsters face-down)/;
+    // Field removal that doesn't say whose cards: counted for Spells and Traps only
+    const ANY_FIELD = /^(Destroys (face-up |face-down )?(Monster|Spell|Trap) Cards|Banishes from field|Returns from field to (hand|Deck|Extra Deck)|Sends from field to Graveyard$|Flips monsters face-down)/i;
+    // A monster only counts when the removal is a Tribute or a steal (Kaiju, Lava Golem)
+    const MONSTER_BREAK = /^(Tributes opponent's monsters|Takes control of an opponent's monster)/;
+    const EXTEND = /^(Special Summons itself from your hand|Special Summons from your hand|Special Summons from your Deck|Special Summons from your Graveyard|Special Summons Tokens|Special Summon Monster)$/;
+    const DRAW = /^(You draw cards|Draw a card)$/;
+    const BREAKER_PACKAGES = ['board-breakers', 'anti-backrow', 'board-flippers'];
+
+    // Why a monster can't reach the field on its own, or null when it can
+    function setupReason(c) {
+        if (c.actions.has('Special Summons itself from your hand') || c.actions.has('Normal Summon without Tribute')) return null;
+        if (/Ritual/i.test(c.type || '')) return 'A Ritual Monster: it needs a Ritual Spell and Tributes.';
+        if (/cannot be Normal Summoned/i.test(c.desc || '')) return 'It can’t be Normal Summoned, so it needs another card to reach the field.';
+        if (c.level !== null && c.level >= 5) return `Level ${c.level}: it needs ${c.level >= 7 ? '2 Tributes' : 'a Tribute'} or another card to reach the field.`;
+        return null;
+    }
+
+    function cardRoles(c, ctx) {
+        if (c.name === SMALL_WORLD) return { roles: ['smallworld'], why: {} };
+        const actions = [...c.actions];
+        const first = re => actions.find(a => re.test(a));
+        const isSpellTrap = c.kind === 'spell' || c.kind === 'trap';
+        const roles = [];
+        const why = {};
+        const give = (role, reason) => { roles.push(role); why[role] = reason; };
+
+        if (c.starter) {
+            give('starter', c.source === 'added'
+                ? (ctx.note || 'This test deck counts it as a starter.')
+                : 'Takes a card from your Deck on its own, with nothing else needed.');
+        } else if (c.searcher) {
+            give('searcher', c.searcher.note || 'Fetches a card by its Type, Level or kind.');
+        }
+        const handTrap = c.handTrap || ctx.handTraps.has(c.name);
+        if (handTrap) {
+            give('handtrap', 'Used from the hand during your opponent’s turn.');
+        } else {
+            const breaks = (isSpellTrap && (first(OPP_FIELD) || first(ANY_FIELD))) || (c.kind === 'monster' && first(MONSTER_BREAK));
+            if (ctx.breakers.has(c.name) || breaks) give('breaker', breaks ? `${breaks}.` : 'A generic board breaker from the shared staples.');
+        }
+        // A monster's summon effect only extends from the hand when the monster gets to the field alone
+        const extend = !c.starter && !c.searcher && !handTrap && (c.kind === 'spell' || (c.kind === 'monster' && !setupReason(c))) && first(EXTEND);
+        if (extend) give('extender', `${extend}.`);
+        if (!c.starter && !handTrap && first(DRAW)) give('draw', 'Draws cards.');
+        if (!roles.length && !c.rated) give('nodata', 'The card database has no data for this card yet, so it isn’t counted.');
+        if (!roles.length && c.kind === 'monster' && setupReason(c)) give('setup', setupReason(c));
+        return { roles, why };
+    }
+
+    /**
+     * What analyzeHand() needs to know about a list.
+     * records: roleRecords(); searchers: generic-searchers.json's array; packages: the staples packages;
+     * lines: combo-openings.json's lines (only the ones whose cards are all in the list are kept).
+     */
+    function handRoles(deck, list, records, { searchers = [], packages = {}, lines = [] } = {}) {
+        const packageNames = ids => new Set(ids.flatMap(id => ((packages[id] && packages[id].cards) || []).map(row => row[0])));
+        const { cards, corrected } = markStarters(deck, list.main, records, new Map(searchers.map(def => [def.name, def])));
+        const ctx = {
+            note: corrected ? (deck.smallWorld && deck.smallWorld.note) || null : null,
+            handTraps: packageNames(['handtraps']),
+            breakers: packageNames(BREAKER_PACKAGES)
+        };
+        const out = {};
+        cards.forEach(c => {
+            const entry = Object.assign({ kind: c.kind }, cardRoles(c, ctx));
+            if (c.searcher) {
+                if (c.excavate) entry.excavate = c.excavate;
+                else entry.fetches = c.targets.map(i => cards[i].name);
+                if (c.cost) entry.cost = c.cost;
+            }
+            if (c.kind === 'monster' && c.known) entry.sw = [c.race, c.attribute, c.level, c.atk, c.def];
+            out[c.name] = entry;
+        });
+        const have = new Set([...list.main, ...list.extra].map(e => e.name));
+        return {
+            archetype: deck.archetype,
+            // Copies that start a hand on their own, for the caveat on decks that open with two cards
+            starterCopies: cards.reduce((s, c) => s + (c.starter || (c.searcher && c.reaches) ? c.count : 0), 0),
+            cards: out,
+            combos: lines.filter(line => line.hand.every(n => have.has(n)) && line.needs.every(n => have.has(n)))
+        };
+    }
+
+    // ------------------------------------------------------------------
+    // Opening hand report (`data` below is handRoles())
+    // ------------------------------------------------------------------
+
+    // Below this many copies that start a hand on their own, a hand without a
+    // starter isn't called a brick (and at 0 there is no verdict): those decks
+    // often open with two-card plays, which one card's roles can't judge.
+    const FEW_STARTERS = 6;
+    const VERDICTS = { brick: 'Brick', playable: 'Playable', strong: 'Strong', ideal: 'Ideal' };
+    const fewStarters = data => (data.starterCopies || 0) < FEW_STARTERS;
+    const verdictLabel = (level, data) => (level === 'brick' && fewStarters(data) ? 'No starter' : VERDICTS[level]);
+
+    function starterCaveat(data) {
+        const copies = data.starterCopies || 0;
+        if (!fewStarters(data)) return null;
+        if (copies) {
+            return `Only ${copies} card${copies === 1 ? '' : 's'} in this list start${copies === 1 ? 's' : ''} a hand on ${copies === 1 ? 'its' : 'their'} own. A hand marked “No starter” isn’t always a brick: it may open with a two-card play.`;
+        }
+        return `No card in this list starts a hand on its own by the card database’s rule, so ${data.combos.length ? 'only hands with a complete curated line are' : 'its hands aren’t'} rated.`;
+    }
+    const ROLE_LABELS = {
+        starter: 'Starter', searcher: 'Search', smallworld: 'Small World', extender: 'Extender',
+        handtrap: 'Hand trap', breaker: 'Breaker', draw: 'Draw', setup: 'Needs setup', nodata: 'No data'
+    };
+
+    const countNames = names => names.reduce((m, n) => m.set(n, (m.get(n) || 0) + 1), new Map());
+    const joinNames = names => (names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+
+    // Chance that `draws` cards from `size` include at least one of `hits`
+    function chanceOfAny(size, hits, draws) {
+        if (hits <= 0 || size <= 0) return 0;
+        let miss = 1;
+        for (let i = 0; i < Math.min(draws, size); i++) miss *= Math.max(0, size - hits - i) / (size - i);
+        return 1 - miss;
+    }
+
+    // Small World properties: [Type, Attribute, Level, ATK, DEF]
+    const swShared = (a, b) => a.reduce((n, v, i) => n + (v !== null && v !== undefined && v === b[i] ? 1 : 0), 0);
+
+    /**
+     * What an opening hand can do. `hand` and `rest` (the Deck after the draw)
+     * are card names; `data` is the list's handRoles().
+     * Returns:
+     *   cards    per hand card: chips [{ role, label, title, live }]
+     *   starts   what starts the turn, each counted once: { name, text, kind }
+     *   facts    names per role (extenders, handTraps, breakers, draws, setup, noData)
+     *   combos   { total, full: [line], near: [{ line, missing, inDeck }] }
+     *   verdict  { level: brick|playable|strong|ideal, label, text } or null
+     *   caveat   text when the list has few one-card starters
+     */
+    function analyzeHand(hand, rest, data, { second = false } = {}) {
+        const cards = (data && data.cards) || {};
+        const info = name => cards[name] || { roles: [], why: {} };
+        const left = countNames(rest);
+        const has = role => name => (info(name).roles || []).includes(role);
+        const handStarters = new Set(hand.filter(has('starter')));
+        const starts = [];
+        const started = new Set();
+        [...handStarters].forEach(name => {
+            starts.push({ name, kind: 'starter', text: name });
+            started.add(name);
+        });
+
+        const cardsOut = hand.map((name, i) => {
+            const c = info(name);
+            const chips = (c.roles || []).map(role => {
+                const chip = { role, label: ROLE_LABELS[role] || role, title: (c.why && c.why[role]) || '', live: null };
+                if (role === 'searcher') {
+                    if (c.excavate) {
+                        const starterCopies = [...left].reduce((s, [n, k]) => s + (has('starter')(n) ? k : 0), 0);
+                        const chance = chanceOfAny(rest.length, starterCopies, c.excavate);
+                        chip.live = chance >= 0.5;
+                        chip.title = `Excavates ${c.excavate}: one of them is a starter ${Math.round(chance * 100)}% of the time.`;
+                        if (chip.live && !started.has(name)) {
+                            starts.push({ name, kind: 'excavate', text: `${name} (${Math.round(chance * 100)}% to find a starter)` });
+                            started.add(name);
+                        }
+                    } else {
+                        const targets = (c.fetches || []).filter(t => left.get(t) > 0);
+                        const costOk = c.cost !== 'monster' || hand.some((n, j) => j !== i && info(n).kind === 'monster');
+                        chip.live = targets.length > 0 && costOk;
+                        if (!(c.fetches || []).length) chip.title = 'No starter in this list fits what it fetches.';
+                        else if (!targets.length) chip.title = `Every copy of ${joinNames(c.fetches)} is already out of the Deck.`;
+                        else if (!costOk) chip.title = 'It needs another monster in your hand to send, and there is none.';
+                        else chip.title = `Fetches ${joinNames(targets)} from the Deck.`;
+                        // A second copy of a starter already in hand adds nothing: most starters are once per turn
+                        const fresh = targets.filter(t => !handStarters.has(t));
+                        if (chip.live && fresh.length && !started.has(name)) {
+                            starts.push({ name, kind: 'search', text: `${name} (for ${joinNames(fresh)})` });
+                            started.add(name);
+                        }
+                    }
+                } else if (role === 'smallworld') {
+                    const route = smallWorldRoute(hand, left, cards, handStarters);
+                    chip.live = !!route;
+                    chip.title = route
+                        ? `Reveal ${route.reveal}, then ${route.bridge} from the Deck, to add ${route.target}.`
+                        : 'No monster in this hand reaches a starter still in the Deck.';
+                    if (route && !handStarters.has(route.target) && !started.has(name)) {
+                        starts.push({ name, kind: 'smallworld', text: `Small World (${route.reveal} → ${route.bridge} → ${route.target})` });
+                        started.add(name);
+                    }
+                }
+                return chip;
+            });
+            return { name, chips };
+        });
+
+        // Curated combo lines whose starting hand is here, or one card short
+        const inHand = countNames(hand);
+        const full = [];
+        const near = [];
+        ((data && data.combos) || []).forEach(line => {
+            const missing = [];
+            countNames(line.hand).forEach((k, n) => {
+                for (let s = k - (inHand.get(n) || 0); s > 0; s--) missing.push(n);
+            });
+            if (!missing.length) full.push(line);
+            else if (missing.length === 1 && line.hand.length >= 2) near.push({ line, missing: missing[0], inDeck: left.get(missing[0]) > 0 });
+        });
+        const turnFirst = line => (line.turn === (second ? 'second' : 'first') ? 0 : line.turn ? 2 : 1);
+        full.sort((a, b) => turnFirst(a) - turnFirst(b));
+        near.sort((a, b) => turnFirst(a.line) - turnFirst(b.line));
+        if (!starts.length && full.length) starts.push({ name: full[0].title, kind: 'combo', text: `the curated line "${full[0].title}"` });
+        // When a curated line is the start, its own starting cards don't extend it
+        const linePieces = new Set(starts.length === 1 && starts[0].kind === 'combo' ? full[0].hand : []);
+
+        const distinct = role => [...new Set(hand.filter(has(role)))];
+        const facts = {
+            extenders: distinct('extender').filter(n => !linePieces.has(n)),
+            handTraps: hand.filter(has('handtrap')),
+            breakers: hand.filter(has('breaker')),
+            draws: distinct('draw'),
+            setup: distinct('setup'),
+            noData: distinct('nodata')
+        };
+
+        const copies = data ? data.starterCopies || 0 : 0;
+        let caveat = data ? starterCaveat(data) : null;
+        let verdict = null;
+        if (data && (copies > 0 || full.length)) {
+            // Interaction: hand traps, and going second also breakers for the board they made
+            const tools = second && facts.breakers.length ? facts.breakers : facts.handTraps;
+            const toolText = names => {
+                const unique = [...new Set(names)];
+                if (unique.length <= 2) return joinNames(unique);
+                return `${names.length} ${names === facts.breakers ? 'breakers' : 'hand traps'}`;
+            };
+            const toolFor = names => (names === facts.breakers ? 'for their board' : second ? 'for their first turn' : 'for your opponent’s turn');
+            // Ideal: two different starters (one hand trap can't stop the turn) and interaction too
+            const level = !starts.length ? 'brick'
+                : starts.length >= 2 ? (tools.length ? 'ideal' : 'strong')
+                    : facts.extenders.length ? 'strong' : 'playable';
+            const startText = starts.map(s => s.text);
+            let text;
+            if (level === 'brick') {
+                text = 'Nothing here starts a turn on its own.';
+                if (second && facts.breakers.length) text += ` ${toolText(facts.breakers)} can still hit their board, but nothing follows ${facts.breakers.length === 1 ? 'it' : 'them'} up.`;
+                else if (facts.handTraps.length) text += ` You still hold ${toolText(facts.handTraps)} for your opponent’s turn.`;
+            } else if (starts.length >= 2) {
+                text = `${starts.length === 2 ? 'Two' : starts.length} different starters (${joinNames(startText)}): if one is stopped, another still gets going.`;
+            } else if (starts[0].kind === 'combo') {
+                text = `Every card the curated line "${starts[0].name}" starts with is here.`;
+                if (facts.extenders.length) text += ` ${joinNames(facts.extenders)} can extend it.`;
+            } else if (facts.extenders.length) {
+                text = `A starter (${startText[0]}) plus ${facts.extenders.length === 1 ? 'an extender' : 'extenders'} (${joinNames(facts.extenders)}) for a bigger board.`;
+            } else {
+                text = `One starter: ${startText[0]}. A single hand trap on it can stop the turn.`;
+            }
+            if (level !== 'brick' && tools.length) text += ` You also hold ${toolText(tools)} ${toolFor(tools)}.`;
+            if (level === 'brick' && facts.noData.length) {
+                caveat = `The card database has no data for ${joinNames(facts.noData)} yet, so this hand can’t be judged.`;
+            } else verdict = { level, label: verdictLabel(level, data), text };
+        }
+
+        return { cards: cardsOut, starts, facts, combos: { total: ((data && data.combos) || []).length, full, near }, verdict, caveat };
+    }
+
+    // A Small World route from this hand to a starter monster still in the Deck:
+    // reveal a monster in hand, a Deck monster sharing exactly one property with
+    // it, and add a starter sharing exactly one with that. Starters already in
+    // hand come last, since a second copy rarely adds anything.
+    function smallWorldRoute(hand, left, cards, handStarters) {
+        const sw = name => cards[name] && cards[name].sw;
+        const deck = [...left.keys()].filter(n => sw(n));
+        const targets = deck.filter(n => (cards[n].roles || []).includes('starter'))
+            .sort((a, b) => Number(handStarters.has(a)) - Number(handStarters.has(b)));
+        for (const target of targets) {
+            for (const reveal of new Set(hand.filter(n => n !== SMALL_WORLD && sw(n)))) {
+                const bridge = deck.find(b => b !== target && swShared(sw(reveal), sw(b)) === 1 && swShared(sw(b), sw(target)) === 1);
+                if (bridge) return { reveal, bridge, target };
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Draws opening hands of `size` cards (6 = going second) and counts their verdicts. Returns a
+     * function: each call draws that many more hands and returns the totals so far. Seeded, so a list
+     * shows the same numbers every time. "unrated": no known starter, but a card without data.
+     */
+    function handSampler(list, data, size) {
+        const pool = expand(list.main);
+        const counts = { brick: 0, playable: 0, strong: 0, ideal: 0, unrated: 0 };
+        let seed = 7;
+        const random = () => {
+            seed = seed + 0x6D2B79F5 | 0;
+            let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+            t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+            return ((t ^ t >>> 14) >>> 0) / 4294967296;
+        };
+        return hands => {
+            for (let h = 0; h < hands; h++) {
+                for (let i = 0; i < size; i++) {
+                    const j = i + Math.floor(random() * (pool.length - i));
+                    [pool[i], pool[j]] = [pool[j], pool[i]];
+                }
+                const { verdict } = analyzeHand(pool.slice(0, size), pool.slice(size), data, { second: size === 6 });
+                counts[verdict ? verdict.level : 'unrated']++;
+            }
+            return counts;
+        };
+    }
+
+    const core = { SIZE, banMapFromJson, banStatus, copyLimit, ownMatcher, readRow, extraLock, deckProfile, autoSpecs, autoSpellSpecs, assemble, expand, toYdk, toYdke, toText, verifyGenesys,
+        SMALL_WORLD, STARTER_TAG, HAND_TRAP_TAG, cardRecord, fitsTarget, starterTargets, markStarters,
+        fetchRoleRows, roleRecords, handRoles, analyzeHand, handSampler };
     if (typeof document === 'undefined') return core;
 
     // ------------------------------------------------------------------
@@ -621,6 +1134,8 @@
     const DATA_URL = assetUrl('../data/decklists/', '../assets/data/decklists/');
     const BANLIST_URL = assetUrl('../data/banlist.json', '../assets/data/banlist.json');
     const GENESYS_URL = assetUrl('../data/genesys_points.json', '../assets/data/genesys_points.json');
+    const SEARCHERS_URL = assetUrl('../data/generic-searchers.json', '../assets/data/generic-searchers.json');
+    const OPENINGS_URL = assetUrl('../data/combo-openings.json', '../assets/data/combo-openings.json');
     const CSS_URL = assetUrl('../css/decklist.css', '../assets/css/decklist.css');
 
     if (!document.querySelector('link[data-decklist-css]')) {
@@ -659,7 +1174,19 @@
         const packages = Object.assign({}, generated.packages, staples.packages);
         const list = assemble(deck, packages, banlist ? banMapFromJson(banlist) : {}, profiles[file]);
         if (!banlist) list.issues.push({ level: 'warn', message: "The banlist didn't load, so the staples below ignore it." });
-        return { deck, list, banlistDate: banlist && banlist.tcg && banlist.tcg.effectiveDate, genesys };
+        return { deck, list, packages, banlistDate: banlist && banlist.tcg && banlist.tcg.effectiveDate, genesys };
+    }
+
+    // What the list's cards do in an opening hand, read from the card database; throws when that fails
+    async function loadHandRoles({ deck, list, packages }, cardOf) {
+        const names = [...new Set(list.main.map(e => e.name))];
+        const [rows, searchers, openings] = await Promise.all([
+            fetchRoleRows(root.SUPABASE_CONFIG, names, names.map(n => (cardOf(n) || {}).id)),
+            fetchJson(SEARCHERS_URL),
+            // Without these the report only leaves out the curated lines
+            fetchJson(OPENINGS_URL).catch(() => ({ lines: [] }))
+        ]);
+        return handRoles(deck, list, roleRecords(names, rows, cardOf), { searchers: searchers.searchers, packages, lines: openings.lines });
     }
 
     // "2026-10-12" and banlist.json's "18/05/2026" -> "12 Oct 2026"
@@ -763,6 +1290,129 @@
             html += `<div class="dl-issue dl-issue--${i.level}"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i><div>${escapeHtml(i.message)}</div></div>`;
         });
         return html;
+    }
+
+    // ---------- Opening hand report (analyzeHand) ----------
+
+    const VERDICT_ICONS = { brick: 'fa-ban', playable: 'fa-play', strong: 'fa-check-circle', ideal: 'fa-star' };
+
+    // `live` is false for a searcher or Small World with nothing to reach in this hand
+    function roleChipHtml(chip) {
+        const state = chip.live === true ? ' dl-role--live' : chip.live === false ? ' dl-role--off' : '';
+        return `<li class="dl-role dl-role--${escapeHtml(chip.role)}${state}"${chip.title ? ` title="${escapeHtml(chip.title)}"` : ''}>${escapeHtml(chip.label)}</li>`;
+    }
+
+    // ["Ash Blossom", "Ash Blossom", "Veiler"] -> ["Ash Blossom ×2", "Veiler"]
+    function namesWithCopies(names) {
+        return [...countNames(names)].map(([name, k]) => (k > 1 ? `${name} ×${k}` : name));
+    }
+
+    function handReportHtml(a, data, second) {
+        const parts = [];
+        if (a.verdict) {
+            parts.push(`<div class="dl-verdict dl-verdict--${a.verdict.level}${a.verdict.level === 'brick' && fewStarters(data) ? ' dl-verdict--soft' : ''}">
+                <p class="dl-verdict-label"><i class="fas ${VERDICT_ICONS[a.verdict.level]}" aria-hidden="true"></i>${escapeHtml(a.verdict.label)}</p>
+                <p class="dl-verdict-text">${escapeHtml(a.verdict.text)}</p>
+            </div>`);
+        }
+        if (a.caveat) parts.push(`<p class="dl-hand-caveat"><i class="fas fa-info-circle" aria-hidden="true"></i> ${escapeHtml(a.caveat)}</p>`);
+
+        const rows = [
+            // A curated line as the start is listed under the lines below
+            ['Starters', 'starter', a.starts.filter(s => s.kind !== 'combo').map(s => s.text)],
+            ['Extenders', 'extender', a.facts.extenders],
+            ['Hand traps', 'handtrap', namesWithCopies(a.facts.handTraps)],
+            ['Breakers', 'breaker', namesWithCopies(a.facts.breakers), second ? '' : 'Mostly useful going second.'],
+            ['Draw', 'draw', a.facts.draws],
+            ['Needs setup', 'setup', a.facts.setup, 'Can’t reach the field on its own.'],
+            ['No data', 'nodata', a.facts.noData, 'Not counted: the card database has nothing on it yet.']
+        ].filter(row => row[2].length);
+        if (rows.length) {
+            parts.push(`<dl class="dl-hand-facts">${rows.map(([label, role, names, note]) => `
+                <div class="dl-hand-fact">
+                    <dt><span class="dl-role-dot dl-role--${role}" aria-hidden="true"></span>${label}</dt>
+                    <dd>${names.map(escapeHtml).join(', ')}${note ? ` <span class="dl-hand-muted">${note}</span>` : ''}</dd>
+                </div>`).join('')}</dl>`);
+        }
+
+        if (a.combos.total) {
+            const meta = line => {
+                const bits = [line.source === data.archetype ? 'from this page' : `from the ${line.source} page`];
+                if (line.turn && line.turn !== (second ? 'second' : 'first')) bits.push(`a going-${line.turn} line`);
+                return ` <span class="dl-hand-muted">· ${escapeHtml(bits.join(' · '))}</span>`;
+            };
+            const items = [
+                ...a.combos.full.map(line => `<li class="dl-line dl-line--live"><i class="fas fa-check" aria-hidden="true"></i><span><strong>${escapeHtml(line.title)}</strong>${meta(line)}</span></li>`),
+                ...a.combos.near.slice(0, 3).map(({ line, missing, inDeck }) => `<li class="dl-line dl-line--near"><i class="far fa-circle" aria-hidden="true"></i><span>One card short of <strong>${escapeHtml(line.title)}</strong>: it also needs ${escapeHtml(missing)}${inDeck ? '' : ', and no copy is left in the Deck'}.${meta(line)}</span></li>`)
+            ];
+            parts.push(`<div class="dl-hand-lines">
+                <p class="dl-hand-sub">Curated combo lines</p>
+                ${items.length ? `<ul>${items.join('')}</ul>`
+                    : `<p class="dl-hand-muted">None of the ${a.combos.total} curated line${a.combos.total === 1 ? '' : 's'} this list can play starts from this hand.</p>`}
+            </div>`);
+        }
+
+        parts.push(`<details class="dl-hand-how">
+            <summary>How it’s worked out</summary>
+            <p>Each card’s roles come from the card database’s gameplay tags and the actions behind them, read when you open the deck.</p>
+            <ul>
+                <li><strong>Starter</strong>: one of its effects takes a card from your Deck with nothing else needed. It’s the same rule as the card browser’s Small World score.</li>
+                <li><strong>Search</strong>: a generic searcher. It counts as a starter while a starter it can fetch is still in the Deck. <strong>Small World</strong> counts when a monster in hand reaches a starter in the Deck.</li>
+                <li><strong>Extender</strong>: Special Summons itself or another monster once you’ve started.</li>
+                <li><strong>Hand trap</strong>: used from the hand during your opponent’s turn. <strong>Breaker</strong>: removes or negates cards on your opponent’s field.</li>
+                <li><strong>Needs setup</strong>: a monster that can’t reach the field on its own (Level 5 or higher, a Ritual Monster, or one that can’t be Normal Summoned).</li>
+            </ul>
+            <p><strong>Brick</strong>: no starter (shown as “No starter” in lists with few one-card starters). <strong>Playable</strong>: one. <strong>Strong</strong>: a starter and an extender, or two different starters. <strong>Ideal</strong>: two different starters and a hand trap (or, going second, a breaker). Two copies of one starter count once, since most starters work once per turn.</p>
+            ${a.combos.total ? '<p>Curated lines are the site’s combo-lab lines whose cards are all in this list. A line counts when every card it starts with in hand is here.</p>' : ''}
+        </details>`);
+        return parts.join('');
+    }
+
+    // ---------- Simulated opening hands (handSampler) ----------
+
+    const SIMULATED = 10000;
+    const VERDICT_RULES = {
+        brick: 'no starter', playable: 'one starter', strong: 'a starter and an extender, or two starters',
+        ideal: 'two starters and interaction', unrated: 'no known starter, and a card without data'
+    };
+
+    function share(n) {
+        const p = 100 * n / SIMULATED;
+        return n && p < 1 ? '<1%' : n < SIMULATED && p > 99 ? '>99%' : `${Math.round(p)}%`;
+    }
+
+    // `runs`: [{ label, size, counts }]
+    function oddsHtml(runs, data) {
+        const name = level => (level === 'unrated' ? 'Not rated' : verdictLabel(level, data));
+        const tone = level => `dl-odds--${level === 'brick' && fewStarters(data) ? 'soft' : level}`;
+        const levels = [...Object.keys(VERDICTS), 'unrated'].filter(level => level !== 'unrated' || runs.some(run => run.counts.unrated));
+        const unknown = Object.keys(data.cards).filter(n => data.cards[n].roles.includes('nodata'));
+        const bar = run => levels.filter(level => run.counts[level]).map(level => {
+            const n = run.counts[level];
+            // decklist.css hides the number in a block too narrow for it; the table has them all
+            return `<span class="dl-odds-part ${tone(level)}" style="flex-grow: ${n}" title="${escapeHtml(`${name(level)}: ${share(n)} (${n.toLocaleString('en-US')} of ${SIMULATED.toLocaleString('en-US')} hands)`)}"><span>${share(n)}</span></span>`;
+        }).join('');
+        return `
+            <div class="dl-odds-head">
+                <p class="dl-label">Opening hands</p>
+                <p class="dl-hand-muted">${SIMULATED.toLocaleString('en-US')} simulated hands each way</p>
+            </div>
+            ${runs.map(run => `
+                <div class="dl-odds-row">
+                    <p class="dl-odds-name">${run.label} <span class="dl-hand-muted">${run.size} cards</span></p>
+                    <div class="dl-odds-bar" role="img" aria-label="${escapeHtml(`${run.label}: ${levels.map(level => `${name(level)} ${share(run.counts[level])}`).join(', ')}`)}">${bar(run)}</div>
+                </div>`).join('')}
+            <ul class="dl-odds-legend">${levels.map(level => `<li><span class="dl-odds-key ${tone(level)}" aria-hidden="true"></span><span><strong>${name(level)}</strong> <span class="dl-hand-muted">${level === 'brick' && fewStarters(data) ? 'no card that starts alone' : VERDICT_RULES[level]}</span></span></li>`).join('')}</ul>
+            ${starterCaveat(data) ? `<p class="dl-hand-caveat"><i class="fas fa-info-circle" aria-hidden="true"></i> ${escapeHtml(starterCaveat(data))}</p>` : ''}
+            ${unknown.length && levels.includes('unrated') ? `<p class="dl-hand-caveat"><i class="fas fa-info-circle" aria-hidden="true"></i> The card database has no data for ${escapeHtml(joinNames(unknown))} yet, so some hands can’t be rated.</p>` : ''}
+            <details class="dl-hand-how">
+                <summary>Number of hands</summary>
+                <table class="dl-odds-table">
+                    <thead><tr><th scope="col">Out of ${SIMULATED.toLocaleString('en-US')}</th>${runs.map(run => `<th scope="col">${run.label}</th>`).join('')}</tr></thead>
+                    <tbody>${levels.map(level => `<tr><th scope="row">${name(level)}</th>${runs.map(run => `<td>${run.counts[level].toLocaleString('en-US')}</td>`).join('')}</tr>`).join('')}</tbody>
+                </table>
+                <p>Interaction is a hand trap or, going second, also a breaker. Two copies of one starter count once.</p>
+            </details>`;
     }
 
     function genesysHtml(genesys, n) {
@@ -940,6 +1590,7 @@
                     </div>
                 </div>
                 <p class="dl-status" role="status" aria-live="polite"></p>
+                <div class="dl-odds" aria-busy="true"><p class="dl-hand-note">Simulating opening hands…</p></div>
                 ${summaryHtml(deck.summary)}
                 ${issuesHtml(list.issues)}
                 ${genesysHtml(genesys, n)}
@@ -953,6 +1604,7 @@
                         <button type="button" class="dl-btn" data-dl-act="redraw"><i class="fas fa-redo-alt" aria-hidden="true"></i><span>Draw again</span></button>
                     </div>
                     <div class="dl-cards dl-hand-cards"></div>
+                    <div class="dl-hand-report" aria-live="polite"></div>
                 </div>
                 <div class="dl-zone">
                     <p class="dl-label">Main Deck <span class="dl-count">${total(list.main)}</span></p>
@@ -1018,7 +1670,7 @@
                 decorateCards(container);
             });
         }
-        wire(container, { archetype, title, list, groups, record, n, genesys, decorateCards });
+        wire(container, { archetype, title, list, groups, record, n, genesys, decorateCards, loadRoles: () => loadHandRoles(data, record) });
     }
 
     function wire(container, ctx) {
@@ -1035,8 +1687,30 @@
 
         let handSize = 5;
         let draws = 0;
+        let shown = null; // the hand on screen: { hand, rest } (rest = the Deck after the draw)
+        let roles = null;   // handRoles() of this list
+        let loading = null;
         const hand = container.querySelector('.dl-hand');
         const handCards = container.querySelector('.dl-hand-cards');
+        const report = container.querySelector('.dl-hand-report');
+
+        const odds = container.querySelector('.dl-odds');
+        loadRoles();
+
+        // A failed read is tried again on the next draw
+        function loadRoles() {
+            if (roles || loading) return;
+            loading = ctx.loadRoles()
+                .then(data => { roles = data; })
+                .catch(error => console.warn('[DeckList] Hand report unavailable:', error))
+                .then(() => {
+                    loading = null;
+                    paintReport();
+                    return paintOdds();
+                })
+                .catch(error => console.error('[DeckList]', error));
+        }
+
         function drawHand() {
             const pool = expand(ctx.list.main);
             for (let i = pool.length - 1; i > 0; i--) {
@@ -1045,9 +1719,13 @@
             }
             const prefix = `dl${ctx.n}-hand${++draws}`;
             const cards = {};
-            handCards.innerHTML = pool.slice(0, handSize).map((name, i) => {
+            shown = { hand: pool.slice(0, handSize), rest: pool.slice(handSize) };
+            handCards.innerHTML = shown.hand.map((name, i) => {
                 cards[`${prefix}-${i}`] = name;
-                return `<div class="card-placeholder dl-card dl-card--hand" id="${prefix}-${i}" data-card-name="${escapeHtml(name)}" title="${escapeHtml(name)}">${escapeHtml(name)}</div>`;
+                return `<div class="dl-hand-slot">
+                    <div class="card-placeholder dl-card dl-card--hand" id="${prefix}-${i}" data-card-name="${escapeHtml(name)}" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
+                    <ul class="dl-roles" aria-label="Roles of ${escapeHtml(name)}"></ul>
+                </div>`;
             }).join('');
             if (ctx.decorateCards) ctx.decorateCards(handCards);
             if (root.CardLoader && root.CardLoader.loadCards) {
@@ -1055,6 +1733,42 @@
                     if (ctx.decorateCards) ctx.decorateCards(handCards);
                 });
             }
+            loadRoles();
+            paintReport();
+        }
+
+        // In slices, so a slow phone stays responsive
+        async function paintOdds() {
+            if (!roles) {
+                odds.innerHTML = '<p class="dl-hand-note">The card database couldn’t be reached, so the opening hands couldn’t be simulated. Draw a hand to retry.</p>';
+            } else if (!roles.starterCopies) {
+                odds.innerHTML = `<p class="dl-label">Opening hands</p><p class="dl-hand-note">${escapeHtml(starterCaveat(roles))}</p>`;
+            } else {
+                const runs = [['Going first', 5], ['Going second', 6]].map(([label, size]) => ({ label, size, draw: handSampler(ctx.list, roles, size) }));
+                for (let drawn = 0; drawn < SIMULATED; drawn += 1000) {
+                    await new Promise(resolve => setTimeout(resolve));
+                    runs.forEach(run => { run.counts = run.draw(1000); });
+                }
+                odds.innerHTML = oddsHtml(runs, roles);
+            }
+            odds.removeAttribute('aria-busy');
+        }
+
+        // Role chips under each card, then the verdict, the roles in this hand and the curated lines
+        function paintReport() {
+            if (!shown) return;
+            if (!roles) {
+                report.innerHTML = `<p class="dl-hand-note">${loading ? 'Working out what this hand can do…'
+                    : 'The card database couldn’t be reached, so this hand isn’t judged. Draw again to retry.'}</p>`;
+                return;
+            }
+            const second = handSize === 6;
+            const analysis = analyzeHand(shown.hand, shown.rest, roles, { second });
+            const lists = handCards.querySelectorAll('.dl-roles');
+            analysis.cards.forEach((c, i) => {
+                if (lists[i]) lists[i].innerHTML = c.chips.map(roleChipHtml).join('');
+            });
+            report.innerHTML = handReportHtml(analysis, roles, second);
         }
 
         function toggleGenesysMode(forceState) {

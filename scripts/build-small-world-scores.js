@@ -52,6 +52,8 @@
 const fs = require('fs');
 const path = require('path');
 const DeckList = require('../assets/js/decklist.js');
+// The starter rule is the one the test deck's hand report uses
+const { SMALL_WORLD, STARTER_TAG, fitsTarget } = DeckList;
 
 const ROOT = path.join(__dirname, '..');
 const DATA_DIR = path.join(ROOT, 'assets', 'data');
@@ -68,12 +70,8 @@ const HANDS = parseInt(arg('hands', '40000'), 10) || 40000;
 const ONLY = arg('only', '') ? arg('only', '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean) : null;
 
 const METHOD = '2026-11-24.3'; // Starter and Hand Trap tags; generic searchers
-const SMALL_WORLD = 'Small World';
 const SW_COPIES = 3;
 const HAND_SIZE = 5;
-const EXTRA_DECK = /fusion|synchro|xyz|link/i;
-const STARTER_TAG = 'Starter';
-const HAND_TRAP_TAG = 'Hand Trap';
 const SEARCHERS_FILE = path.join(DATA_DIR, 'generic-searchers.json');
 // Uplift in percentage points -> label
 const BANDS = [
@@ -175,62 +173,9 @@ async function cardTags(passcodes) {
     return out;
 }
 
-// ---------- Card data ----------
-
-const stat = v => (v === null || v === undefined || v === '' || Number(v) < 0 || !Number.isFinite(Number(v))) ? null : Number(v);
-
-function kindOf(type) {
-    const t = String(type || '');
-    if (/spell/i.test(t)) return 'spell';
-    if (/trap/i.test(t)) return 'trap';
-    if (/monster|tuner|normal|effect|ritual|pendulum|fusion|synchro|xyz|link/i.test(t)) return 'monster';
-    return 'unknown';
-}
-
-// One record per card name: stats from the site's card cache (TCG names), Supabase as the fallback
-function cardRecord(name, cache, row, tags) {
-    const c = cache[name.toLowerCase()];
-    const type = (c && c.type) || (row && row.cardtype) || '';
-    const kind = kindOf(type);
-    return {
-        name,
-        // The card browser matches by passcode: Supabase files a new set's cards under their OCG names
-        passcode: row && row.passcode ? Number(row.passcode) : null,
-        kind: kind === 'monster' && EXTRA_DECK.test(type) ? 'extra' : kind,
-        field: kind === 'spell' && ((c && c.race === 'Field') || /field/i.test((row && row.types) || '')),
-        race: (c && c.race) || (row && row.types) || null,
-        attribute: (c && c.attribute) || (row && row.attribute) || null,
-        level: stat(c ? c.level : row && row.level),
-        atk: stat(c ? c.atk : row && row.atk),
-        def: stat(c ? c.def : row && row.def),
-        type,
-        tags: tags || new Set(),
-        known: !!(c || row)
-    };
-}
-
-// The database's Starter tag; Small World itself and hand traps never count
-const isStarter = r => r.name !== SMALL_WORLD && r.tags.has(STARTER_TAG) && !r.tags.has(HAND_TRAP_TAG);
-
 // ---------- Generic searchers (assets/data/generic-searchers.json) ----------
 
 let SEARCHERS = new Map(); // name -> definition, filled in main()
-
-// Whether a generic searcher's target rule takes in this card (same rule as card-browser.js gsFits()
-// and find-generic-searchers.js fitsTarget())
-function fitsTarget(target, c) {
-    if (!target || !c || !c.known) return false;
-    if (target.spell) return c.kind === 'spell' && target.spell === 'Field' && !!c.field;
-    if (target.monster && c.kind !== 'monster') return false;
-    if (target.race && c.race !== target.race) return false;
-    if (target.attribute && c.attribute !== target.attribute) return false;
-    if (target.level !== undefined && c.level !== target.level) return false;
-    if (target.levelMax !== undefined && !(c.level !== null && c.level <= target.levelMax)) return false;
-    if (target.levelMin !== undefined && !(c.level !== null && c.level >= target.levelMin)) return false;
-    if (target.frame === 'Normal' && !(/Normal/i.test(c.type || '') && !/Effect/i.test(c.type || ''))) return false;
-    if (target.frame === 'Ritual' && !/Ritual/i.test(c.type || '')) return false;
-    return true;
-}
 
 // ---------- Small World ----------
 
@@ -347,48 +292,9 @@ function openingOdds(slots, cards, reach, rng, stats) {
 }
 
 function scoreDeck(file, deck, list, records, banMap) {
-    const override = (deck.smallWorld && deck.smallWorld.starters) || {};
-    const add = new Set(override.add || []);
-    const remove = new Set(override.remove || []);
-    // Name fragments, any case: every card in the list whose name holds one counts ("lswarm" -> Evilswarm)
-    const addMatching = (override.addMatching || []).map(s => String(s).toLowerCase()).filter(Boolean);
-    const matches = name => addMatching.some(p => name.toLowerCase().includes(p));
     const entries = list.main.filter(e => e.name !== SMALL_WORLD);
-    const cards = entries.map(e => {
-        const r = records.get(e.name);
-        return Object.assign({}, r, {
-            count: e.count, starter: r ? isStarter(r) : false, source: 'tag',
-            handTrap: !!(r && r.tags.has(HAND_TRAP_TAG))
-        });
-    });
-    // The test deck's corrections; one the tag already agrees with changes nothing and is reported
-    const redundant = [];
-    cards.forEach(c => {
-        if (remove.has(c.name)) {
-            if (c.starter) { c.starter = false; c.source = 'removed'; } else redundant.push(`remove "${c.name}"`);
-        }
-        if (add.has(c.name) || matches(c.name)) {
-            if (!c.starter) { c.starter = true; c.source = 'added'; } else if (add.has(c.name)) redundant.push(`add "${c.name}"`);
-        }
-    });
-    const corrected = cards.some(c => c.source === 'added' || c.source === 'removed');
-    const unused = [...add, ...remove].filter(n => !cards.some(c => c.name === n))
-        .concat(addMatching.filter(p => !cards.some(c => c.name.toLowerCase().includes(p))).map(p => `addMatching "${p}"`));
-
-    // Generic searchers are only as good as what they find: one in the list counts in a hand when a
-    // starter it can fetch is still in the Deck (a test deck's correction still wins)
-    const anyStarter = cards.some(c => c.starter);
-    const starterTargets = def => cards.map((t, i) => (t.starter && !SEARCHERS.has(t.name) && fitsTarget(def.target, t) ? i : -1)).filter(i => i >= 0);
-    cards.forEach(c => {
-        const def = SEARCHERS.get(c.name);
-        if (!def || c.source === 'added' || c.source === 'removed') return;
-        c.starter = false;
-        c.searcher = def;
-        c.cost = def.cost || null;
-        c.excavate = def.excavate || 0;
-        c.targets = def.excavate ? [] : starterTargets(def);
-        c.reaches = def.excavate ? anyStarter : c.targets.length > 0;
-    });
+    const { cards, anyStarter, corrected, unused, redundant } = DeckList.markStarters(deck, entries, records, SEARCHERS);
+    const starterTargets = def => DeckList.starterTargets(cards, def, SEARCHERS);
     // A card a staple or Small World may take the place of: not a starter, and not a searcher that can start
     const replaceable = c => !c.starter && !(c.searcher && c.reaches);
 
@@ -592,7 +498,7 @@ async function main() {
     const union = (list, map, key) => new Set(list.flatMap(r => [...(map.get(key(r)) || [])]));
     const records = new Map(allNames.map(name => {
         const list = rows.get(name) || [];
-        return [name, cardRecord(name, cache, list[0], union(list, tags, r => Number(r.passcode)))];
+        return [name, DeckList.cardRecord(name, cache[name.toLowerCase()], list[0], union(list, tags, r => Number(r.passcode)))];
     }));
     const noData = allNames.filter(n => !rows.has(n));
     if (noData.length) console.log(`  No Supabase row for ${noData.length} card(s): ${noData.slice(0, 12).join(', ')}${noData.length > 12 ? ', ...' : ''}`);

@@ -664,7 +664,289 @@
     border: 1px solid rgba(76, 29, 149, 0.4);
 }
 
-.dl-hand-cards { background: transparent; border: none; padding: 0; }
+.dl-hand-cards { background: transparent; border: none; padding: 0; align-items: flex-start; }
+
+/* ---------- Opening hand report (handReportHtml in decklist.js) ---------- */
+
+.dl-root {
+    --dl-role-starter: #4ade80;
+    --dl-role-search: #a3e635;
+    --dl-role-extender: #38bdf8;
+    --dl-role-handtrap: #c084fc;
+    --dl-role-breaker: #fb923c;
+    --dl-role-draw: #93c5fd;
+    --dl-role-setup: #94a3b8;
+    /* Verdicts, checked for colour-blind separation in this order */
+    --dl-brick: #d64545;
+    --dl-playable: #c98500;
+    --dl-strong: #199e70;
+    --dl-ideal: #3987e5;
+    --dl-soft: #7c8aa0;
+}
+
+/* ---------- Simulated opening hands (oddsHtml in decklist.js) ---------- */
+
+.dl-odds {
+    display: grid;
+    gap: 0.6rem;
+    margin-top: 1rem;
+    padding: 0.9rem 1rem;
+    border-radius: 0.75rem;
+    border: 1px solid var(--dl-border);
+    background: var(--dl-surface-2);
+}
+
+/* Room for the bars and legend, so the deck below doesn't jump when they arrive */
+.dl-odds[aria-busy] { min-height: 11.5rem; align-content: start; }
+
+.dl-odds p { margin: 0; }
+
+.dl-odds-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.2rem 0.75rem;
+}
+
+.dl-odds-row {
+    display: grid;
+    grid-template-columns: 11rem 1fr;
+    align-items: center;
+    gap: 0.25rem 0.75rem;
+}
+
+.dl-odds-name { font-size: 0.85rem; font-weight: 600; }
+
+.dl-odds-bar { display: flex; gap: 2px; height: 28px; }
+
+.dl-odds-part {
+    flex: 1 1 0;
+    min-width: 2px;
+    container-type: inline-size;
+    border-radius: 4px;
+    color: #0b0b0b;
+    font-size: 0.8rem;
+    font-weight: 700;
+    line-height: 28px;
+    white-space: nowrap;
+}
+
+.dl-odds-part > span { padding-left: 0.4rem; }
+
+@container (max-width: 2.3rem) {
+    .dl-odds-part > span { display: none; }
+}
+
+.dl-odds-part:hover { filter: brightness(1.15); }
+
+.dl-odds--brick { background: var(--dl-brick); }
+.dl-odds--playable { background: var(--dl-playable); }
+.dl-odds--strong { background: var(--dl-strong); }
+.dl-odds--ideal { background: var(--dl-ideal); }
+.dl-odds--soft { background: var(--dl-soft); }
+.dl-odds--unrated { background: rgba(148, 163, 184, 0.22); color: var(--dl-text); }
+
+.dl-odds-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem 1.25rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.82rem;
+}
+
+.dl-odds-legend li { display: flex; align-items: baseline; gap: 0.4rem; }
+
+.dl-odds-key { flex-shrink: 0; width: 0.7rem; height: 0.7rem; border-radius: 3px; }
+
+.dl-odds-table { margin-top: 0.5rem; border-collapse: collapse; font-size: 0.82rem; }
+
+.dl-odds-table th,
+.dl-odds-table td {
+    padding: 0.25rem 1.25rem 0.25rem 0;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.2);
+    color: var(--dl-text);
+    font-weight: 400;
+    text-align: left;
+}
+
+.dl-odds-table thead th { color: var(--dl-muted); }
+
+.dl-odds-table td,
+.dl-odds-table thead th + th { text-align: right; font-variant-numeric: tabular-nums; }
+
+.dl-hand-slot {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.35rem;
+    width: 96px;
+}
+
+.dl-roles {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 0.2rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.dl-role {
+    --dl-role-color: var(--dl-role-setup);
+    padding: 0 0.4rem;
+    border-radius: 9999px;
+    border: 1px solid var(--dl-role-color);
+    background: rgba(15, 23, 42, 0.85);
+    color: var(--dl-role-color);
+    font-size: 0.62rem;
+    font-weight: 700;
+    line-height: 1.05rem;
+    white-space: nowrap;
+    cursor: help;
+}
+
+.dl-role--starter { --dl-role-color: var(--dl-role-starter); }
+.dl-role--searcher,
+.dl-role--smallworld { --dl-role-color: var(--dl-role-search); }
+.dl-role--extender { --dl-role-color: var(--dl-role-extender); }
+.dl-role--handtrap { --dl-role-color: var(--dl-role-handtrap); }
+.dl-role--breaker { --dl-role-color: var(--dl-role-breaker); }
+.dl-role--draw { --dl-role-color: var(--dl-role-draw); }
+.dl-role--setup,
+.dl-role--nodata { --dl-role-color: var(--dl-role-setup); }
+
+/* A searcher or Small World with nothing to reach in this hand */
+.dl-role--off { border-style: dashed; opacity: 0.6; }
+
+.dl-hand-report { margin-top: 1rem; display: grid; gap: 0.85rem; }
+.dl-hand-report:empty { display: none; }
+
+.dl-hand-note,
+.dl-hand-caveat {
+    margin: 0;
+    color: var(--dl-muted);
+    font-size: 0.82rem;
+}
+
+.dl-verdict {
+    --dl-verdict: var(--dl-muted);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.3rem 0.85rem;
+    padding: 0.7rem 0.9rem;
+    border-radius: 0.6rem;
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    border-left: 4px solid var(--dl-verdict);
+    background: rgba(0, 0, 0, 0.28);
+}
+
+.dl-verdict--brick { --dl-verdict: var(--dl-brick); }
+.dl-verdict--playable { --dl-verdict: var(--dl-playable); }
+.dl-verdict--strong { --dl-verdict: var(--dl-strong); }
+.dl-verdict--ideal { --dl-verdict: var(--dl-ideal); }
+.dl-verdict--soft { --dl-verdict: var(--dl-soft); }
+
+.dl-verdict-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin: 0;
+    color: #fff;
+    font-size: 0.85rem;
+    font-weight: 800;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.dl-verdict-label i { color: var(--dl-verdict); }
+
+.dl-verdict-text {
+    flex: 1 1 16rem;
+    margin: 0;
+    color: var(--dl-text);
+    font-size: 0.9rem;
+    line-height: 1.45;
+}
+
+.dl-hand-facts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+    gap: 0.55rem 1.5rem;
+    margin: 0;
+}
+
+.dl-hand-fact dt,
+.dl-hand-sub {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    margin: 0;
+    color: var(--dl-label);
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+}
+
+.dl-hand-fact dd {
+    margin: 0.15rem 0 0;
+    font-size: 0.85rem;
+    line-height: 1.4;
+}
+
+.dl-role-dot {
+    flex-shrink: 0;
+    width: 0.55rem;
+    height: 0.55rem;
+    border-radius: 50%;
+    background: var(--dl-role-color);
+}
+
+.dl-hand-muted { color: var(--dl-muted); font-size: 0.8rem; }
+
+.dl-hand-lines ul {
+    display: grid;
+    gap: 0.35rem;
+    margin: 0.4rem 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.dl-hand-lines > .dl-hand-muted { margin: 0.3rem 0 0; }
+
+.dl-line {
+    display: flex;
+    align-items: baseline;
+    gap: 0.55rem;
+    font-size: 0.85rem;
+    line-height: 1.4;
+}
+
+.dl-line i { flex-shrink: 0; width: 1rem; text-align: center; }
+.dl-line--live i { color: var(--dl-role-starter); }
+.dl-line--near i { color: var(--dl-muted); }
+
+.dl-hand-how summary {
+    cursor: pointer;
+    color: var(--dl-label);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.dl-hand-how p,
+.dl-hand-how li {
+    color: var(--dl-muted);
+    font-size: 0.8rem;
+    line-height: 1.5;
+}
+
+.dl-hand-how p { margin: 0.5rem 0 0; }
+.dl-hand-how ul { margin: 0.4rem 0 0; padding-left: 1.1rem; list-style: disc; }
+.dl-hand-how strong { color: var(--dl-text); }
 
 .dl-root .card-placeholder.dl-card {
     position: relative;
@@ -905,6 +1187,10 @@ html.dl-dialog-open { overflow: hidden; }
     .dl-cards { padding: 0.6rem; gap: 0.35rem; }
     .dl-root .card-placeholder.dl-card { width: 52px; height: 76px; }
     .dl-root .card-placeholder.dl-card--hand { width: 76px; height: 111px; }
+    .dl-hand-slot { width: 76px; }
+    .dl-odds-row { grid-template-columns: 1fr; }
+    .dl-odds[aria-busy] { min-height: 17rem; }
+    .dl-role { padding: 0 0.3rem; font-size: 0.56rem; }
     .dl-btn { font-size: 0.8rem; padding: 0.4rem 0.7rem; }
 }
 

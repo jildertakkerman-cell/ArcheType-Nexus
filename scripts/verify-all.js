@@ -11,7 +11,8 @@ const scripts = [
     { name: 'Tier 3: Combo Opening Summon Lock Verification', file: 'verify-combo-locks.js' },
     { name: 'Tier 4: Extra Deck Materials & Level Math Verification', file: 'verify-materials.js' },
     { name: 'Tier 5: Summary Quality, Structure & Database Validity', file: 'verify-summary-quality.js' },
-    { name: 'Tier 6: Website HTML Combo Section Verification', file: 'verify-html-combos.js' }
+    { name: 'Tier 6: Website HTML Combo Section Verification', file: 'verify-html-combos.js' },
+    { name: 'Tier 7: Test Deck Hand Report', file: 'verify-hand-report.js' }
 ];
 
 let allPassed = true;
