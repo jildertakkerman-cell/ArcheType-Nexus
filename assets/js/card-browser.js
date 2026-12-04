@@ -36,6 +36,9 @@ window.CardBrowser = (function () {
         { key: 'trap', label: 'Traps', short: 'Traps', heading: 'Traps', dot: '#f472b6' }
     ];
 
+    // The Extra Deck section is split by these, in this order.
+    const EXTRA_KINDS = ['Fusion', 'Synchro', 'Xyz', 'Link'];
+
     // `key` is what the URL uses; `loader` is CardLoader's banlist name.
     const FORMATS = [
         { key: 'tcg', loader: 'tcg', label: 'TCG', name: 'TCG' },
@@ -304,6 +307,7 @@ window.CardBrowser = (function () {
 
         const card = {
             id, name, altNames: [], cardid: r.cardid || null, zone, isMonster, rawType: type,
+            kind: zone === 'extra' ? EXTRA_KINDS.find(k => new RegExp(k, 'i').test(type)) : '',
             race: isMonster ? race : '', attr, scale, stat, statLabel, statValue, atkdef, typeLine,
             meta: isMonster ? [attr, stat, atkdef].filter(Boolean).join(' · ') : typeLine,
             atkNum: typeof r.atk === 'number' ? r.atk : -1,
@@ -895,6 +899,8 @@ window.CardBrowser = (function () {
         order = [];
         ZONES.forEach(z => {
             byZone[z.key] = results.filter(c => c.zone === z.key);
+            // Stable sort: the chosen sort order still applies within each kind.
+            if (z.key === 'extra') byZone.extra.sort((a, b) => EXTRA_KINDS.indexOf(a.kind) - EXTRA_KINDS.indexOf(b.kind));
             order.push.apply(order, byZone[z.key]);
         });
 
@@ -1111,16 +1117,21 @@ window.CardBrowser = (function () {
             section.hidden = items.length === 0;
             if (!items.length) return;
 
-            section.querySelector('[data-count]').textContent = items.length === 1 ? '1 card' : `${items.length} cards`;
+            // One kind of Extra Deck monster needs no subheading; the count names it instead.
+            const kinds = EXTRA_KINDS.filter(k => items.some(c => c.kind === k));
+            const grouped = kinds.length > 1;
+            const noun = kinds.length === 1 ? `${kinds[0]} Monster` : 'card';
+            section.querySelector('[data-count]').textContent = `${items.length} ${noun}${items.length === 1 ? '' : 's'}`;
             const grid = section.querySelector('[data-grid]');
             const table = section.querySelector('[data-table]');
             grid.hidden = isList;
             table.hidden = !isList;
             if (isList) {
-                section.querySelector('[data-rows]').replaceChildren.apply(section.querySelector('[data-rows]'), items.map(rowNode));
+                const rows = section.querySelector('[data-rows]');
+                rows.replaceChildren.apply(rows, grouped ? withKindHeads(items, rowNode, kindRow) : items.map(rowNode));
                 syncSortHeaders(section);
             } else {
-                grid.replaceChildren.apply(grid, items.map(tileNode));
+                grid.replaceChildren.apply(grid, grouped ? withKindHeads(items, tileNode, kindHead) : items.map(tileNode));
             }
 
             const expandable = !isList && state.zone === 'all' && items.length > PHONE_PREVIEW;
@@ -1131,6 +1142,32 @@ window.CardBrowser = (function () {
             more.textContent = expanded ? 'Show fewer' : `Show all ${items.length}`;
             more.setAttribute('aria-expanded', String(expanded));
         });
+    }
+
+    /** Card nodes with a heading node before the first card of each Extra Deck kind. */
+    function withKindHeads(items, cardNode, headNode) {
+        const nodes = [];
+        items.forEach((c, i) => {
+            if (!i || items[i - 1].kind !== c.kind) {
+                const head = headNode(c.kind, items.filter(x => x.kind === c.kind).length);
+                // Phones preview the first cards only; a heading below that would stand alone.
+                head.classList.toggle('is-past-preview', i >= PHONE_PREVIEW);
+                nodes.push(head);
+            }
+            nodes.push(cardNode(c));
+        });
+        return nodes;
+    }
+
+    function kindHead(kind, count) {
+        return fromHtml(`<h3 class="cb-kind">${kind} <span class="cb-section-count">${count}</span></h3>`);
+    }
+
+    function kindRow(kind, count) {
+        return fromHtml(`
+            <table><tbody><tr class="cb-kind-row">
+                <td colspan="9"><h3 class="cb-kind">${kind} <span class="cb-section-count">${count}</span></h3></td>
+            </tr></tbody></table>`).querySelector('tr');
     }
 
     function syncSortHeaders(section) {
