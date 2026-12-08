@@ -160,6 +160,7 @@ window.CardBrowser = (function () {
     let guideFile = '';
     let smallWorld = null; // the archetype's test deck in assets/data/small-world-scores/
     let genericSearchers = []; // assets/data/generic-searchers.json: staples that fetch by Type or Level
+    let swStripOpen = false; // the card pop-up's "All N monsters" strip stays open from card to card
     let order = [];
     let detailSignature = '';
     let detailLayoutKey = '';
@@ -1696,6 +1697,9 @@ window.CardBrowser = (function () {
             case 'more-info': withCard(c => CardLoader.showPopupByName && CardLoader.showPopupByName(c.name, e)); return;
             // A card outside this archetype (a generic searcher): the shared card popup
             case 'gs-card': if (CardLoader.showPopupByName) CardLoader.showPopupByName(value, e); return;
+            // The Small World block's deck strip: open/close it, pick a monster for its bridges
+            case 'sw-strip': swToggleStrip(el); return;
+            case 'sw-pick': swPick(el); return;
             default: return;
         }
         update();
@@ -2306,34 +2310,192 @@ window.CardBrowser = (function () {
             </div>`;
     }
 
-    // A Main Deck monster's own reach through Small World, against the test deck's monsters
+    // ---------- Small World in the card pop-up ----------
+    // A Main Deck monster's links through Small World, against the pure test deck's monsters. A bridge
+    // shares exactly one property with each side, so every link works both ways: one number covers
+    // "can be revealed to fetch it" and "it fetches". Then a row per starter it reaches, naming the
+    // bridges, and a strip of the whole deck behind a button.
+
+    const swOr = (list, word = 'or') => (list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} ${word} ${list[list.length - 1]}`);
+    // "A, B or C", or "A, B, C +2" past three
+    const swFew = (list, word) => (list.length <= 3 ? swOr(list, word) : `${list.slice(0, 3).join(', ')} +${list.length - 3}`);
+
+    // "Level 7", "FIRE", "1400 DEF": the one property two monsters share
+    function swPropPhrase(a, b) {
+        const p = SW_PROPS.find(k => a[k] !== null && a[k] !== undefined && a[k] === b[k]);
+        if (p === 'level') return `Level ${a.level}`;
+        if (p === 'atk') return `${a.atk} ATK`;
+        if (p === 'def') return `${a.def} DEF`;
+        return p ? String(a[p]) : '';
+    }
+
+    // "Cielo, the Veil of Raise Moon" -> "Cielo", "Ash Blossom & Joyous Spring" -> "Ash Blossom",
+    // "Trirealm Rift Hollows" -> "Hollows" on its own archetype. Names that would clash stay whole.
+    function swShortNames(names) {
+        const prefix = `${archetype.toLowerCase()} `;
+        const cut = name => {
+            let s = name.toLowerCase().startsWith(prefix) && name.length > prefix.length ? name.slice(prefix.length) : name;
+            const at = s.search(/, | & /);
+            if (at >= 3) s = s.slice(0, at);
+            return s;
+        };
+        const short = new Map(names.map(n => [n, cut(n)]));
+        const uses = new Map();
+        short.forEach(s => uses.set(s, (uses.get(s) || 0) + 1));
+        short.forEach((s, n) => { if (uses.get(s) > 1) short.set(n, n); });
+        return short;
+    }
+
+    // A deck monster's art and what selecting it does: this browser's card, else the shared card popup
+    function swCardRef(m) {
+        const card = swBrowserCard(m);
+        const id = card ? card.id : m.passcode;
+        return {
+            img: id ? imgHtml({ id }) : '<span class="cb-swc-blank"></span>',
+            action: card ? `data-action="open-card" data-id="${esc(card.id)}"` : `data-action="gs-card" data-value="${esc(m.name)}"`
+        };
+    }
+
     function smallWorldCardHtml(c) {
         const sw = smallWorld;
         if (!sw || c.zone !== 'main' || !c.isMonster || !sw.pool || !sw.pool.length) return '';
         const own = swDeckCard(c);
         const card = own || { name: c.name, count: 0, starter: false, race: c.race || null, attribute: c.attr || null, level: swStat(c.levelRaw), atk: swStat(c.atkRaw), def: swStat(c.defRaw) };
         const pool = sw.pool;
-        const allowed = (a, t) => a.name !== t.name || (own && own.count > 1);
-        const from = pool.filter(m => allowed(m, card) && swBridges(pool, m, card).length);
-        const robust = from.filter(m => swBridges(pool, m, card).length > 1);
-        const into = pool.filter(t => allowed(card, t) && swBridges(pool, card, t).length);
-        const starters = into.filter(t => t.starter);
-        const total = pool.length;
-        const status = own
-            ? `In the test deck${own.count > 1 ? ` (×${own.count})` : ''}${own.starter ? ', counted as a starter' : ''}.`
-            : 'Not in the test deck. If you ran it:';
-        const fetched = from.length
-            ? `<li><strong>${from.length} of the deck's ${total} monsters</strong> can be revealed to fetch it${robust.length ? `, ${robust.length} of them through 2 or more bridges` : ''}.</li>`
-            : `<li><strong>Nothing in the deck can fetch it:</strong> no monster has a bridge to it.</li>`;
-        const reveals = into.length
-            ? `<li>Revealed, it fetches <strong>${into.length} of them</strong>${starters.length ? `, including ${starters.length === 1 ? 'the starter' : `${starters.length} starters:`} ${starters.map(t => esc(t.name)).join(', ')}` : ''}.</li>`
-            : '<li>Revealed, it reaches nothing in the deck.</li>';
+        // Another copy of itself counts only when the deck runs two or more
+        const mons = pool.filter(t => t.name !== card.name || (own && own.count > 1))
+            .map(t => ({ m: t, self: t.name === card.name, bridges: swBridges(pool, card, t) }));
+        if (!mons.length) return '';
+        const linked = mons.filter(x => x.bridges.length);
+        const robust = linked.filter(x => x.bridges.length > 1);
+        const unlinked = mons.filter(x => !x.bridges.length);
+        const short = swShortNames(pool.map(m => m.name));
+        const sn = m => short.get(m.name) || m.name;
+        // "Cielo or Lapi (Level 7, then Level 7); Ash Blossom (Zombie, then FIRE)"
+        const viaFull = x => {
+            const groups = [];
+            x.bridges.forEach(b => {
+                const props = `${swPropPhrase(card, b)}, then ${swPropPhrase(b, x.m)}`;
+                const g = groups.find(o => o.props === props);
+                if (g) g.names.push(sn(b)); else groups.push({ props, names: [sn(b)] });
+            });
+            return groups.map(g => `${swOr(g.names)} (${g.props})`).join('; ');
+        };
+
+        const pills = (own && own.starter ? '<span class="cb-swc-pill cb-swc-pill--starter">Starter</span>' : '')
+            + `<span class="cb-swc-pill">${own ? `In test deck${own.count > 1 ? ` ×${own.count}` : ''}` : 'Not in test deck'}</span>`;
+        const headline = !own ? 'monsters would link with it, both ways, if you ran it'
+            : `${own.count === 1 ? 'other monsters' : 'monsters'} link with it, both ways`;
+        const sub = !linked.length ? 'No monster in the deck can be its bridge'
+            : !robust.length ? (linked.length === 1 ? 'Through a single bridge' : 'Each through a single bridge')
+                : robust.length === linked.length ? (linked.length === 1 ? 'Through 2 or more bridges' : 'All through 2 or more bridges')
+                    : `${robust.length} of them through 2 or more bridges`;
+        // Strongest first: 2+ bridges, one bridge, no link
+        const pips = mons.map(x => Math.min(x.bridges.length, 2)).sort((a, b) => b - a)
+            .map(n => `<span class="cb-swc-pip${n === 2 ? ' is-robust' : n ? ' is-single' : ''}"></span>`).join('');
+
+        const starterLinks = linked.filter(x => x.m.starter);
+        const otherStarters = mons.filter(x => x.m.starter);
+        const row = x => {
+            const ref = swCardRef(x.m);
+            return `
+                <li class="cb-swc-row">
+                    <button type="button" class="cb-swc-chip" ${ref.action} title="${esc(x.m.name)}">${ref.img}<span>${esc(sn(x.m))}</span></button>
+                    <span class="cb-swc-via" title="${esc(viaFull(x))}"><span class="cb-swc-faint">${x.self ? 'another copy, via' : 'via'}</span> ${esc(swFew(x.bridges.map(sn)))}</span>
+                </li>`;
+        };
+        const starters = starterLinks.length
+            ? `<ul class="cb-swc-rows">${starterLinks.map(row).join('')}</ul>`
+            : `<p class="cb-swc-note">${otherStarters.length
+                ? `It can't reach ${esc(swFew(otherStarters.map(x => sn(x.m))))}.`
+                : `The pure test deck has no ${own && own.starter ? 'other ' : ''}monster starter to fetch.`}</p>`;
+
+        // The strip: starters first, then the rest in deck order
+        const stripMons = otherStarters.concat(mons.filter(x => !x.m.starter));
+        const strip = stripMons.map((x, i) => {
+            const ref = swCardRef(x.m);
+            const n = x.bridges.length;
+            return `<button type="button" class="cb-swc-mon${x.m.starter ? ' is-starter' : ''}${n ? '' : ' is-none'}" data-action="sw-pick" data-sw-line="${i}" aria-pressed="false" aria-label="${esc(x.m.name)}" title="${esc(x.m.name)}">${ref.img}<span class="cb-swc-mark">${n > 1 ? '2+' : ''}</span></button>`;
+        }).join('');
+        const lines = stripMons.map((x, i) => {
+            const ref = swCardRef(x.m);
+            const text = x.bridges.length
+                ? `${x.self ? 'another copy, ' : ''}via ${esc(viaFull(x))}.`
+                : 'no link: no monster in the deck shares exactly one property with both.';
+            return `<p class="cb-swc-line" data-sw-line="${i}" hidden><button type="button" class="cb-text-link" ${ref.action}>${esc(x.m.name)}</button> · ${text}</p>`;
+        }).join('');
+
         return `
-            <div class="cb-detail-block cb-detail-block--flow cb-sw-card">
-                <p class="cb-label">Small World <span class="cb-label-note">· against the pure test deck's monsters</span></p>
-                <p class="cb-sw-status">${status}</p>
-                <ul class="cb-sw-reach">${fetched}${reveals}</ul>
+            <div class="cb-detail-block cb-swc">
+                <div class="cb-swc-head">
+                    <p class="cb-label">Small World <span class="cb-label-note">· pure test deck</span></p>
+                    <div class="cb-swc-pills">${pills}</div>
+                </div>
+                <div class="cb-swc-sum">
+                    <p class="cb-swc-num"><strong>${linked.length}</strong>/${mons.length}</p>
+                    <div class="cb-swc-sum-text">
+                        <p class="cb-swc-headline">${headline}</p>
+                        <div class="cb-swc-pips" aria-hidden="true">${pips}</div>
+                        <p class="cb-swc-sub">${sub}</p>
+                    </div>
+                </div>
+                <div class="cb-swc-starters">
+                    <p class="cb-swc-subhead">Reveal it to add a starter</p>
+                    ${starters}
+                </div>
+                <div class="cb-swc-foot">
+                    ${unlinked.length ? `<p class="cb-swc-nolink">No link: <span>${esc(swFew(unlinked.map(x => sn(x.m)), 'and'))}</span></p>` : ''}
+                    <button type="button" class="cb-swc-more" data-action="sw-strip" aria-expanded="${swStripOpen}" aria-controls="cb-swc-strip">All ${mons.length} monsters${icon('down')}</button>
+                </div>
+                <div class="cb-swc-strip" id="cb-swc-strip"${swStripOpen ? '' : ' hidden'}>
+                    <div class="cb-swc-mons" style="--swc-cols: ${Math.min(stripMons.length, 12)}">${strip}</div>
+                    <div class="cb-swc-lines" aria-live="polite">
+                        <p class="cb-swc-line" data-sw-line="hint">Select a monster for its bridges.</p>
+                        ${lines}
+                    </div>
+                    <p class="cb-swc-legend">Gold: starter · 2+: two or more bridges · faded: no link</p>
+                </div>
             </div>`;
+    }
+
+    // Open or close the deck strip in place. The pop-up's columns were chosen for the closed block,
+    // so a taller block scrolls inside the panel instead of reflowing it.
+    function swToggleStrip(btn) {
+        const strip = $(btn.getAttribute('aria-controls'));
+        if (!strip) return;
+        swStripOpen = strip.hidden;
+        strip.hidden = !swStripOpen;
+        btn.setAttribute('aria-expanded', String(swStripOpen));
+        swRefit(swStripOpen ? strip : null);
+    }
+
+    // After the block changes height: keep the panel on screen (scrolling inside it past the
+    // screen's height), then scroll `show` into view within it
+    function swRefit(show) {
+        const panel = $('cb-detail');
+        const inner = $('cb-detail-inner');
+        if (!panel || !inner) return;
+        if (!PHONE_QUERY.matches) {
+            inner.style.maxHeight = 'none';
+            const onScreen = window.innerHeight - 32;
+            if (panel.offsetHeight > onScreen) inner.style.maxHeight = `${onScreen}px`;
+            placeDetail(false);
+        }
+        if (show) {
+            const below = show.getBoundingClientRect().bottom - inner.getBoundingClientRect().bottom;
+            if (below > 0) inner.scrollTop += below + 8;
+        }
+    }
+
+    // A monster in the strip: show its bridges (selecting it again goes back to the hint)
+    function swPick(btn) {
+        const strip = btn.closest('.cb-swc-strip');
+        if (!strip) return;
+        const on = btn.getAttribute('aria-pressed') !== 'true';
+        strip.querySelectorAll('.cb-swc-mon').forEach(b => b.setAttribute('aria-pressed', String(on && b === btn)));
+        const want = on ? btn.dataset.swLine : 'hint';
+        strip.querySelectorAll('.cb-swc-line').forEach(p => { p.hidden = p.dataset.swLine !== want; });
+        swRefit(strip);
     }
 
     /**
