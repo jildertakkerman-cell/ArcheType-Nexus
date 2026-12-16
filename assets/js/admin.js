@@ -1,7 +1,9 @@
 /**
  * admin.js — Moderation panel: Combo guides, Synergy Links, Synergy Reasons, Section Rewrites,
- * plus a read-only Test Decks view of the decklist checker's report.json, and the Generic Searchers
- * review (candidates from scripts/find-generic-searchers.js, decisions in Supabase genericsearcherreviews).
+ * plus a read-only Test Decks view of the decklist checker's report.json, the Generic Searchers
+ * review (candidates from scripts/find-generic-searchers.js, decisions in Supabase genericsearcherreviews)
+ * and the Side Deck Counters review (candidates from scripts/build-side-deck-counters.js, decisions in
+ * Supabase sidecounterreviews).
  * Requires: supabase-config.js, auth.js, text-utils.js loaded first.
  */
 (function () {
@@ -218,7 +220,7 @@
         if (activeBtn) activeBtn.classList.add('active');
     };
 
-    const MODES = ['combos', 'links', 'reasons', 'sections', 'decks', 'searchers', 'audit'];
+    const MODES = ['combos', 'links', 'reasons', 'sections', 'decks', 'searchers', 'counters', 'audit'];
 
     // The open mode lives in the URL hash (Admin.html#decks), so a reload or a
     // shared link lands on the same section.
@@ -264,6 +266,7 @@
             } catch {}
             if (mode === 'decks' && !deckReport.requested) loadDeckReport();
             if (mode === 'searchers' && !searcherState.requested) loadSearchers();
+            if (mode === 'counters' && !counterState.requested) loadCounters();
         }
     };
 
@@ -2400,6 +2403,322 @@
     };
 
     // ------------------------------------------------------------------
+    // Side Deck Counters: the cards in the "Counters" pop-up on the deck
+    // pages (assets/js/side-counters.js). scripts/build-side-deck-counters.js
+    // lists every week the sided cards it can't judge by itself in
+    // assets/data/side-deck-counters/candidates.json. Approve stores what a
+    // card stops (hits) and the line readers see in Supabase
+    // sidecounterreviews; Ignore keeps it off the pages. A decision overrides
+    // rules.json for that card, so the cards already on the pages can be
+    // changed or taken off here too. The next weekly run applies them.
+    // ------------------------------------------------------------------
+    const SDC_DIR = '../assets/data/side-deck-counters/';
+    const SDC_TABLE = 'sidecounterreviews';
+    // Weak-spot keys of build-side-deck-counters.js; the line is the one the pop-up shows for a card nobody
+    // wrote a line for (PLAIN_NOTE in side-counters.js)
+    const SDC_HITS = [
+        ['search', 'Searching', 'Stops cards being added from the Deck.'],
+        ['gyEffect', 'GY effects', 'Stops effects in the GY.'],
+        ['gyRevive', 'Revives from the GY', 'Stops monsters coming back from the GY.'],
+        ['gyMove', 'Using the GY', 'Stops cards being used from the GY.'],
+        ['handSummon', 'Summons from the hand', 'Punishes summoning from the hand.'],
+        ['deckSummon', 'Summons from the Deck', 'Punishes summoning from the Deck.'],
+        ['swarm', 'Special Summoning', 'Punishes Special Summoning.'],
+        ['banish', 'Banishing', 'Stops cards being banished.'],
+        ['handEffect', 'Hand effects', 'Stops effects in the hand.'],
+        ['monsterEffect', 'Monster effects', 'Stops monster effects.'],
+        ['protectedBoss', 'Protected bosses', 'Removes monsters that card effects can\'t touch.'],
+        ['backrow', 'Spells and Traps', 'Removes Spells and Traps.'],
+        ['faceUpBackrow', 'Face-up Spells/Traps', 'Removes face-up Spells and Traps.'],
+        ['fieldSpell', 'Field Spells', 'Removes a Field Spell.'],
+        ['spell', 'Spells', 'Stops Spells.'],
+        ['general', 'Any deck', 'Good against any deck.']
+    ];
+    const SDC_HIT = new Map(SDC_HITS.map(([key, label, note]) => [key, { label, note }]));
+    // The builder knows no Divine-Beast or DIVINE (TYPES / ATTRS there)
+    const SDC_TYPES = GS_TYPES.filter(t => t !== 'Divine-Beast');
+    const SDC_ATTRIBUTES = GS_ATTRIBUTES.filter(a => a !== 'DIVINE');
+    const SDC_KINDS = {
+        unclear: 'Text unclear',
+        named: 'Names another card',
+        type: 'One Type or Attribute',
+        new: 'New, not sided yet'
+    };
+    const counterState = { requested: false, candidates: [], pool: [], ignore: {}, reviews: [], tableMissing: false };
+
+    async function loadCounters() {
+        counterState.requested = true;
+        const pending = document.getElementById('tab-counters-pending');
+        if (pending) pending.innerHTML = '<div class="empty-state"><i class="fas fa-spinner fa-spin"></i>Loading candidates…</div>';
+        try {
+            const get = async file => {
+                const res = await fetch(SDC_DIR + file, { cache: 'no-cache' });
+                if (!res.ok) throw new Error(`${file}: ${res.status}`);
+                return res.json();
+            };
+            const [cand, pool, rules] = await Promise.all([get('candidates.json'), get('pool.json'), get('rules.json')]);
+            counterState.candidates = cand.candidates || [];
+            counterState.pool = pool.cards || [];
+            counterState.ignore = rules.ignore || {};
+        } catch (error) {
+            counterState.requested = false;
+            if (pending) pending.innerHTML = `<div class="empty-state"><i class="fas fa-exclamation-triangle"></i>Couldn't load the Side Deck counters (${esc(error.message)}).</div>`;
+            return;
+        }
+        await loadCounterReviews();
+        renderCounters();
+    }
+
+    async function loadCounterReviews() {
+        const { data, error } = await client().from(SDC_TABLE)
+            .select('passcode, cardname, status, hits, note, reason, reviewedon')
+            .order('reviewedon', { ascending: false });
+        if (error) {
+            counterState.reviews = [];
+            counterState.tableMissing = ['PGRST205', '42P01'].includes(error.code) || /does not exist|Could not find/i.test(error.message || '');
+            if (!counterState.tableMissing) toast(`Couldn't read the decisions: ${error.message}`, true);
+            return;
+        }
+        counterState.tableMissing = false;
+        counterState.reviews = data || [];
+    }
+
+    // "race:Dragon|Machine" -> "Dragon or Machine monsters"; "search" -> "Searching"
+    function sdcHitLabel(key) {
+        const m = /^(attribute|race):(.+)$/.exec(key);
+        if (m) return `${m[2].split('|').join(' or ')} monsters`;
+        return (SDC_HIT.get(key) || { label: key }).label;
+    }
+
+    // The line a card gets from its first hit, until someone writes one
+    function sdcPlainNote(hits) {
+        for (const key of hits) {
+            const m = /^(attribute|race):(.+)$/.exec(key);
+            if (m) return `Hits ${m[2].split('|').join(' and ')} monsters.`;
+            if (SDC_HIT.has(key)) return SDC_HIT.get(key).note;
+        }
+        return '';
+    }
+
+    function sdcEditor(pc, hits, note) {
+        const keys = hits || [];
+        const trait = kind => ((keys.find(k => k.startsWith(`${kind}:`)) || '').split(':')[1] || '').split('|').filter(Boolean);
+        const races = trait('race'), attrs = trait('attribute');
+        const change = `onchange="sdcAutoNote(${pc})"`;
+        const select = (id, label, list, value) => gsSelect(`sdc-${pc}-${id}`, label, [['', label === 'or' ? '—' : 'Any']].concat(list.map(x => [x, x])), value || '', change);
+        const auto = !note;
+        return `
+            <div class="sdc-editor">
+                <div class="sdc-label">What it stops</div>
+                <div class="sdc-chips" role="group" aria-label="What it stops">
+                    ${SDC_HITS.map(([key, label, plain]) => `<button type="button" class="sdc-chip${key === 'general' ? ' sdc-chip-general' : ''}" data-hit="${key}" aria-pressed="${keys.includes(key)}" title="${esc(plain)}" onclick="sdcToggle(this, ${pc})">${esc(label)}</button>`).join('')}
+                </div>
+                <div class="gs-rule">
+                    ${select('race1', 'Only one Type', SDC_TYPES, races[0])}
+                    ${select('race2', 'or', SDC_TYPES, races[1])}
+                    ${select('attr1', 'Only one Attribute', SDC_ATTRIBUTES, attrs[0])}
+                    ${select('attr2', 'or', SDC_ATTRIBUTES, attrs[1])}
+                    <label class="gs-field gs-field-note">The line readers see
+                        <input type="text" id="sdc-${pc}-note" value="${esc(note || sdcPlainNote(keys))}" data-auto="${auto}" oninput="this.dataset.auto = 'false'">
+                    </label>
+                    <label class="gs-field gs-field-note">Reason, if you ignore it (optional)
+                        <input type="text" id="sdc-${pc}-reason" placeholder="Archetype tech, not an answer for other decks">
+                    </label>
+                </div>
+            </div>`;
+    }
+
+    // The hits as the editor shows them now
+    function sdcReadHits(pc) {
+        const card = document.getElementById(`sdc-card-${pc}`);
+        if (!card) return [];
+        const val = id => (document.getElementById(`sdc-${pc}-${id}`) || {}).value || '';
+        const hits = [...card.querySelectorAll('.sdc-chip[aria-pressed="true"]')].map(b => b.dataset.hit);
+        const races = [...new Set([val('race1'), val('race2')].filter(Boolean))];
+        const attrs = [...new Set([val('attr1'), val('attr2')].filter(Boolean))];
+        if (races.length) hits.push(`race:${races.join('|')}`);
+        if (attrs.length) hits.push(`attribute:${attrs.join('|')}`);
+        return hits;
+    }
+
+    window.sdcAutoNote = function (pc) {
+        const note = document.getElementById(`sdc-${pc}-note`);
+        if (note && note.dataset.auto === 'true') note.value = sdcPlainNote(sdcReadHits(pc));
+    };
+
+    window.sdcToggle = function (btn, pc) {
+        btn.setAttribute('aria-pressed', String(btn.getAttribute('aria-pressed') !== 'true'));
+        window.sdcAutoNote(pc);
+    };
+
+    // Art, name, a tag, one or two info lines and the official text
+    function sdcCardTop({ passcode, name, tag, lines, text }) {
+        return `
+            <div class="gs-card-top">
+                ${passcode ? gsArt(passcode, name) : ''}
+                <div class="combo-admin-meta">
+                    <div class="combo-admin-title">${esc(name)}${tag ? ` <span class="sdc-tag">${tag}</span>` : ''}</div>
+                    ${lines.filter(Boolean).map(l => `<div class="gs-reach">${l}</div>`).join('')}
+                    ${text ? `<div class="gs-text">${esc(text)}</div>` : ''}
+                </div>
+            </div>`;
+    }
+
+    function sdcCandidateCard(c) {
+        const disabled = counterState.tableMissing ? ' disabled title="Run scripts/sql/014_side_counter_reviews.sql first"' : '';
+        const sided = c.lists
+            ? `Sided in <strong>${c.lists}</strong> Side Decks from ${c.decks} decks · <strong>${c.share}%</strong> of the last four weeks`
+            : 'Nobody sides it yet';
+        return `
+            <div class="combo-admin-card" id="sdc-card-${c.passcode}">
+                ${sdcCardTop({ passcode: c.passcode, name: c.name, tag: esc(SDC_KINDS[c.kind] || c.kind || ''), lines: [esc(c.why), `${sided}${c.tcg ? ` · TCG ${esc(c.tcg)}` : ''}`], text: c.text })}
+                ${sdcEditor(c.passcode, c.hits, '')}
+                <div class="action-row">
+                    <button class="btn-approve" onclick="sdcDecide(${c.passcode}, 'approved')"${disabled}><i class="fas fa-check"></i> Approve</button>
+                    <button class="btn-reject" onclick="sdcDecide(${c.passcode}, 'ignored')"${disabled}><i class="fas fa-eye-slash"></i> Ignore</button>
+                </div>
+            </div>`;
+    }
+
+    // A card in pool.json, or one approved here that the weekly run hasn't added yet
+    function sdcPoolCard(p, review) {
+        const sameAsLive = review && p.live && JSON.stringify(review.hits || []) === JSON.stringify(p.hits || []) && (review.note || '') === (p.note || '');
+        const tag = review ? 'Approved here' : p.auto ? 'Added by itself' : 'rules.json';
+        const state = !p.live
+            ? '<span class="gs-waiting"><i class="fas fa-clock"></i> On the pages after the next weekly run (unless it\'s Forbidden or not out in the TCG yet)</span>'
+            : review && !sameAsLive
+                ? '<span class="gs-waiting"><i class="fas fa-clock"></i> Your change shows after the next weekly run</span>'
+                : '<span class="gs-live"><i class="fas fa-check-circle"></i> On the pages</span>';
+        const shown = review || p;
+        const note = shown.note
+            ? `“${esc(shown.note)}”`
+            : `<span class="sdc-muted">No line of its own; readers see “${esc(sdcPlainNote(shown.hits || []))}”</span>`;
+        const usage = p.live ? `${p.now}% of Side Decks now${p.before !== undefined ? `, ${p.before}% before` : ''}` : '';
+        const disabled = counterState.tableMissing ? ' disabled title="Run scripts/sql/014_side_counter_reviews.sql first"' : '';
+        const undo = review ? `<button class="btn-unapprove" onclick="sdcUndo(${p.passcode})"><i class="fas fa-undo"></i> Undo decision</button>` : '';
+        return `
+            <div class="combo-admin-card" id="sdc-card-${p.passcode}">
+                ${sdcCardTop({ passcode: p.passcode, name: p.name, tag: esc(tag), lines: [`Stops: <strong>${esc((shown.hits || []).map(sdcHitLabel).join(', '))}</strong>${usage ? ` · ${esc(usage)}` : ''}`, note, state] })}
+                <details class="sdc-edit">
+                    <summary>Change its line or what it stops</summary>
+                    ${sdcEditor(p.passcode, shown.hits, shown.note || '')}
+                    <div class="action-row">
+                        <button class="btn-approve" onclick="sdcDecide(${p.passcode}, 'approved')"${disabled}><i class="fas fa-save"></i> Save</button>
+                        <button class="btn-reject" onclick="sdcDecide(${p.passcode}, 'ignored')"${disabled}><i class="fas fa-eye-slash"></i> Take off the pages</button>
+                    </div>
+                </details>
+                ${undo ? `<div class="action-row">${undo}</div>` : ''}
+            </div>`;
+    }
+
+    function renderCounters() {
+        const { candidates, pool, ignore, reviews, tableMissing } = counterState;
+        const reviewed = new Map(reviews.map(r => [Number(r.passcode), r]));
+        const pending = candidates.filter(c => !reviewed.has(Number(c.passcode)));
+        const sided = pending.filter(c => c.kind !== 'new');
+        const fresh = pending.filter(c => c.kind === 'new');
+        const notice = tableMissing
+            ? `<div class="gs-notice"><i class="fas fa-database" style="margin-right:0.4rem;"></i>The decisions table doesn't exist yet. Run <code>scripts/sql/014_side_counter_reviews.sql</code> once in the Supabase SQL editor; until then you can look through the cards but not approve or ignore them.</div>`
+            : '';
+        const intro = `<p class="gs-intro">Cards that players side in TCG tournaments but that the weekly run can't put in the deck pages' "Counters" pop-up by itself: their text doesn't say clearly what they stop, names another card, or only hits one Type or Attribute. Pick what a card stops and write the line readers see, then approve it. Ignore keeps a card out of this list for good.</p>
+            <p class="gs-intro">The next weekly run (Sundays) applies your decisions. A decision overrides <code>rules.json</code> for that card, and Undo hands it back.</p>`;
+
+        const pendingEl = document.getElementById('tab-counters-pending');
+        if (pendingEl) {
+            pendingEl.innerHTML = notice + intro + (pending.length ? `
+                ${sided.map(sdcCandidateCard).join('') || '<div class="empty-state"><i class="fas fa-inbox"></i>No sided cards waiting</div>'}
+                ${fresh.length ? `
+                <details class="gs-group">
+                    <summary>${fresh.length} new release${fresh.length === 1 ? '' : 's'} whose text reads like an answer <span>· nobody sides ${fresh.length === 1 ? 'it' : 'them'} yet</span></summary>
+                    ${fresh.map(sdcCandidateCard).join('')}
+                </details>` : ''}`
+                : '<div class="empty-state"><i class="fas fa-inbox"></i>No cards waiting</div>');
+        }
+
+        // On the pages: pool.json, plus approvals the weekly run hasn't applied yet; a card ignored here shows
+        // under Ignored instead
+        const ignoredHere = new Set(reviews.filter(r => r.status === 'ignored').map(r => Number(r.passcode)));
+        const inPool = new Set(pool.map(p => Number(p.passcode)));
+        const live = pool.filter(p => !ignoredHere.has(Number(p.passcode))).map(p => Object.assign({ live: true }, p));
+        const waiting = reviews.filter(r => r.status === 'approved' && !inPool.has(Number(r.passcode)))
+            .map(r => ({ passcode: r.passcode, name: r.cardname, hits: r.hits, note: r.note, live: false }));
+        // Waiting ones first, then the ones that got in by themselves (no line of their own), then by use
+        const rows = waiting.concat(live.sort((a, b) => (!!b.auto - !!a.auto) || (b.now - a.now) || a.name.localeCompare(b.name)));
+        const approvedEl = document.getElementById('tab-counters-approved');
+        if (approvedEl) {
+            approvedEl.innerHTML = rows.length
+                ? `<p class="gs-intro">${live.length} card${live.length === 1 ? '' : 's'} on the pages now. Open "Change" to rewrite a card's line or what it stops, or to take it off the pages.</p>`
+                    + rows.map(p => sdcPoolCard(p, reviewed.get(Number(p.passcode)) || null)).join('')
+                : '<div class="empty-state"><i class="fas fa-inbox"></i>No cards on the pages</div>';
+        }
+
+        // Ignored: decisions made here, then the hand-written list in rules.json (edited there)
+        const approvedNames = new Set(reviews.filter(r => r.status === 'approved').map(r => r.cardname.toLowerCase()));
+        const ignoredRows = reviews.filter(r => r.status === 'ignored').map(r => `
+            <div class="combo-admin-card" id="sdc-card-${r.passcode}">
+                ${sdcCardTop({
+                    passcode: r.passcode, name: r.cardname, tag: 'Ignored here',
+                    lines: [r.reason ? esc(r.reason) : '<span class="sdc-muted">No reason given</span>',
+                        inPool.has(Number(r.passcode))
+                            ? '<span class="gs-waiting"><i class="fas fa-clock"></i> Taken off the pages on the next weekly run</span>'
+                            : 'Won\'t be listed or suggested again']
+                })}
+                <div class="action-row"><button class="btn-unapprove" onclick="sdcUndo(${r.passcode})"><i class="fas fa-undo"></i> Undo decision</button></div>
+            </div>`).concat(Object.entries(ignore).filter(([name]) => !approvedNames.has(name.toLowerCase())).map(([name, why]) => `
+            <div class="combo-admin-card">
+                ${sdcCardTop({ name, tag: 'rules.json', lines: [esc(why), '<span class="sdc-muted">Edited in assets/data/side-deck-counters/rules.json</span>'] })}
+            </div>`));
+        const ignoredEl = document.getElementById('tab-counters-rejected');
+        if (ignoredEl) ignoredEl.innerHTML = ignoredRows.join('') || '<div class="empty-state"><i class="fas fa-inbox"></i>Nothing ignored</div>';
+
+        const countEl = document.getElementById('pending-count-counters');
+        if (countEl) countEl.textContent = pending.length ? `(${pending.length})` : '';
+        setModeCount('counters', sided.length, sided.length ? `${sided.length} sided card${sided.length === 1 ? '' : 's'} to review (${fresh.length} new release${fresh.length === 1 ? '' : 's'} besides)` : '');
+    }
+
+    // The card a decision is about, from the queue or the pages
+    function sdcFind(passcode) {
+        const pc = Number(passcode);
+        const c = counterState.candidates.find(x => Number(x.passcode) === pc) || counterState.pool.find(x => Number(x.passcode) === pc);
+        if (c) return c;
+        const r = counterState.reviews.find(x => Number(x.passcode) === pc);
+        return r ? { passcode: r.passcode, name: r.cardname } : null;
+    }
+
+    window.sdcDecide = async function (passcode, status) {
+        const c = sdcFind(passcode);
+        if (!c) return;
+        const row = { passcode: Number(c.passcode), cardname: c.name, status, hits: null, note: null, reason: null, reviewedon: new Date().toISOString() };
+        if (status === 'approved') {
+            row.hits = sdcReadHits(passcode);
+            row.note = ((document.getElementById(`sdc-${passcode}-note`) || {}).value || '').trim();
+            if (!row.hits.length) { toast('Pick at least one thing it stops (or a Type or Attribute).', true); return; }
+            if (!row.note) { toast('Write the line readers see.', true); return; }
+        } else {
+            row.reason = ((document.getElementById(`sdc-${passcode}-reason`) || {}).value || '').trim() || null;
+        }
+        try {
+            const { error } = await client().from(SDC_TABLE).upsert(row, { onConflict: 'passcode' });
+            if (error) throw error;
+            await loadCounterReviews();
+            renderCounters();
+            toast(status === 'approved'
+                ? `Saved ${c.name}: the Counters pop-up gets it after the next weekly run.`
+                : `Ignored ${c.name}: it stays off the pages.`);
+        } catch (error) {
+            toast(`Couldn't save: ${error.message}`, true);
+        }
+    };
+
+    window.sdcUndo = async function (passcode) {
+        const { error } = await client().from(SDC_TABLE).delete().eq('passcode', passcode);
+        if (error) { toast(`Couldn't undo: ${error.message}`, true); return; }
+        await loadCounterReviews();
+        renderCounters();
+        toast('Decision undone: rules.json and the weekly run decide again.');
+    };
+
+    // ------------------------------------------------------------------
     // Bootstrap
     // ------------------------------------------------------------------
     async function init() {
@@ -2433,6 +2752,7 @@
         if (!auditReport.requested) loadAuditReport();
         // Small static file plus one small table: load now for the sidebar badge
         if (!searcherState.requested) loadSearchers();
+        if (!counterState.requested) loadCounters();
 
         groups.combos = createModerationTabGroup({
             group: 'combos', table: 'combos', pkColumn: 'comboid',

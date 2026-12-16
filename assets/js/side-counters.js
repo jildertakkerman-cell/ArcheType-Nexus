@@ -5,7 +5,8 @@
  *   pool.json       the Side Deck cards: what each stops ("hits"), a line about it, how many players side it
  *   decks/<list>    the archetype's weak spots, read from its test deck; same file name as its test deck
  * An answer is shown when one of its "hits" is a weak spot of the deck. Nothing here is edited by hand:
- * the cards and their lines come from rules.json in that folder.
+ * the cards and their lines come from rules.json in that folder and from the admin page's Side Deck
+ * Counters review (copied into reviews.json there), which overrides rules.json card by card.
  *
  * card-loader.js loads this file on the first click on "Counters" in the Deck Resources bar, or on the
  * link it adds under a page's Weaknesses. While the pop-up is open the URL ends in #counters, so the link
@@ -37,6 +38,7 @@ window.SideCounters = (function () {
         { id: 'banish', label: 'Banishing', title: n => plural(n, 'card banishes', 'cards banish') },
         { id: 'search', label: 'Searching', title: n => `${plural(n, 'card adds', 'cards add')} from the Deck` },
         { id: 'hand', label: 'Hand effects', title: n => `${plural(n, 'monster has an effect', 'monsters have effects')} in the hand` },
+        { id: 'monster', label: 'Monster effects', title: n => plural(n, 'monster activates an effect', 'monsters activate effects') },
         { id: 'boss', label: 'Protected bosses', title: n => `${plural(n, 'monster is', 'monsters are')} protected from card effects` },
         { id: 'type', label: 'Type and Attribute', title: () => 'Cards that only work on its Type or Attribute' }
     ];
@@ -51,6 +53,7 @@ window.SideCounters = (function () {
         swarm: 'Punishes Special Summoning.',
         banish: 'Stops cards being banished.',
         handEffect: 'Stops effects in the hand.',
+        monsterEffect: 'Stops monster effects.',
         backrow: 'Removes Spells and Traps.',
         faceUpBackrow: 'Removes face-up Spells and Traps.',
         fieldSpell: 'Removes a Field Spell.',

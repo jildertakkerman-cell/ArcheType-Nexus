@@ -197,6 +197,7 @@
         .mode-icon-sections    { background: #93c5fd; }
         .mode-icon-decks       { background: #fca5a5; }
         .mode-icon-searchers   { background: #5eead4; }
+        .mode-icon-counters    { background: #f9a8d4; }
         .mode-icon { position: relative; }
         /* Pending count (or decks needing attention) on the sidebar icon. */
         .mode-count {
@@ -838,6 +839,26 @@
         .gs-live { color: #4ade80; }
         .gs-waiting { color: #fcd34d; }
 
+        /* Side Deck Counters: candidates from scripts/build-side-deck-counters.js (admin.js renderCounters) */
+        .sdc-tag {
+            display: inline-block; margin-left: 0.4rem; padding: 0.05rem 0.45rem; border-radius: 999px; vertical-align: middle;
+            font-size: 0.68rem; font-weight: 600; color: #fbcfe8; background: rgba(249,168,212,0.12); border: 1px solid rgba(249,168,212,0.3);
+        }
+        .sdc-muted { color: #737373; }
+        .sdc-editor { margin-top: 0.75rem; }
+        .sdc-label { font-size: 0.7rem; color: #737373; font-weight: 600; letter-spacing: 0.03em; text-transform: uppercase; margin-bottom: 0.35rem; }
+        .sdc-chips { display: flex; flex-wrap: wrap; gap: 0.35rem; }
+        .sdc-chip {
+            padding: 0.3rem 0.65rem; border-radius: 999px; font-size: 0.76rem; cursor: pointer;
+            color: #d4d4d4; background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.14);
+        }
+        .sdc-chip:hover { border-color: rgba(249,168,212,0.5); }
+        .sdc-chip[aria-pressed="true"] { color: #111; background: #f9a8d4; border-color: #f9a8d4; font-weight: 600; }
+        .sdc-chip-general[aria-pressed="true"] { background: #fcd34d; border-color: #fcd34d; }
+        .sdc-edit { margin-top: 0.6rem; }
+        .sdc-edit > summary { cursor: pointer; font-size: 0.8rem; color: #a3a3a3; }
+        .sdc-edit > summary:hover { color: #e5e5e5; }
+
         /* ── Mobile-Only Redesign (<= 768px; Desktop > 768px stays untouched) ── */
         .admin-mobile-dock {
             display: none;
@@ -1179,6 +1200,10 @@
             <span>Searchers</span>
             <span class="mob-mode-count" id="mob-mode-count-searchers" hidden></span>
         </button>
+        <button type="button" class="admin-mob-mode-btn" data-mob-mode="counters" onclick="switchMode('counters')">
+            <span>Counters</span>
+            <span class="mob-mode-count" id="mob-mode-count-counters" hidden></span>
+        </button>
     </div>
 </div>
 
@@ -1224,6 +1249,10 @@
             <button class="mode-btn" data-mode="searchers" aria-pressed="false" onclick="switchMode('searchers', this)">
                 <span class="mode-icon mode-icon-searchers"><i class="fas fa-search-plus"></i><span class="mode-count" id="mode-count-searchers" hidden></span></span>
                 <span>Generic Searchers</span>
+            </button>
+            <button class="mode-btn" data-mode="counters" aria-pressed="false" onclick="switchMode('counters', this)">
+                <span class="mode-icon mode-icon-counters"><i class="fas fa-exchange-alt"></i><span class="mode-count" id="mode-count-counters" hidden></span></span>
+                <span>Side Deck Counters</span>
             </button>
             <button class="mode-btn" data-mode="audit" aria-pressed="false" onclick="switchMode('audit', this)">
                 <span class="mode-icon mode-icon-audit"><i class="fas fa-microscope"></i><span class="mode-count" id="mode-count-audit" hidden></span></span>
@@ -1328,6 +1357,28 @@
             <div id="tab-searchers-pending"></div>
             <div id="tab-searchers-approved" style="display:none;"></div>
             <div id="tab-searchers-rejected" style="display:none;"></div>
+        </div>
+
+        <!-- Side Deck Counters: cards for the deck pages' "Counters" pop-up that scripts/build-side-deck-counters.js
+             can't judge by itself (assets/data/side-deck-counters/candidates.json), and the cards on the pages now.
+             Decisions go to Supabase sidecounterreviews (scripts/sql/014_side_counter_reviews.sql);
+             the weekly run applies them. -->
+        <div id="mode-counters" style="display:none;">
+            <div class="tab-bar">
+                <button class="tab-btn active" data-group="counters" onclick="switchTab('counters', 'pending', this)">
+                    <i class="fas fa-clock" style="margin-right:0.35rem;"></i>Pending
+                    <span id="pending-count-counters" style="margin-left:0.35rem;opacity:0.6;"></span>
+                </button>
+                <button class="tab-btn" data-group="counters" onclick="switchTab('counters', 'approved', this)">
+                    <i class="fas fa-check-circle" style="margin-right:0.35rem;"></i>On the pages
+                </button>
+                <button class="tab-btn" data-group="counters" onclick="switchTab('counters', 'rejected', this)">
+                    <i class="fas fa-eye-slash" style="margin-right:0.35rem;"></i>Ignored
+                </button>
+            </div>
+            <div id="tab-counters-pending"></div>
+            <div id="tab-counters-approved" style="display:none;"></div>
+            <div id="tab-counters-rejected" style="display:none;"></div>
         </div>
 
         <!-- Combo Audit: OCGCore Wasm diagnostics + interactive DuelSimulator inspector -->
