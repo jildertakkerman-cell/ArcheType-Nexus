@@ -681,6 +681,68 @@
         return cards.map((t, i) => (t.starter && !searchers.has(t.name) && fitsTarget(def.target, t) ? i : -1)).filter(i => i >= 0);
     }
 
+    // Engine routes (scripts/data/generic-searcher-routes.json, scripts/probe-generic-searchers.mjs): what a
+    // searcher fetches in this list, from which position. A definition carries `routes` for the list at hand
+    // when the engine has tried it there ([] when it found nothing); then the routes decide, not the rule.
+    // Openings: nothing else needed (use null), a card in hand it pays with, reveals or Tributes ('hand'), or a
+    // card you Normal Summon first ('summon'). The others ('field', 'gy', 'self-gy') need a combo going first.
+    const OPENING_USES = [null, 'hand', 'summon'];
+    const isOpening = r => OPENING_USES.includes(r.use === undefined ? null : r.use);
+    // Whether a route's card sets (names) amount to "any monster": one card each, between them every Main Deck
+    // monster in the list (One for One's cost), so it reads as that rather than as a list of names
+    function anyMonster(sets, cards) {
+        if (!sets.length || sets.some(set => set.length !== 1)) return false;
+        const names = new Set(sets.map(set => set[0]));
+        const monsters = cards.filter(c => c.kind === 'monster');
+        return monsters.length > 2 && monsters.every(c => names.has(c.name));
+    }
+
+    // A searcher's opening routes as card indexes: `with` the sets of cards that enable it (any one set,
+    // every card of it in hand besides the searcher), `targets` the starters it fetches then
+    function openingRoutes(cards, def, searchers) {
+        if (!Array.isArray(def.routes)) return null;
+        const at = new Map(cards.map((c, i) => [c.name, i]));
+        return def.routes.filter(isOpening).map(r => ({
+            use: r.use === undefined ? null : r.use,
+            with: (r.with || []).map(set => set.map(n => (at.has(n) ? at.get(n) : -1))).filter(set => set.length && set.every(i => i >= 0)),
+            targets: [...new Set((r.fetches || []).map(n => at.get(n)))]
+                .filter(i => i !== undefined && cards[i].starter && !searchers.has(cards[i].name))
+        })).filter(r => r.use === null || r.with.length);
+    }
+
+    // Every card a searcher can fetch in this list, by its routes (any position) or else its rule
+    function fetchable(cards, def, searchers) {
+        if (Array.isArray(def.routes)) {
+            const names = new Set(def.routes.flatMap(r => r.fetches || []));
+            return cards.map((t, i) => (names.has(t.name) && !searchers.has(t.name) ? i : -1)).filter(i => i >= 0);
+        }
+        return cards.map((t, i) => (!searchers.has(t.name) && fitsTarget(def.target, t) ? i : -1)).filter(i => i >= 0);
+    }
+
+    // Whether a route's needs are in hand: `inHand(i)` answers for a card index (the searcher itself excluded)
+    // inHand(card) gives the copies in hand: a set can name one card twice (two copies to Tribute)
+    const routeReady = (r, inHand) => r.use === null || r.with.some(set => set.every(y => inHand(y) >= set.filter(z => z === y).length));
+
+    // generic-searchers.json's definitions, each with its engine routes for one test deck (`file`) when
+    // the routes file covers that deck: [] when the engine found nothing to fetch there
+    function withRoutes(defs, routesJson, file) {
+        const covered = !!(routesJson && file && (routesJson.decks || []).includes(file));
+        if (!covered) return defs;
+        const byCode = new Map((routesJson.searchers || []).map(s => [Number(s.passcode), s]));
+        return defs.map(def => {
+            const probed = byCode.get(Number(def.passcode));
+            return probed ? Object.assign({}, def, { routes: (probed.decks && probed.decks[file]) || [] }) : def;
+        });
+    }
+
+    // The same from a test deck's Small World score file (assets/data/small-world-scores/<file>), which
+    // carries the routes of the staples the engine tried in that deck: what the browser reads
+    function withScoreRoutes(defs, score) {
+        if (!score || !Array.isArray(score.searchersChecked)) return defs;
+        const checked = new Set(score.searchersChecked);
+        return defs.map(def => (checked.has(def.name) ? Object.assign({}, def, { routes: (score.searcherRoutes || {})[def.name] || [] }) : def));
+    }
+
     /**
      * Which cards of a list start a hand. `entries` are list rows ({ name, count }), `records` maps a
      * name to its cardRecord(), `searchers` a name to its generic-searchers.json entry. Each card gets:
@@ -690,7 +752,9 @@
      *   handTrap  the Hand Trap tag
      *   searcher  for a generic searcher the correction left alone: its definition, with `targets`
      *             (indexes of the starters it can fetch), `cost` ('monster' for One for One),
-     *             `excavate` (Pot of Prosperity) and `reaches` (it can start a hand at all)
+     *             `excavate` (Pot of Prosperity), `reaches` (it can start a hand at all) and, when the
+     *             engine tried it in this list (def.routes), `routes` (openingRoutes(): what each opening
+     *             needs in hand; then `cost` is null, the routes say it)
      * Also returns whether a correction changed anything, and corrections that matched nothing or that
      * the tag already agrees with.
      */
@@ -730,9 +794,14 @@
             if (!def || c.source === 'added' || c.source === 'removed') return;
             c.starter = false;
             c.searcher = def;
-            c.cost = def.cost || null;
+        });
+        cards.forEach(c => {
+            const def = c.searcher;
+            if (!def) return;
             c.excavate = def.excavate || 0;
-            c.targets = def.excavate ? [] : starterTargets(cards, def, searchers);
+            c.routes = def.excavate ? null : openingRoutes(cards, def, searchers);
+            c.cost = c.routes ? null : def.cost || null;
+            c.targets = def.excavate ? [] : c.routes ? [...new Set(c.routes.flatMap(r => r.targets))] : starterTargets(cards, def, searchers);
             c.reaches = def.excavate ? anyStarter : c.targets.length > 0;
         });
         return { cards, anyStarter, corrected, unused, redundant };
@@ -880,6 +949,13 @@
                 if (c.excavate) entry.excavate = c.excavate;
                 else entry.fetches = c.targets.map(i => cards[i].name);
                 if (c.cost) entry.cost = c.cost;
+                if (c.routes) {
+                    entry.routes = c.routes.map(r => {
+                        const sets = r.with.map(set => set.map(i => cards[i].name));
+                        return Object.assign({ use: r.use, with: sets, fetches: r.targets.map(i => cards[i].name) },
+                            anyMonster(sets, cards) ? { anyMonster: true } : {});
+                    });
+                }
             }
             if (c.kind === 'monster' && c.known) entry.sw = [c.race, c.attribute, c.level, c.atk, c.def];
             out[c.name] = entry;
@@ -921,6 +997,20 @@
 
     const countNames = names => names.reduce((m, n) => m.set(n, (m.get(n) || 0) + 1), new Map());
     const joinNames = names => (names.length <= 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`);
+
+    // What a searcher's engine routes need before it can fetch, in words: "Harpie Lady or Harpie Dancer in
+    // hand", "a Normal Summon of Effect Veiler" (handRoles() routes: `with` holds card names)
+    function routeNeeds(routes) {
+        const sets = use => [...new Set(routes.filter(r => r.use === use).flatMap(r => r.with.map(joinNames)))];
+        const either = names => (names.length > 3 ? `${names.slice(0, 3).join(', ')} or one of ${names.length - 3} more` : names.join(' or '));
+        const any = use => routes.some(r => r.use === use && r.anyMonster);
+        const parts = [];
+        if (any('hand')) parts.push('a monster in hand');
+        else if (sets('hand').length) parts.push(`${either(sets('hand'))} in hand`);
+        if (any('summon')) parts.push('a Normal Summon of one of its monsters');
+        else if (sets('summon').length) parts.push(`a Normal Summon of ${either(sets('summon'))}`);
+        return parts.join(', or ') || 'something else';
+    }
 
     // Chance that `draws` cards from `size` include at least one of `hits`
     function chanceOfAny(size, hits, draws) {
@@ -969,6 +1059,28 @@
                         chip.title = `Excavates ${c.excavate}: one of them is a starter ${Math.round(chance * 100)}% of the time.`;
                         if (chip.live && !started.has(name)) {
                             starts.push({ name, kind: 'excavate', text: `${name} (${Math.round(chance * 100)}% to find a starter)` });
+                            started.add(name);
+                        }
+                    } else if (c.routes) {
+                        // Engine routes: each opening needs its own cards in hand and fetches its own starters
+                        const others = countNames(hand.filter((n, j) => j !== i));
+                        const readySets = r => r.with.filter(set => [...countNames(set)].every(([n, k]) => (others.get(n) || 0) >= k));
+                        const live = c.routes.filter(r => (r.use === null || readySets(r).length) && r.fetches.some(t => left.get(t) > 0));
+                        const targets = [...new Set(live.flatMap(r => r.fetches.filter(t => left.get(t) > 0)))];
+                        const all = [...new Set(c.routes.flatMap(r => r.fetches))];
+                        chip.live = targets.length > 0;
+                        if (!all.length) chip.title = 'No starter in this list fits what it fetches.';
+                        else if (!all.some(t => left.get(t) > 0)) chip.title = `Every copy of ${joinNames(all)} is already out of the Deck.`;
+                        else if (!live.length) chip.title = `It needs ${routeNeeds(c.routes)} first.`;
+                        else {
+                            const r = live.find(x => x.use === null) || live[0];
+                            const set = r.use === null ? '' : joinNames(readySets(r)[0]);
+                            const how = r.use === null ? '' : r.use === 'summon' ? ` after you Normal Summon ${set}` : ` using ${set} from your hand`;
+                            chip.title = `Fetches ${joinNames(targets)} from the Deck${how}.`;
+                        }
+                        const fresh = targets.filter(t => !handStarters.has(t));
+                        if (chip.live && fresh.length && !started.has(name)) {
+                            starts.push({ name, kind: 'search', text: `${name} (for ${joinNames(fresh)})` });
                             started.add(name);
                         }
                     } else {
@@ -1120,6 +1232,7 @@
 
     const core = { SIZE, banMapFromJson, banStatus, copyLimit, ownMatcher, readRow, extraLock, deckProfile, autoSpecs, autoSpellSpecs, assemble, expand, toYdk, toYdke, toText, verifyGenesys,
         SMALL_WORLD, STARTER_TAG, HAND_TRAP_TAG, cardRecord, fitsTarget, starterTargets, markStarters,
+        openingRoutes, fetchable, routeReady, isOpening, anyMonster, withRoutes, withScoreRoutes,
         fetchRoleRows, roleRecords, handRoles, analyzeHand, handSampler };
     if (typeof document === 'undefined') return core;
 
@@ -1135,6 +1248,7 @@
     const BANLIST_URL = assetUrl('../data/banlist.json', '../assets/data/banlist.json');
     const GENESYS_URL = assetUrl('../data/genesys_points.json', '../assets/data/genesys_points.json');
     const SEARCHERS_URL = assetUrl('../data/generic-searchers.json', '../assets/data/generic-searchers.json');
+    const SCORES_URL = assetUrl('../data/small-world-scores/', '../assets/data/small-world-scores/');
     const OPENINGS_URL = assetUrl('../data/combo-openings.json', '../assets/data/combo-openings.json');
     const CSS_URL = assetUrl('../css/decklist.css', '../assets/css/decklist.css');
 
@@ -1174,19 +1288,21 @@
         const packages = Object.assign({}, generated.packages, staples.packages);
         const list = assemble(deck, packages, banlist ? banMapFromJson(banlist) : {}, profiles[file]);
         if (!banlist) list.issues.push({ level: 'warn', message: "The banlist didn't load, so the staples below ignore it." });
-        return { deck, list, packages, banlistDate: banlist && banlist.tcg && banlist.tcg.effectiveDate, genesys };
+        return { deck, file, list, packages, banlistDate: banlist && banlist.tcg && banlist.tcg.effectiveDate, genesys };
     }
 
     // What the list's cards do in an opening hand, read from the card database; throws when that fails
-    async function loadHandRoles({ deck, list, packages }, cardOf) {
+    async function loadHandRoles({ deck, file, list, packages }, cardOf) {
         const names = [...new Set(list.main.map(e => e.name))];
-        const [rows, searchers, openings] = await Promise.all([
+        const [rows, searchers, openings, score] = await Promise.all([
             fetchRoleRows(root.SUPABASE_CONFIG, names, names.map(n => (cardOf(n) || {}).id)),
             fetchJson(SEARCHERS_URL),
             // Without these the report only leaves out the curated lines
-            fetchJson(OPENINGS_URL).catch(() => ({ lines: [] }))
+            fetchJson(OPENINGS_URL).catch(() => ({ lines: [] })),
+            // The engine's routes for this deck's generic searchers; without them they go by their rules
+            file ? fetchJson(SCORES_URL + file).catch(() => null) : null
         ]);
-        return handRoles(deck, list, roleRecords(names, rows, cardOf), { searchers: searchers.searchers, packages, lines: openings.lines });
+        return handRoles(deck, list, roleRecords(names, rows, cardOf), { searchers: withScoreRoutes(searchers.searchers, score), packages, lines: openings.lines });
     }
 
     // "2026-10-12" and banlist.json's "18/05/2026" -> "12 Oct 2026"

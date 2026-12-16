@@ -2192,7 +2192,9 @@ window.CardBrowser = (function () {
 
     // ---------- Generic searchers ----------
     // Staples that fetch by Type or Level (assets/data/generic-searchers.json), tried in the test deck by
-    // scripts/build-small-world-scores.js ("searchers" in the deck's score file).
+    // scripts/build-small-world-scores.js ("searchers" in the deck's score file). One the game engine has
+    // tried in the deck (scripts/probe-generic-searchers.mjs) has `engine`, and `needs` when its openings
+    // need a card in hand besides itself (to pay with, reveal or Tribute, or to Normal Summon first).
 
     // The same target rule as the build script's fitsTarget(), on a browser card
     function gsFits(target, c) {
@@ -2229,6 +2231,25 @@ window.CardBrowser = (function () {
         return `<button type="button" class="cb-gs-target" ${action} title="${esc(name)}">${id ? imgHtml({ id }) : ''}<span>${esc(short)}</span></button>`;
     }
 
+    // What an engine-checked staple needs before it fetches: "With [card] or [card] in hand",
+    // "After a Normal Summon of [card]"
+    function gsNeedsHtml(s) {
+        if (!s.needs || !s.needs.length) return '';
+        return ['hand', 'summon'].map(use => {
+            // Any monster of the list will do (One for One's cost): say so rather than list them
+            if (s.needs.some(n => n.use === use && n.anyMonster)) {
+                return `<div class="cb-gs-reach cb-gs-needs"><span class="cb-gs-verb">${use === 'summon' ? 'After a Normal Summon of any of its monsters' : 'With any monster in hand'}</span></div>`;
+            }
+            const sets = [...new Map(s.needs.filter(n => n.use === use).flatMap(n => n.with)
+                .map(set => [set.join('|'), set])).values()];
+            if (!sets.length) return '';
+            const shown = sets.slice(0, 2);
+            const chips = shown.map(set => set.map(gsTargetChip).join('<span class="cb-gs-verb">and</span>')).join('<span class="cb-gs-verb">or</span>');
+            const more = sets.length > shown.length ? `<span class="cb-gs-more">or ${sets.length - shown.length} more</span>` : '';
+            return `<div class="cb-gs-reach cb-gs-needs"><span class="cb-gs-verb">${use === 'summon' ? 'After a Normal Summon of' : 'With'}</span>${chips}${more}${use === 'hand' ? '<span class="cb-gs-verb">in hand</span>' : ''}</div>`;
+        }).join('');
+    }
+
     function renderSearchers() {
         const box = $('cb-gs');
         const sw = smallWorld;
@@ -2244,7 +2265,8 @@ window.CardBrowser = (function () {
         // A staple that helps: art, name, gain, what it reaches, copies
         const item = s => {
             const def = defs.get(s.name) || {};
-            const copies = `${s.copies} cop${s.copies === 1 ? 'y' : 'ies'}${s.status ? ` · ${esc(s.status)}` : ''}${s.inDeck ? ` · the test deck runs ${s.inDeck}` : ''}`;
+            const engine = s.engine ? ' · <span class="cb-gs-engine" title="Played out in the game engine (ocgcore) with this test deck: its costs, conditions and targets as the card\'s script has them">checked in the engine</span>' : '';
+            const copies = `${s.copies} cop${s.copies === 1 ? 'y' : 'ies'}${s.status ? ` · ${esc(s.status)}` : ''}${s.inDeck ? ` · the test deck runs ${s.inDeck}` : ''}${engine}`;
             const shown = s.reaches.slice(0, 2);
             const reach = s.verb === 'excavate'
                 ? '<span class="cb-gs-verb">Digs 6 cards deep for a starter</span>'
@@ -2258,6 +2280,7 @@ window.CardBrowser = (function () {
                             <span class="cb-gs-up">${swPoints(s.uplift)}</span>
                         </div>
                         <div class="cb-gs-reach">${reach}</div>
+                        ${gsNeedsHtml(s)}
                         <p class="cb-gs-meta">${copies}</p>
                     </div>
                 </li>`;
@@ -2266,7 +2289,8 @@ window.CardBrowser = (function () {
         const why = s => (s.copies === 0 ? 'Forbidden'
             : s.inDeck >= s.copies ? 'already at the limit'
                 : s.verb === 'excavate' ? 'no starter to dig for'
-                    : !s.reaches.length ? 'no starter to fetch' : 'no gain');
+                    : !s.reaches.length && s.later ? 'reaches a starter only mid-combo'
+                        : !s.reaches.length ? 'no starter to fetch' : 'no gain');
         const chip = s => `
             <li class="cb-gs-chip">
                 ${gsArtButton(defs.get(s.name), s.name, 'cb-gs-chip-art')}
@@ -2282,24 +2306,36 @@ window.CardBrowser = (function () {
                     <span class="cb-sw-toggle">${icon('down')}<span class="cb-visually-hidden">Show the staples</span></span>
                 </summary>
                 <div class="cb-sw-body">
-                    <p class="cb-sw-text">Staples that fetch by Type or Level, added to the pure test deck. The number is how much more often it opens a starter.</p>
+                    <p class="cb-sw-text">Staples that fetch by Type, Level or kind, added to the pure test deck. The number is how much more often it opens a starter.</p>
                     ${helping.length ? `<ul class="cb-gs-list">${helping.map(item).join('')}</ul>` : ''}
                     ${rest.length ? `
                     <p class="cb-gs-sub">${helping.length ? 'Also fit, but add nothing here' : 'They fit, but add nothing here'}</p>
                     <ul class="cb-gs-chips">${rest.map(chip).join('')}</ul>` : ''}
                     <details class="cb-gs-how">
                         <summary>How it's worked out</summary>
-                        <p class="cb-sw-text">Each staple is tried at the copies the TCG banlist allows, in place of Spells or Traps that can't start a hand, with the same ${Number(sw.hands).toLocaleString('en')} opening hands as Small World${sw.label !== 'None' ? ` (three Small World add ${swPoints(sw.uplift)})` : ''}. A staple counts when a starter it can fetch is still in the Deck; One for One also needs another monster in hand to send, and Pot of Prosperity counts when a starter is among the 6 cards it excavates. A Special Summon counts as reaching a starter. Select a staple for its card text.</p>
+                        <p class="cb-sw-text">Each staple is tried at the copies the TCG banlist allows, in place of Spells or Traps that can't start a hand, with the same ${Number(sw.hands).toLocaleString('en')} opening hands as Small World${sw.label !== 'None' ? ` (three Small World add ${swPoints(sw.uplift)})` : ''}. A staple counts when a starter it can fetch is still in the Deck; One for One also needs another monster in hand to send, and Pot of Prosperity counts when a starter is among the 6 cards it excavates. A Special Summon counts as reaching a starter.</p>
+                        <p class="cb-sw-text">Staples marked “checked in the engine” were played out in the game engine (ocgcore) with this deck, from a turn-one hand: what they can fetch, and what they need first, come from the card's own script. Those hands count only when they hold the card it needs (one it pays with, reveals or Tributes, or a monster it needs you to Normal Summon first). Starters it reaches only from the field or the GY, later in a combo, don't count. Select a staple for its card text.</p>
                     </details>
                 </div>
             </details>`;
         box.hidden = false;
     }
 
-    // Which generic searchers can fetch this card (a Main Deck monster or a Field Spell)
+    // Which generic searchers can fetch this card (a Main Deck monster or a Field Spell). For a card in the
+    // test deck, a staple the engine tried there goes by what the engine offered, not by its rule
     function searcherCardHtml(c) {
         if (!genericSearchers.length || !(c.zone === 'main' || c.zone === 'spell')) return '';
-        const fits = genericSearchers.filter(d => d.target && gsFits(d.target, c));
+        const sw = smallWorld || {};
+        const checked = new Set(sw.searchersChecked || []);
+        const entries = new Map((sw.searchers || []).map(s => [s.name, s]));
+        const inList = (sw.pool || []).some(m => m.name === c.name) || (sw.starters || []).some(m => m.name === c.name);
+        const fits = genericSearchers.filter(d => {
+            if (inList && checked.has(d.name)) {
+                const e = entries.get(d.name);
+                return !!e && (e.reaches.includes(c.name) || (e.alsoFetches || []).includes(c.name));
+            }
+            return d.target && gsFits(d.target, c);
+        });
         if (!fits.length) return '';
         return `
             <div class="cb-detail-block cb-detail-block--flow cb-gs-card">

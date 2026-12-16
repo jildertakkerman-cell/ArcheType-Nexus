@@ -168,6 +168,8 @@ function formatSearchers(about, list) {
         if (s.cost) fields.push(`"cost": ${JSON.stringify(s.cost)}`);
         if (s.excavate) fields.push(`"excavate": ${s.excavate}`);
         if (s.target) fields.push(`"target": ${inline(s.target)}`);
+        if (s.scope) fields.push(`"scope": ${inline(s.scope)}`);
+        if (s.extraDeck) fields.push('"extraDeck": true');
         if (s.note) fields.push(`"note": ${JSON.stringify(s.note)}`);
         return `        {\n${fields.map(f => `            ${f}`).join(',\n')}\n        }`;
     });
@@ -202,6 +204,17 @@ async function main() {
     }
 
     // 2. Apply the decisions
+    // An approved rule can be narrower than the card (Fish Sonar: "WATER Normal Monster", but also any monster that
+    // mentions "Umi"). The engine probe goes by `scope`, what the card's own text reads, so it tries every deck the
+    // card could fetch in; `extraDeck` when the text names the Extra Deck
+    const textOf = new Map();
+    for (const row of spells) {
+        const c = Number(row.passcode);
+        if (c && !textOf.has(c)) textOf.set(c, String(row.description || ''));
+        if (row.cardname && !textOf.has(row.cardname)) textOf.set(row.cardname, String(row.description || ''));
+    }
+    const sorted = o => JSON.stringify(Object.keys(o || {}).sort().map(k => [k, o[k]]));
+    const sameRule = (a, b) => sorted(a) === sorted(b);
     const changes = [];
     for (const r of reviews) {
         const code = Number(r.passcode);
@@ -211,19 +224,24 @@ async function main() {
             continue;
         }
         if (r.status !== 'approved' || !r.rule || !r.rule.target) continue;
+        const text = textOf.get(code) || textOf.get(r.cardname) || '';
+        const parsed = parseSpell(text);
         const entry = {
             name: at >= 0 ? searchers[at].name : r.cardname,
             passcode: code,
             verb: r.rule.verb === 'summon' ? 'summon' : 'add',
             cost: r.rule.cost || undefined,
             target: r.rule.target,
+            scope: parsed && sameRule(parsed.target, r.rule.target) ? undefined : parsed ? parsed.target : undefined,
+            extraDeck: /\bExtra Deck\b/i.test(text) || undefined,
             note: r.rule.note || describeRule(r.rule.verb, r.rule.target)
         };
         if (at < 0) { searchers.push(entry); changes.push(`added ${entry.name}`); }
         else {
             const old = searchers[at];
             const same = old.verb === entry.verb && (old.cost || null) === (entry.cost || null)
-                && JSON.stringify(old.target) === JSON.stringify(entry.target) && old.note === entry.note;
+                && JSON.stringify(old.target) === JSON.stringify(entry.target) && old.note === entry.note
+                && JSON.stringify(old.scope || null) === JSON.stringify(entry.scope || null) && !!old.extraDeck === !!entry.extraDeck;
             if (!same && !old.excavate) { searchers[at] = Object.assign({}, old, entry); changes.push(`updated ${entry.name}`); }
         }
     }

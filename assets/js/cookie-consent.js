@@ -412,6 +412,9 @@
         // Deep merge configuration
         function deepMerge(target, source) {
             for (const key in source) {
+                // Never merge into Object.prototype through a crafted config
+                if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+                if (!Object.prototype.hasOwnProperty.call(source, key)) continue;
                 if (source[key] && typeof source[key] === 'object' && !Array.isArray(source[key])) {
                     if (!target[key]) target[key] = {};
                     deepMerge(target[key], source[key]);

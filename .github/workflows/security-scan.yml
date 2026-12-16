@@ -1,0 +1,139 @@
+name: Security Scan (code + dependencies)
+
+# Scans our own code with CodeQL (results in the repo's Security tab > Code scanning)
+# and re-checks dependencies for new CVEs with the same gate the pre-commit hook uses.
+# Runs weekly, on pushes to main that change code, and by hand from the Actions tab.
+# A scheduled run fails while a high or critical alert is open, so GitHub emails you;
+# dismiss false positives in the Security tab and the next run goes green.
+
+on:
+  schedule:
+    # Mondays 04:00 UTC, the day after the Sunday data update
+    - cron: '0 4 * * 1'
+  push:
+    branches: [main]
+    paths:
+      - '**/*.js'
+      - '**/*.mjs'
+      - '**/*.html'
+      - '**/*.py'
+      - '.github/workflows/**'
+      - '.github/codeql/**'
+      - 'package-lock.json'
+      - 'requirements.txt'
+      - 'audit-policy.json'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write # upload results to the Security tab
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # javascript-typescript also reads the inline <script> blocks in pages/*.html;
+        # actions checks these workflow files for injection and permission problems
+        language: [javascript-typescript, python, actions]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          config-file: ./.github/codeql/codeql-config.yml
+
+      - uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
+
+  dependencies:
+    name: Dependency CVEs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      # npm audit reads package-lock.json, so no npm ci is needed.
+      # Same policy as the pre-commit hook (audit-policy.json).
+      - name: npm audit + OSV check of requirements.txt
+        run: node scripts/audit-gate.mjs --all
+
+  alerts:
+    name: Open code scanning alerts
+    needs: codeql
+    # PRs get CodeQL's own check annotations instead
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      security-events: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      # Lowest security severity that fails the run: low | medium | high | critical.
+      # scripts/ is local tooling that Netlify never serves: there only critical findings
+      # (command or code injection) fail the run; the rest are listed in the summary.
+      FAIL_AT: high
+      SCRIPTS_FAIL_AT: critical
+    steps:
+      - name: List open alerts on main
+        run: |
+          gh api --paginate "repos/$REPO/code-scanning/alerts?state=open&per_page=100" \
+            --jq '.[] | [(.rule.security_severity_level // .rule.severity // "none"), .rule.id, .most_recent_instance.location.path, (.most_recent_instance.location.start_line | tostring), .html_url] | @tsv' \
+            > alerts.tsv
+
+          rank() { case "$1" in critical) echo 4;; high|error) echo 3;; medium|warning) echo 2;; low|note) echo 1;; *) echo 0;; esac; }
+          site_limit=$(rank "$FAIL_AT")
+          scripts_limit=$(rank "$SCRIPTS_FAIL_AT")
+          total=$(wc -l < alerts.tsv)
+          failing=0
+
+          {
+            echo "## Code scanning: $total open alert(s)"
+            echo
+            if [ "$total" -gt 0 ]; then
+              echo "| Severity | Rule | Where |"
+              echo "| --- | --- | --- |"
+              while IFS=$'\t' read -r sev rule path line url; do
+                printf '%s\t| %s | [%s](%s) | `%s:%s` |\n' "$(rank "$sev")" "$sev" "$rule" "$url" "$path" "$line"
+              done < alerts.tsv | sort -rn | cut -f2-
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          while IFS=$'\t' read -r sev rule path line url; do
+            limit=$site_limit
+            case "$path" in scripts/*) limit=$scripts_limit;; esac
+            if [ "$(rank "$sev")" -ge "$limit" ]; then
+              failing=$((failing + 1))
+              echo "::error file=$path,line=$line::$sev: $rule ($url)"
+            fi
+          done < alerts.tsv
+
+          if [ "$failing" -gt 0 ]; then
+            echo "$failing open alert(s) over the limit ($FAIL_AT+, or $SCRIPTS_FAIL_AT+ in scripts/). Fix them, or dismiss false positives in Security > Code scanning."
+            exit 1
+          fi
+          echo "No open alerts over the limit ($FAIL_AT+, or $SCRIPTS_FAIL_AT+ in scripts/); $total open in total."

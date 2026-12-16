@@ -1454,6 +1454,10 @@ class ComboGuide {
                     }
 
                     const cardName = cardNameMap[primaryCardId] || primaryCardId || "Unknown Card";
+                    // Names can hold quotes (Therion "King" Regulus): escape them for attributes,
+                    // and let the click handler read the name back from data-card-name.
+                    const cardNameAttr = String(cardName).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+                        .replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
                     const imgId = `combo-${key}-step-${stepNum}-img`;
 
                     // Collect cards for batch loading via CardLoader
@@ -1492,9 +1496,9 @@ class ComboGuide {
                             <div id="${imgId}" 
                                  class="relative flex-shrink-0 w-24 h-36 md:w-28 md:h-40 rounded-lg overflow-hidden cursor-pointer shadow-md border mt-3 md:mt-0 transition-transform duration-300 group-hover:scale-105"
                                  style="border-color: ${accent};"
-                                 ${tokenCode ? '' : `onclick="if(window.CardLoader) window.CardLoader.showPopup(event, '${cardName.replace(/'/g, "\\'")}')"`}>
+                                 ${tokenCode ? '' : `data-card-name="${cardNameAttr}" onclick="if(window.CardLoader) window.CardLoader.showPopup(event, this.dataset.cardName)"`}>
                                 ${tokenCode
-                                    ? `<img src="https://images.ygoprodeck.com/images/cards/${tokenCode}.jpg" alt="${cardName}" loading="lazy" class="w-full h-full object-cover">`
+                                    ? `<img src="https://images.ygoprodeck.com/images/cards/${tokenCode}.jpg" alt="${cardNameAttr}" loading="lazy" class="w-full h-full object-cover">`
                                     : `<div class="w-full h-full flex items-center justify-center opacity-50 bg-black">
                                     <i class="fas fa-spinner fa-spin" style="color: ${accent}"></i>
                                 </div>`}

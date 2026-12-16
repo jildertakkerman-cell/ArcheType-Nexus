@@ -23,7 +23,10 @@
 //   - generic searchers (assets/data/generic-searchers.json: Reinforcement of the Army, Terraforming,
 //     Pot of Prosperity, ...) are only as good as what they find: one counts in a hand when a starter it
 //     can fetch is still in the Deck (One for One also needs another monster in hand to send), and Pot
-//     of Prosperity when a starter is among the 6 cards it excavates;
+//     of Prosperity when a starter is among the 6 cards it excavates. Where the game engine has tried a
+//     searcher in the deck (scripts/data/generic-searcher-routes.json, scripts/probe-generic-searchers.mjs),
+//     its routes decide instead of its rule: what it fetches, and what each turn-one route needs in hand
+//     (a card it pays with, reveals or Tributes, or a monster to Normal Summon first);
 //   - a test deck can correct its starters, for decks that open some other way (Lswarm: two Level 4s,
 //     with Evilswarm Castor's extra Normal Summon):
 //     "smallWorld": { "starters": { "add": ["Card"], "remove": ["Card"], "addMatching": ["name fragment"] }, "note": "why" }
@@ -42,7 +45,11 @@
 // "searchers": each generic searcher whose target rule takes in a card of the list (Pot of Prosperity:
 // any list with a starter), tried at the copies the TCG banlist allows (more copies of one already in
 // the list, or new ones) in place of cards that can't start a hand, with the same seeded hands as the
-// list without it. Per staple: the uplift, the starters it reaches and the other cards it could fetch.
+// list without it. Per staple: the uplift, the starters it reaches and the other cards it could fetch;
+// for an engine-tried one also `engine`, `needs` (what the openings that reach a starter need in hand)
+// and `later` (starters it reaches only from the field or the GY). "searchersChecked" names the
+// engine-tried ones. The searchers waiting for review (generic-searcher-candidates.json) are scored the
+// same way where the engine found a route, into assets/data/generic-searcher-reach.json for the admin page.
 //
 // Needs the network (Supabase). When Supabase can't be reached, or returns no Starter tags at all, the
 // files stay as they are (exit 0).
@@ -69,10 +76,13 @@ const arg = (name, def) => {
 const HANDS = parseInt(arg('hands', '40000'), 10) || 40000;
 const ONLY = arg('only', '') ? arg('only', '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean) : null;
 
-const METHOD = '2026-11-24.3'; // Starter and Hand Trap tags; generic searchers
+const METHOD = '2026-12-16.1'; // Starter and Hand Trap tags; generic searchers by their engine routes
 const SW_COPIES = 3;
 const HAND_SIZE = 5;
 const SEARCHERS_FILE = path.join(DATA_DIR, 'generic-searchers.json');
+const CANDIDATES_FILE = path.join(DATA_DIR, 'generic-searcher-candidates.json');
+const ROUTES_FILE = path.join(ROOT, 'scripts', 'data', 'generic-searcher-routes.json');
+const REACH_FILE = path.join(DATA_DIR, 'generic-searcher-reach.json');
 // Uplift in percentage points -> label
 const BANDS = [
     { min: 12, label: 'Core' },
@@ -176,6 +186,17 @@ async function cardTags(passcodes) {
 // ---------- Generic searchers (assets/data/generic-searchers.json) ----------
 
 let SEARCHERS = new Map(); // name -> definition, filled in main()
+let CANDIDATES = []; // generic-searcher-candidates.json: pending review, scored for the admin page only
+let ROUTES = null; // generic-searcher-routes.json: what the engine found (scripts/probe-generic-searchers.mjs)
+
+// The definitions for one test deck: each with its engine routes there when the routes file covers the deck
+// (an engine-tried searcher with no routes there fetches nothing in it, whatever its rule says)
+function searchersFor(file) {
+    return new Map(DeckList.withRoutes([...SEARCHERS.values()], ROUTES, file).map(def => [def.name, def]));
+}
+function candidatesFor(file) {
+    return DeckList.withRoutes(CANDIDATES, ROUTES, file).filter(def => Array.isArray(def.routes) && def.routes.length);
+}
 
 // ---------- Small World ----------
 
@@ -196,11 +217,19 @@ const BLANK = -1;
 const SW_SLOT = -2;
 
 // Whether a generic searcher in hand (cards[x].searcher) starts this hand: it can still fetch a starter
-// from the Deck (One for One also needs another monster in hand to send), or, for Pot of Prosperity,
-// a starter is among the cards it excavates. Excavating shuffles the next cards of the Deck, which
-// keeps the draw uniform.
+// from the Deck (One for One also needs another monster in hand to send; an engine route needs its own
+// cards in hand), or, for Pot of Prosperity, a starter is among the cards it excavates. Excavating
+// shuffles the next cards of the Deck, which keeps the draw uniform.
 function searcherStarts(x, deck, n, cards, remaining, rng) {
     const c = cards[x];
+    if (c.routes) {
+        const inHand = y => {
+            let k = 0;
+            for (let i = 0; i < HAND_SIZE; i++) if (deck[i] === y) k++;
+            return k;
+        };
+        return c.routes.some(r => DeckList.routeReady(r, inHand) && r.targets.some(t => remaining[t] > 0));
+    }
     if (c.excavate) {
         const end = Math.min(n, HAND_SIZE + c.excavate);
         for (let k = HAND_SIZE; k < end; k++) {
@@ -293,8 +322,8 @@ function openingOdds(slots, cards, reach, rng, stats) {
 
 function scoreDeck(file, deck, list, records, banMap) {
     const entries = list.main.filter(e => e.name !== SMALL_WORLD);
-    const { cards, anyStarter, corrected, unused, redundant } = DeckList.markStarters(deck, entries, records, SEARCHERS);
-    const starterTargets = def => DeckList.starterTargets(cards, def, SEARCHERS);
+    const searchers = searchersFor(file);
+    const { cards, anyStarter, corrected, unused, redundant } = DeckList.markStarters(deck, entries, records, searchers);
     // A card a staple or Small World may take the place of: not a starter, and not a searcher that can start
     const replaceable = c => !c.starter && !(c.searcher && c.reaches);
 
@@ -333,12 +362,12 @@ function scoreDeck(file, deck, list, records, banMap) {
     while (slots.length < DeckList.SIZE.main) slots.push(BLANK);
     const withSw = slots.slice();
     // Blanks first, then Traps, then Spells that can't start a hand
-    const replaceOrder = (base, keep) => [
+    const replaceOrder = (cs, base, keep) => [
         ...base.map((x, i) => (x === BLANK ? i : -1)),
-        ...base.map((x, i) => (x >= 0 && x !== keep && cards[x].kind === 'trap' && replaceable(cards[x]) ? i : -1)),
-        ...base.map((x, i) => (x >= 0 && x !== keep && cards[x].kind === 'spell' && replaceable(cards[x]) ? i : -1))
+        ...base.map((x, i) => (x >= 0 && x !== keep && cs[x].kind === 'trap' && replaceable(cs[x]) ? i : -1)),
+        ...base.map((x, i) => (x >= 0 && x !== keep && cs[x].kind === 'spell' && replaceable(cs[x]) ? i : -1))
     ].filter(i => i >= 0);
-    const order = replaceOrder(withSw, -1);
+    const order = replaceOrder(cards, withSw, -1);
     const swaps = order.slice(0, SW_COPIES);
     swaps.forEach(i => { withSw[i] = SW_SLOT; });
     for (let k = swaps.length; k < SW_COPIES; k++) withSw.push(SW_SLOT);
@@ -361,46 +390,86 @@ function scoreDeck(file, deck, list, records, banMap) {
     const label = starterMonsters.length ? BANDS.find(b => uplift >= b.min).label : 'None';
 
     // Each generic searcher that takes in a card of this list (Pot of Prosperity: any list with a
-    // starter), tried at the copies the TCG banlist allows in place of cards that can't start a hand
-    const searchers = [];
-    for (const def of SEARCHERS.values()) {
-        const fits = def.excavate ? [] : cards.map((t, i) => (!SEARCHERS.has(t.name) && fitsTarget(def.target, t) ? i : -1)).filter(i => i >= 0);
-        if (def.excavate ? !anyStarter : !fits.length) continue;
+    // starter), tried at the copies the TCG banlist allows in place of cards that can't start a hand.
+    // An engine-tried searcher goes by its routes: the cards it fetches, and what each opening needs in hand.
+    const trySearcher = (def, cs, map, base) => {
+        const name = i => cs[i].name;
+        const fits = def.excavate ? [] : DeckList.fetchable(cs, def, map);
+        if (def.excavate ? !anyStarter : !fits.length) return null;
         const copies = DeckList.copyLimit(def.name, banMap);
         const status = DeckList.banStatus(def.name, banMap) || null;
-        let at = cards.findIndex(c => c.name === def.name);
-        const inDeck = at >= 0 ? cards[at].count : 0;
-        const reachedNames = fits.filter(i => cards[i].starter).map(i => cards[i].name);
+        let at = cs.findIndex(c => c.name === def.name);
+        const inDeck = at >= 0 ? cs[at].count : 0;
+        const routes = def.excavate ? null : DeckList.openingRoutes(cs, def, map);
+        const targets = routes ? [...new Set(routes.flatMap(r => r.targets))] : def.excavate ? [] : DeckList.starterTargets(cs, def, map);
+        const reachedNames = targets.map(name);
         const entry = {
             name: def.name, verb: def.verb, copies, status, inDeck,
             reaches: reachedNames,
-            alsoFetches: fits.filter(i => !cards[i].starter).map(i => cards[i].name),
-            uplift: 0, with: round(without, 3)
+            alsoFetches: fits.filter(i => !targets.includes(i)).map(name),
+            uplift: 0, with: round(base, 3)
         };
+        if (routes) {
+            entry.engine = true;
+            // What the openings that reach a starter need in hand, when that's more than the searcher itself
+            const reaching = routes.filter(r => r.targets.length);
+            if (reaching.length && !reaching.some(r => r.use === null)) {
+                entry.needs = reaching.map(r => {
+                    const sets = r.with.map(set => set.map(name));
+                    // anyMonster: one card each, between them every monster in the list (One for One's cost)
+                    return Object.assign({ use: r.use, with: sets, reaches: r.targets.map(name) }, DeckList.anyMonster(sets, cs) ? { anyMonster: true } : {});
+                });
+            }
+            // Routes that reach a starter only later in a combo (from the field or the GY)
+            const later = def.routes.filter(r => !DeckList.isOpening(r))
+                .map(r => ({ use: r.use, with: r.with || [], reaches: (r.fetches || []).filter(n => { const k = cs.findIndex(c => c.name === n); return k >= 0 && cs[k].starter; }) }))
+                .filter(r => r.reaches.length);
+            if (later.length) entry.later = later;
+        }
         const reaches = def.excavate ? anyStarter : reachedNames.length > 0;
         if (copies > inDeck && reaches) {
             // The list with the staple at its limit: an existing entry gets more copies, or a new one joins
-            let trialCards = cards;
+            let trialCards = cs;
             if (at < 0) {
-                trialCards = cards.concat([{
+                trialCards = cs.concat([{
                     name: def.name, kind: 'spell', known: true, count: 0, starter: false,
-                    searcher: def, cost: def.cost || null, excavate: def.excavate || 0,
-                    targets: def.excavate ? [] : starterTargets(def), reaches: true
+                    searcher: def, cost: routes ? null : def.cost || null, excavate: def.excavate || 0,
+                    targets, routes, reaches: true
                 }]);
                 at = trialCards.length - 1;
             }
             const trial = slots.slice();
-            const free = replaceOrder(trial, at).slice(0, copies - inDeck);
+            const free = replaceOrder(trialCards, trial, at).slice(0, copies - inDeck);
             free.forEach(i => { trial[i] = at; });
             for (let k = free.length; k < copies - inDeck; k++) trial.push(at);
-            const odds = openingOdds(trial, trialCards, reach.concat(trialCards.length > cards.length ? [null] : []), mulberry32(seed));
-            entry.uplift = round(100 * (odds - without), 1);
+            const odds = openingOdds(trial, trialCards, reach.concat(trialCards.length > cs.length ? [null] : []), mulberry32(seed));
+            entry.uplift = round(100 * (odds - base), 1);
             entry.with = round(odds, 3);
         }
-        searchers.push(entry);
+        return entry;
+    };
+    const searcherEntries = [];
+    for (const def of searchers.values()) {
+        const entry = trySearcher(def, cards, searchers, without);
+        if (entry) searcherEntries.push(entry);
     }
-    searchers.sort((a, b) => b.uplift - a.uplift || a.name.localeCompare(b.name));
-    const best = searchers.find(s => s.uplift > 0);
+    searcherEntries.sort((a, b) => b.uplift - a.uplift || a.name.localeCompare(b.name));
+
+    // Searchers waiting for review on the admin page, where the engine found a route in this list. One the
+    // list already runs is scored as a searcher, against the list's odds with it counted that way.
+    const candidateEntries = [];
+    for (const def of candidatesFor(file)) {
+        let cs = cards, map = searchers, base = without;
+        if (cards.some(c => c.name === def.name)) {
+            map = new Map(searchers).set(def.name, def);
+            cs = DeckList.markStarters(deck, entries, records, map).cards;
+            base = openingOdds(slots, cs, reach, mulberry32(seed));
+        }
+        const entry = trySearcher(def, cs, map, base);
+        if (entry) candidateEntries.push(Object.assign({ passcode: def.passcode }, entry));
+    }
+
+    const best = searcherEntries.find(s => s.uplift > 0);
 
     return {
         summary: {
@@ -417,7 +486,12 @@ function scoreDeck(file, deck, list, records, banMap) {
         },
         // Starters, plus generic searchers in the list that can fetch one
         starters: cards.filter(c => c.starter || (c.searcher && c.reaches)).map(c => ({ name: c.name, passcode: c.passcode, kind: c.kind, count: c.count, source: c.searcher ? 'searcher' : c.source })),
-        searchers,
+        searchers: searcherEntries,
+        // The staples the engine tried in this list: for these, what it offered decides. Their routes here are
+        // what the test deck's hand report reads (DeckList.withScoreRoutes), not the whole routes file
+        searchersChecked: [...searchers.values()].filter(d => Array.isArray(d.routes)).map(d => d.name).sort(),
+        searcherRoutes: Object.fromEntries([...searchers.values()].filter(d => Array.isArray(d.routes) && d.routes.length).map(d => [d.name, d.routes])),
+        candidates: candidateEntries,
         removed: cards.filter(c => c.source === 'removed').map(c => c.name),
         // Shown as "Corrected by hand" only when the correction changed a starter
         note: corrected ? (deck.smallWorld && deck.smallWorld.note) || null : null,
@@ -458,6 +532,11 @@ async function main() {
     const packages = Object.assign({}, generated.packages, packagesFile.packages);
     const cache = readJson(path.join(DATA_DIR, 'cards-cache.json'));
     SEARCHERS = new Map(readJson(SEARCHERS_FILE).searchers.map(def => [def.name, def]));
+    ROUTES = fs.existsSync(ROUTES_FILE) ? readJson(ROUTES_FILE) : null;
+    if (!ROUTES) console.log(`  No ${path.relative(ROOT, ROUTES_FILE)} (scripts/probe-generic-searchers.mjs): every generic searcher goes by its rule.`);
+    CANDIDATES = fs.existsSync(CANDIDATES_FILE)
+        ? readJson(CANDIDATES_FILE).candidates.filter(c => !SEARCHERS.has(c.name)).map(c => ({ name: c.name, passcode: c.passcode, verb: c.verb, target: c.target }))
+        : [];
 
     const names = {};
     Object.entries(index).forEach(([key, file]) => { names[key] = file; });
@@ -512,14 +591,30 @@ async function main() {
     out.bands = BANDS.filter(b => Number.isFinite(b.min)).map(b => ({ label: b.label, min: b.min }));
     out.names = names;
 
+    // Pending candidates per test deck, for the admin page (an --only run keeps the other decks' results)
+    const reachBefore = fs.existsSync(REACH_FILE) && ONLY ? readJson(REACH_FILE) : { searchers: [] };
+    const reach = new Map();
+    for (const s of reachBefore.searchers || []) {
+        const keep = (s.decks || []).filter(d => !lists.has(d.file));
+        if (keep.length && CANDIDATES.some(c => Number(c.passcode) === Number(s.passcode))) reach.set(Number(s.passcode), { name: s.name, passcode: s.passcode, decks: keep });
+    }
+
     for (const [file, { deck, list }] of lists) {
         const result = scoreDeck(file, deck, list, records, banMap);
+        for (const c of result.candidates) {
+            const key = Number(c.passcode);
+            if (!reach.has(key)) reach.set(key, { name: c.name, passcode: key, decks: [] });
+            const { name: _n, passcode: _p, verb: _v, ...rest } = c;
+            reach.get(key).decks.push(Object.assign({ file, archetype: deck.archetype }, rest));
+        }
         const finderKey = [...finders.keys()].find(k => index[k] === file);
         const finder = finderKey ? finders.get(finderKey) : null;
         const body = Object.assign({ method: METHOD, file, hands: HANDS }, result.summary, {
             finder,
             starters: result.starters,
             searchers: result.searchers,
+            searchersChecked: result.searchersChecked.length ? result.searchersChecked : undefined,
+            searcherRoutes: Object.keys(result.searcherRoutes).length ? result.searcherRoutes : undefined,
             removed: result.removed,
             note: result.note,
             replaced: result.replaced,
@@ -535,6 +630,27 @@ async function main() {
     Object.keys(out.decks).forEach(file => { if (!Object.values(index).includes(file)) delete out.decks[file]; });
     out.decks = Object.fromEntries(Object.entries(out.decks).sort(([a], [b]) => a.localeCompare(b)));
     fs.writeFileSync(indexFile, JSON.stringify(out, null, 1) + '\n');
+
+    const reachOut = {
+        _about: 'Written by scripts/build-small-world-scores.js for the admin page (Generic Searchers): each searcher waiting for review, in the test decks where the engine found it can fetch something (scripts/data/generic-searcher-routes.json). Per candidate: probed (test decks tried), fetchesIn (decks where it fetched anything), then the decks it opens a starter in or reaches one in mid-combo, as in a Small World score file\'s "searchers": reaches (starters an opening can fetch), uplift (percentage points of opening hands with a starter, at the copies the TCG banlist allows), needs (what those openings need in hand, when more than the searcher), later (the first route that reaches a starter only from the field or the GY).',
+        method: METHOD,
+        // Every candidate the engine tried: probed (test decks it was tried in), fetchesIn (decks where it fetched anything)
+        searchers: CANDIDATES.map(c => {
+            const probed = ROUTES && (ROUTES.searchers || []).find(x => Number(x.passcode) === Number(c.passcode));
+            if (!probed) return null;
+            const own = reach.get(Number(c.passcode));
+            // Only what the admin page shows: the decks it opens a starter in, and those it reaches one in mid-combo
+            // (fetchesIn counts the rest)
+            const slim = d => d.reaches.length
+                ? { file: d.file, archetype: d.archetype, reaches: d.reaches, uplift: d.uplift, ...(d.needs ? { needs: d.needs } : {}) }
+                : d.later ? { file: d.file, archetype: d.archetype, reaches: [], uplift: 0, later: d.later.slice(0, 1) } : null;
+            return {
+                name: c.name, passcode: Number(c.passcode), probed: probed.probed, fetchesIn: Object.keys(probed.decks || {}).length,
+                decks: own ? own.decks.map(slim).filter(Boolean).sort((a, b) => b.uplift - a.uplift || a.file.localeCompare(b.file)) : []
+            };
+        }).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name))
+    };
+    fs.writeFileSync(REACH_FILE, JSON.stringify(reachOut, null, 1) + '\n');
 
     const rowsOut = [...lists.keys()].map(f => [f, out.decks[f]]).filter(([, s]) => s);
     const counts = {};

@@ -882,15 +882,22 @@ const CORE_PROC_SCRIPTS = [
     'cards_specific_functions.lua'
 ];
 
+// The core scripts, read once per process. The wasm binding keeps every duel's cardReader / scriptReader /
+// errorHandler in a map that destroyDuel never empties, so whatever those closures hold stays alive for good: a
+// fresh copy of these ~0.5 MB of scripts per duel ran a 10,000-duel run (scripts/probe-generic-searchers.mjs) out
+// of heap. Shared, a duel leaks only its small closures.
+let coreScriptMapShared = null;
+
 export async function createDuelInstance(options = {}) {
     const lib = await getCoreInstance();
 
     // Ensure core scripts are loaded into memory
-    const coreScriptMap = new Map();
-    for (const name of CORE_PROC_SCRIPTS) {
-        let content = await getScript(name);
-        coreScriptMap.set(name, content);
+    if (!coreScriptMapShared) {
+        const map = new Map();
+        for (const name of CORE_PROC_SCRIPTS) map.set(name, await getScript(name));
+        coreScriptMapShared = map;
     }
+    const coreScriptMap = coreScriptMapShared;
 
     const duel = lib.createDuel({
         flags: options.flags || OcgDuelMode.MODE_MR5,

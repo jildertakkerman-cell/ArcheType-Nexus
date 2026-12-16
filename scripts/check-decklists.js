@@ -15,7 +15,10 @@
 //            deck size, another archetype's card that isn't in "allow"
 //   review   a card the banlist now cuts, a combo card the list doesn't run,
 //            a card of the archetype released in the TCG after "reviewed"
-//   warnings an "allow"/"exclude" entry the list doesn't use, a Forbidden combo card
+//   warnings an "allow"/"exclude"/"skipCombos" entry the list doesn't use, a Forbidden combo card
+//
+// "skipCombos" (combo key -> reason) leaves a linked combo line of another build out of
+// the combo-card check, e.g. a Dark Magician build on the Light and Darkness Ritual page.
 
 const fs = require('fs');
 const path = require('path');
@@ -115,11 +118,14 @@ async function lookupArchetype(pattern) {
     });
 }
 
-// Opponent cards (p2-…), tokens and placeholders aren't deck cards.
-function comboCardNames(file) {
+// Opponent cards (p2-…), tokens and placeholders aren't deck cards. Lines in `skip` (a list's
+// "skipCombos") are left out; `seen` collects every combo key the file has.
+function comboCardNames(file, skip = new Set(), seen = new Set()) {
     const json = readJson(path.join(DATA_DIR, file));
     const names = new Set();
-    Object.values(json.combos || {}).forEach(combo => {
+    Object.entries(json.combos || {}).forEach(([key, combo]) => {
+        seen.add(key);
+        if (skip.has(key)) return;
         (Array.isArray(combo.cards) ? combo.cards : Object.values(combo.cards || {})).forEach(card => {
             const name = typeof card === 'string' ? card : card && card.name;
             const id = String((card && card.id) || '');
@@ -262,15 +268,21 @@ async function run() {
         });
 
         // Every card the page's combos use should be in the list. A Forbidden one can't
-        // be, so that's for the combo's own TCG heads-up, not the list.
+        // be, so that's for the combo's own TCG heads-up, not the list. A line of another
+        // build (a second engine the pure list leaves out) goes in "skipCombos": key -> reason.
+        const skipCombos = new Set(Object.keys(deck.skipCombos || {}));
+        const comboKeys = new Set();
         (deck.combos || []).forEach(comboFile => {
             let names;
-            try { names = comboCardNames(comboFile); } catch (error) { warnings.push(`Couldn't read ${comboFile}: ${error.message}`); return; }
+            try { names = comboCardNames(comboFile, skipCombos, comboKeys); } catch (error) { warnings.push(`Couldn't read ${comboFile}: ${error.message}`); return; }
             const missing = names.filter(n => !listed.has(n.toLowerCase()));
             const forbidden = missing.filter(n => DeckList.banStatus(n, banMap) === 'Forbidden');
             const runnable = missing.filter(n => !forbidden.includes(n));
             if (runnable.length) review.push(`Combos in ${comboFile} use cards the list doesn't run: ${runnable.join(', ')}.`);
             if (forbidden.length) warnings.push(`Combos in ${comboFile} use Forbidden cards no list can run: ${forbidden.join(', ')}.`);
+        });
+        if (comboKeys.size) skipCombos.forEach(key => {
+            if (!comboKeys.has(key)) warnings.push(`"skipCombos" names ${key}, but the linked combo files have no such line.`);
         });
 
         const count = zone => list[zone].reduce((s, e) => s + e.count, 0);

@@ -2051,12 +2051,15 @@
     // ------------------------------------------------------------------
     const GS_CANDIDATES_URL = '../assets/data/generic-searcher-candidates.json';
     const GS_LIST_URL = '../assets/data/generic-searchers.json';
+    // What the game engine found for each pending candidate (scripts/probe-generic-searchers.mjs) and how much it
+    // adds in each test deck where it fetches something (scripts/build-small-world-scores.js)
+    const GS_REACH_URL = '../assets/data/generic-searcher-reach.json';
     const GS_TABLE = 'genericsearcherreviews';
     const GS_TYPES = ['Aqua', 'Beast', 'Beast-Warrior', 'Cyberse', 'Dinosaur', 'Divine-Beast', 'Dragon', 'Fairy', 'Fiend', 'Fish',
         'Illusion', 'Insect', 'Machine', 'Plant', 'Psychic', 'Pyro', 'Reptile', 'Rock', 'Sea Serpent', 'Spellcaster', 'Thunder',
         'Warrior', 'Winged Beast', 'Wyrm', 'Zombie'];
     const GS_ATTRIBUTES = ['LIGHT', 'DARK', 'EARTH', 'WATER', 'FIRE', 'WIND', 'DIVINE'];
-    const searcherState = { requested: false, candidates: [], listed: [], reviews: [], tableMissing: false };
+    const searcherState = { requested: false, candidates: [], listed: [], reviews: [], tableMissing: false, engine: new Map() };
     const esc = s => window.escapeHtml(String(s == null ? '' : s));
 
     // "Adds a Level 4 or lower Warrior from the Deck." (same wording as find-generic-searchers.js)
@@ -2101,13 +2104,16 @@
         const pending = document.getElementById('tab-searchers-pending');
         if (pending) pending.innerHTML = '<div class="empty-state"><i class="fas fa-spinner fa-spin"></i>Loading candidates…</div>';
         try {
-            const [candRes, listRes] = await Promise.all([
+            const optional = url => fetch(url, { cache: 'no-cache' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
+            const [candRes, listRes, reach] = await Promise.all([
                 fetch(GS_CANDIDATES_URL, { cache: 'no-cache' }),
                 fetch(GS_LIST_URL, { cache: 'no-cache' }),
+                optional(GS_REACH_URL)
             ]);
             if (!candRes.ok) throw new Error(`generic-searcher-candidates.json: ${candRes.status}`);
             searcherState.candidates = (await candRes.json()).candidates || [];
             searcherState.listed = listRes.ok ? ((await listRes.json()).searchers || []) : [];
+            searcherState.engine = new Map(((reach && reach.searchers) || []).map(x => [Number(x.passcode), x]));
         } catch (error) {
             searcherState.requested = false;
             if (pending) pending.innerHTML = `<div class="empty-state"><i class="fas fa-exclamation-triangle"></i>Couldn't load the candidates (${esc(error.message)}).</div>`;
@@ -2193,10 +2199,55 @@
         if (preview) preview.innerHTML = error ? `<span style="color:#f87171;">${esc(error)}</span>` : `Saves as: <b>${esc(gsDescribe(rule.verb, rule.target))}</b>`;
     };
 
+    // What a route needs first, in words: "with Harpie Lady or Harpie Dancer in hand"
+    function gsNeedsText(needs) {
+        const where = { hand: 'in hand', summon: '', field: 'on the field', gy: 'in the GY' };
+        return [...new Set((needs || []).map(n => {
+            if (n.use === 'self-gy') return 'from the GY';
+            if (n.anyMonster) return n.use === 'summon' ? 'after a Normal Summon of any of its monsters' : 'with any monster in hand';
+            const sets = (n.with || []).map(set => set.join(' and '));
+            const names = sets.length > 3 ? `${sets.slice(0, 3).join(', ')} or ${sets.length - 3} more` : sets.join(' or ');
+            if (n.use === 'summon') return `after a Normal Summon of ${names}`;
+            return names ? `with ${names} ${where[n.use] || ''}`.trim() : `with cards ${where[n.use] || ''}`.trim();
+        }))].join('; ');
+    }
+
+    // The engine's findings for a candidate: in how many test decks it fetches anything, where it opens a
+    // starter (with the gain and what it needs), and where it reaches one only mid-combo
+    function gsEngineHtml(c) {
+        const probed = searcherState.engine.get(Number(c.passcode));
+        if (!probed) {
+            return `<div class="gs-engine gs-engine-none"><i class="fas fa-microchip"></i> Not checked in the game engine yet: the weekly run does it.</div>`;
+        }
+        const fetchIn = probed.fetchesIn || 0;
+        const decks = probed.decks || [];
+        const opens = decks.filter(d => (d.reaches || []).length);
+        const later = decks.filter(d => !(d.reaches || []).length && (d.later || []).length);
+        const head = fetchIn
+            ? `Fetches in <strong>${fetchIn}</strong> of ${probed.probed} test deck${probed.probed === 1 ? '' : 's'} tried · opens a starter in <strong>${opens.length}</strong>`
+            : `Found no turn-one way to fetch anything in the ${probed.probed} test deck${probed.probed === 1 ? '' : 's'} tried`;
+        const row = d => {
+            const needs = gsNeedsText(d.needs);
+            const reach = d.reaches.slice(0, 3).join(', ') + (d.reaches.length > 3 ? ` +${d.reaches.length - 3}` : '');
+            return `<li><b>${esc(d.archetype || d.file)}</b> <span class="gs-up">${d.uplift > 0 ? '+' : ''}${esc(d.uplift)} pts</span> · ${esc(reach)}${needs ? ` · <span class="gs-needs">${esc(needs)}</span>` : ''}</li>`;
+        };
+        const laterText = later.slice(0, 4).map(d => `${d.archetype || d.file} (${(d.later[0].reaches || []).slice(0, 2).join(', ')}, ${gsNeedsText([d.later[0]])})`).join('; ');
+        return `
+            <div class="gs-engine">
+                <div class="gs-engine-head"><i class="fas fa-microchip"></i> Engine check: ${head}</div>
+                ${opens.length ? `<ul class="gs-engine-decks">${opens.slice(0, 6).map(row).join('')}</ul>${opens.length > 6 ? `<div class="gs-engine-more">and ${opens.length - 6} more test decks</div>` : ''}` : ''}
+                ${later.length ? `<div class="gs-engine-more">Only mid-combo in ${later.length}: ${esc(laterText)}${later.length > 4 ? ' …' : ''}</div>` : ''}
+            </div>`;
+    }
+
+    // Whether the engine found a turn-one opening with a starter for a candidate in some test deck
+    const gsDecksOf = c => (searcherState.engine.get(Number(c.passcode)) || {}).decks || [];
+    const gsOpensSomewhere = c => gsDecksOf(c).some(d => (d.reaches || []).length);
+
     function gsCandidateCard(c) {
         const reach = c.reaches
-            ? `Reaches a starter in <strong>${c.reaches}</strong> test deck${c.reaches === 1 ? '' : 's'}: ${esc(c.reachesIn.slice(0, 4).join(', '))}${c.reaches > 4 ? ` and ${c.reaches - 4} more` : ''}`
-            : 'Reaches no starter in any test deck yet';
+            ? `By its rule: reaches a starter in <strong>${c.reaches}</strong> test deck${c.reaches === 1 ? '' : 's'}: ${esc(c.reachesIn.slice(0, 4).join(', '))}${c.reaches > 4 ? ` and ${c.reaches - 4} more` : ''}`
+            : 'By its rule: reaches no starter in any test deck yet';
         const disabled = searcherState.tableMissing ? ' disabled title="Run scripts/sql/013_generic_searcher_reviews.sql first"' : '';
         return `
             <div class="combo-admin-card" id="gs-card-${c.passcode}">
@@ -2208,6 +2259,7 @@
                         <div class="gs-text">${gsHighlight(c.text || '', c.sentence || '')}</div>
                     </div>
                 </div>
+                ${gsEngineHtml(c)}
                 ${gsRuleEditor(c)}
                 <div class="action-row">
                     <button class="btn-approve" onclick="gsDecide(${c.passcode}, 'approved')"${disabled}><i class="fas fa-check"></i> Approve</button>
@@ -2238,19 +2290,29 @@
         const pending = candidates.filter(c => !reviewed.has(Number(c.passcode)));
         const plain = pending.filter(c => !c.conditional);
         const conditional = pending.filter(c => c.conditional);
+        // Conditional ones the engine found an opening for come first, open; the rest stay folded
+        const conditionalOpens = conditional.filter(gsOpensSomewhere)
+            .sort((a, b) => gsDecksOf(b).filter(d => d.reaches.length).length - gsDecksOf(a).filter(d => d.reaches.length).length);
+        const conditionalRest = conditional.filter(c => !gsOpensSomewhere(c));
         const notice = tableMissing
             ? `<div class="gs-notice"><i class="fas fa-database" style="margin-right:0.4rem;"></i>The decisions table doesn't exist yet. Run <code>scripts/sql/013_generic_searcher_reviews.sql</code> once in the Supabase SQL editor; until then you can look through the candidates but not approve or reject them.</div>`
             : '';
-        const intro = `<p class="gs-intro">Spells that fetch a card by Type, Attribute, Level or kind, found in the card database every week. Check that the rule matches the highlighted text, correct it if needed, then approve: the next weekly run adds it to the card browser's "Generic searchers" strip and scores it in every test deck.</p>`;
+        const intro = `<p class="gs-intro">Spells that fetch a card by Type, Attribute, Level or kind, found in the card database every week. Check that the rule matches the highlighted text, correct it if needed, then approve: the next weekly run adds it to the card browser's "Generic searchers" strip and scores it in every test deck.</p>
+            <p class="gs-intro">Every candidate is also played out in the game engine (ocgcore) against each test deck, from a turn-one hand, with its real costs, conditions and targets. Where the engine has tried a searcher, what it found decides which decks it fits and what each opening needs (a card to pay with or reveal, a monster to Normal Summon first): the rule then only names it, and finds the cards it can fetch outside the test decks.</p>`;
 
         const pendingEl = document.getElementById('tab-searchers-pending');
         if (pendingEl) {
             pendingEl.innerHTML = notice + intro + (pending.length ? `
                 ${plain.map(gsCandidateCard).join('') || '<div class="empty-state"><i class="fas fa-inbox"></i>No clean candidates</div>'}
-                ${conditional.length ? `
+                ${conditionalOpens.length ? `
+                <details class="gs-group" open>
+                    <summary>${conditionalOpens.length} with a condition or cost that the engine found an opening for <span>· see what each needs</span></summary>
+                    ${conditionalOpens.map(gsCandidateCard).join('')}
+                </details>` : ''}
+                ${conditionalRest.length ? `
                 <details class="gs-group">
-                    <summary>${conditional.length} with a condition, cost or limit around the fetch <span>· check the highlighted text before approving</span></summary>
-                    ${conditional.map(gsCandidateCard).join('')}
+                    <summary>${conditionalRest.length} with a condition, cost or limit, and no opening with a starter in any test deck <span>· likely rejects</span></summary>
+                    ${conditionalRest.map(gsCandidateCard).join('')}
                 </details>` : ''}`
                 : '<div class="empty-state"><i class="fas fa-inbox"></i>No pending candidates</div>');
         }

@@ -69,11 +69,16 @@ async function main() {
     const noData = names.filter(n => !records.get(n).rated);
     console.log(`${lists.length} test decks, ${names.length} cards looked up; ${noData.length} without data${noData.length ? `: ${noData.join(', ')}` : ''}.`);
 
-    const options = { searchers: readJson(DATA_DIR, 'generic-searchers.json').searchers, packages, lines: readJson(DATA_DIR, 'combo-openings.json').lines };
+    const searcherDefs = readJson(DATA_DIR, 'generic-searchers.json').searchers;
+    // The engine's routes per test deck (scripts/data/generic-searcher-routes.json; the browser reads the same
+    // routes from the deck's Small World score file)
+    const routesFile = path.join(__dirname, 'data', 'generic-searcher-routes.json');
+    const routes = fs.existsSync(routesFile) ? JSON.parse(fs.readFileSync(routesFile, 'utf8')) : null;
+    const options = { packages, lines: readJson(DATA_DIR, 'combo-openings.json').lines };
     const drift = [];
     let compared = 0;
     for (const { file, deck, list } of lists) {
-        const data = DeckList.handRoles(deck, list, records, options);
+        const data = DeckList.handRoles(deck, list, records, Object.assign({ searchers: DeckList.withRoutes(searcherDefs, routes, file) }, options));
         const scoreFile = path.join(DATA_DIR, 'small-world-scores', file);
         // The scores leave Small World out and play Pot of Prosperity's excavation out
         if (!fs.existsSync(scoreFile) || data.cards['Small World'] || data.cards['Pot of Prosperity']) continue;

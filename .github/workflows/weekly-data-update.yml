@@ -67,6 +67,14 @@ jobs:
       - name: Find Generic Searchers
         run: node scripts/find-generic-searchers.js
 
+      # Plays every generic searcher (listed and waiting for review) out in the duel engine against
+      # each test deck, from turn-one hands: what it can fetch, and what it needs first (a card to pay
+      # with or reveal, a monster to Normal Summon). Writes scripts/data/generic-searcher-routes.json,
+      # which the scores below go by; pairs whose deck and searcher didn't change come from
+      # scripts/data/searcher-probe-cache.json. A failure keeps last week's routes.
+      - name: Probe Generic Searchers
+        run: node --max-old-space-size=4096 scripts/probe-generic-searchers.mjs || echo "::warning::The generic searcher probe failed; the scores use last week's routes."
+
       # Rebuilds the card browser's Small World scores (assets/data/small-world-scores) from the
       # test decks just checked and the Supabase gameplay actions. The files carry no timestamps,
       # so they only change, and get committed below, when a result changes. If Supabase can't be

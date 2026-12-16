@@ -164,10 +164,10 @@ class UpdatesLoader {
 
         if (update.newCards && update.newCards.length > 0) {
             const cardBadges = update.newCards.map(name => {
-                // Escape double quotes for HTML attributes
-                const safeName = name.replace(/"/g, '&quot;');
-                // For JS string inside onclick: escape single quotes (JS string delimiter) AND double quotes (HTML attribute delimiter)
-                const safeJsName = name.replace(/'/g, "\\'").replace(/"/g, '&quot;');
+                // Escaped for HTML; the click handler reads the name back from data-card-name,
+                // so it never has to be escaped for a script inside an attribute.
+                const safeName = String(name).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
+                    .replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
                 // Interaction Logic:
                 // Universal: Click -> Popup
@@ -177,9 +177,9 @@ class UpdatesLoader {
                 const hoverAttrs = '';
 
                 // Click always calls showPopupByName
-                const clickAttr = `onclick="if(CardLoader.showPopupByName) CardLoader.showPopupByName('${safeJsName}', event)"`;
+                const clickAttr = `onclick="if(CardLoader.showPopupByName) CardLoader.showPopupByName(this.dataset.cardName, event)"`;
 
-                return `<span class="card-name-badge" data-card-name="${safeName}" ${clickAttr} style="cursor: pointer;">${name}</span>`;
+                return `<span class="card-name-badge" data-card-name="${safeName}" ${clickAttr} style="cursor: pointer;">${safeName}</span>`;
             }).join('');
 
             cardNamesHTML = `

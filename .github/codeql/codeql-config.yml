@@ -1,0 +1,32 @@
+# CodeQL settings for .github/workflows/security-scan.yml.
+# security-extended = the default security queries plus lower-precision ones
+# (more findings, a few more false positives). Dismiss those in the Security tab.
+name: ArcheType Nexus code scanning
+
+queries:
+  - uses: security-extended
+
+# Rules that describe what the Node data scripts are for (read files, fetch from
+# YGOProDeck/Supabase, write the results) rather than a weakness. The browser code
+# has no file system, so they can't fire there.
+query-filters:
+  - exclude:
+      id: js/file-system-race       # exists-then-read on our own data files
+  - exclude:
+      id: js/http-to-file-access    # API responses saved as data files
+  - exclude:
+      id: js/file-access-to-http    # data files sent to our own APIs
+
+# Data, not code: skipping these keeps the scan fast and the results about logic.
+# Everything Netlify serves (pages/, assets/js/, scratch/) is still scanned.
+paths-ignore:
+  - node_modules
+  - .venv
+  - assets/data                       # card DB, Lua card scripts, generated JSON
+  - assets/js/archive                 # old generated data snapshots
+  - assets/js/archetypes-data.js      # generated
+  - assets/js/archetypes-index.js     # generated
+  - assets/js/lore-reel-art.js        # generated
+  - assets/js/lore-reel-data.js       # story text keyed by page
+  - scripts/beginners-guide/tests     # test fixtures write temp files on purpose
+  - word                              # source .docx files

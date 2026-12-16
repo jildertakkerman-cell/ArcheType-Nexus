@@ -2630,7 +2630,7 @@ window.CardLoader = (function () {
         // Allow the materials to appear after a line-start OR after list bullets/markers
         // such as '-', '•', '*' (sometimes API or pages include bullets). This keeps
         // the removal conservative while catching common formatting.
-        const safePattern = new RegExp('(^|\\r?\\n)\\s*(?:[-•\*•\\u2022]\\s*)?' + escaped + '(?=\\s|$|\\r?\\n)', 'm');
+        const safePattern = new RegExp('(^|\\r?\\n)\\s*(?:[-•*\\u2022]\\s*)?' + escaped + '(?=\\s|$|\\r?\\n)', 'm');
         // Only perform the replacement when we can find it in the described safe location
         if (safePattern.test(description)) {
             return description.replace(safePattern, '$1').trim();
@@ -4959,7 +4959,8 @@ window.CardLoader = (function () {
 
     // The backdrop and the banlist can both ask for one archetype; share the request.
     // The database function matches names exactly, so the key keeps their case.
-    const supabaseArchetypePromises = {};
+    // A Map, so a page-supplied name like "__proto__" is just another key.
+    const supabaseArchetypePromises = new Map();
 
     /**
      * Fetch all cards for an archetype from Supabase
@@ -4968,13 +4969,13 @@ window.CardLoader = (function () {
      */
     function fetchArchetypeCardsFromSupabase(archetypeName) {
         const key = String(archetypeName);
-        if (!supabaseArchetypePromises[key]) {
-            supabaseArchetypePromises[key] = fetchArchetypeCardsFromSupabaseUncached(archetypeName).then(rows => {
-                if (rows === null) delete supabaseArchetypePromises[key];
+        if (!supabaseArchetypePromises.has(key)) {
+            supabaseArchetypePromises.set(key, fetchArchetypeCardsFromSupabaseUncached(archetypeName).then(rows => {
+                if (rows === null) supabaseArchetypePromises.delete(key);
                 return rows;
-            });
+            }));
         }
-        return supabaseArchetypePromises[key].then(rows => rows && rows.slice());
+        return supabaseArchetypePromises.get(key).then(rows => rows && rows.slice());
     }
 
     async function fetchArchetypeCardsFromSupabaseUncached(archetypeName) {

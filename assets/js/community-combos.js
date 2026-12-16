@@ -523,7 +523,10 @@ function _renderComboSteps(panel, simId, combo) {
             ? '<div id="' + imgId + '" style="flex-shrink:0;width:50px;height:72px;border-radius:4px;' +
               'border:1px solid rgba(255,255,255,0.12);background:#1e3a8a;' +
               'background-size:cover;background-position:center;cursor:pointer;" ' +
-              'onclick="window.CardLoader && window.CardLoader.showPopup(event, \'' + cardName.replace(/'/g, "\\'") + '\')"></div>'
+              // The name reaches the handler through an escaped data attribute: names can hold
+              // quotes, and replays are user uploads, so it never goes into the script itself.
+              'data-card-name="' + window.escapeHtml(cardName) + '" ' +
+              'onclick="window.CardLoader && window.CardLoader.showPopup(event, this.dataset.cardName)"></div>'
             : '';
 
         const arrow = i < steps.length - 1 && !isMarker(steps[i + 1])
