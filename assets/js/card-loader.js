@@ -54,6 +54,7 @@ window.CardLoader = (function () {
     const TCG_NAMES_URL = resolveAssetUrl('../data/tcg-card-names.json', '../assets/data/tcg-card-names.json');
     const DECKLIST_SCRIPT_URL = resolveAssetUrl('decklist.js', '../assets/js/decklist.js');
     const COUNTERS_SCRIPT_URL = resolveAssetUrl('side-counters.js', '../assets/js/side-counters.js');
+    const TOPS_SCRIPT_URL = resolveAssetUrl('tournament-tops.js', '../assets/js/tournament-tops.js');
 
     // Banlist format display names and icons
     // NOTE: Full class names must be spelled out for Tailwind to detect them at build time
@@ -4641,6 +4642,8 @@ window.CardLoader = (function () {
         // name, so it's the most universal hook to auto-apply the ambient backdrop
         // site-wide without needing per-page markup or script changes.
         initAmbientBackdrop(archetypeName);
+        // Same reason: the "Recent Tournament Tops" section (assets/js/tournament-tops.js).
+        mountTournamentTops(archetypeName);
 
         const container = document.getElementById(containerId);
 
@@ -4868,6 +4871,34 @@ window.CardLoader = (function () {
         const wrap = trigger.closest('.decks-menu-wrap');
         openDeckList(trigger.dataset.decklistOpen, wrap ? wrap.querySelector('.decks-menu-btn') : trigger);
     });
+
+    // ========================================
+    // RECENT TOURNAMENT TOPS (assets/js/tournament-tops.js)
+    // ========================================
+    // The section goes in before the banlist section. Its script loads once, in the background; for an
+    // archetype without a record on YGOProDeck it adds nothing (assets/data/tournament-tops/index.json).
+
+    let topsModulePromise = null;
+
+    function mountTournamentTops(archetypeName) {
+        if (!archetypeName) return;
+        if (!topsModulePromise) {
+            topsModulePromise = new Promise((resolve, reject) => {
+                const script = document.createElement('script');
+                script.src = TOPS_SCRIPT_URL;
+                script.async = true;
+                script.onload = () => resolve(window.TournamentTops);
+                script.onerror = () => {
+                    topsModulePromise = null;
+                    reject(new Error('tournament-tops.js failed to load'));
+                };
+                document.head.appendChild(script);
+            });
+        }
+        topsModulePromise
+            .then(tops => tops && tops.mount(archetypeName))
+            .catch(error => console.warn('[CardLoader] Tournament tops unavailable:', error));
+    }
 
     // ========================================
     // COUNTERS (assets/js/side-counters.js)
