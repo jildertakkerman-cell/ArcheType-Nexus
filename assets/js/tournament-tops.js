@@ -12,6 +12,9 @@
  * copies the classes of the page's own section headings; the rest picks a light or dark look from the page's
  * text color, and the page's heading color as its accent when that reads well. Pages style bare headings,
  * paragraphs, lists, tables and buttons, so the stylesheet sets everything it uses.
+ *
+ * The section can be collapsed to one line about the latest top. That choice is kept (localStorage "tt-collapsed")
+ * and applies on every deck page, except when a link points at the section itself (#tournament-tops).
  */
 window.TournamentTops = (function () {
     'use strict';
@@ -30,6 +33,9 @@ window.TournamentTops = (function () {
     const ART = 4;           // card pictures beside the featured top
     const BUILDS = 6;        // build bars; the rest are counted as "Other builds"
     const STATS_FROM = 3;    // tops needed before the stats card is worth showing
+
+    const COLLAPSED_KEY = 'tt-collapsed';
+    const chevron = '<svg class="tt-chev" aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 15 6-6 6 6"/></svg>';
 
     // Same as fileKey in scripts/build-tournament-tops.js: change both
     const fileKey = name => String(name).toLowerCase().replace(/\//g, '_').replace(/[^a-z0-9_]+/g, '-').replace(/^-+|-+$/g, '');
@@ -356,6 +362,35 @@ window.TournamentTops = (function () {
             </div>`;
     }
 
+    // ---- Collapsing ----
+
+    // The one line shown while the section is collapsed
+    function summaryHtml(data) {
+        if (data.state === 'tops') {
+            const top = data.tops[0];
+            return `Latest top: <b>${esc(top.deck)}</b>, ${esc(top.place)} at ${esc(top.event)}, ${esc(day(top.date, 'long'))}.`;
+        }
+        return `${esc(data.archetype)} cards are topping in other decks, ${esc(data.card.name)} most often.`;
+    }
+
+    const storedCollapsed = () => { try { return localStorage.getItem(COLLAPSED_KEY) === '1'; } catch (error) { return false; } };
+    function storeCollapsed(collapsed) {
+        try {
+            if (collapsed) localStorage.setItem(COLLAPSED_KEY, '1');
+            else localStorage.removeItem(COLLAPSED_KEY);
+        } catch (error) { /* private browsing: it just isn't remembered */ }
+    }
+
+    function setCollapsed(section, collapsed) {
+        const button = section.querySelector('[data-tt-collapse]');
+        section.classList.toggle('tt--collapsed', collapsed);
+        section.querySelector('.tt-body').hidden = collapsed;
+        section.querySelector('[data-tt-lede]').hidden = collapsed;
+        section.querySelector('[data-tt-summary]').hidden = !collapsed;
+        button.setAttribute('aria-expanded', String(!collapsed));
+        button.querySelector('span').textContent = collapsed ? 'Expand' : 'Collapse';
+    }
+
     // ---- Placement and the page's look ----
 
     // Right before the banlist section, else before the community combos
@@ -402,7 +437,9 @@ window.TournamentTops = (function () {
         if (heading) {
             const style = getComputedStyle(heading);
             section.style.setProperty('--tt-heading-font', style.fontFamily);
-            section.style.setProperty('--tt-align', /center/.test(style.textAlign) ? 'center' : 'left');
+            const centered = /center/.test(style.textAlign);
+            section.style.setProperty('--tt-align', centered ? 'center' : 'left');
+            section.style.setProperty('--tt-justify', centered ? 'center' : 'flex-start');
         }
     }
 
@@ -425,6 +462,13 @@ window.TournamentTops = (function () {
             const card = event.target.closest('[data-tt-card]');
             if (card) {
                 if (window.CardLoader && window.CardLoader.showPopupByName) window.CardLoader.showPopupByName(card.dataset.ttCard, event);
+                return;
+            }
+            const collapse = event.target.closest('[data-tt-collapse]');
+            if (collapse) {
+                const collapsed = collapse.getAttribute('aria-expanded') === 'true';
+                setCollapsed(section, collapsed);
+                storeCollapsed(collapsed);
                 return;
             }
             const toggle = event.target.closest('[data-tt-toggle]');
@@ -485,14 +529,23 @@ window.TournamentTops = (function () {
             const headingStyle = source && source.getAttribute('style') ? ` style="${esc(source.getAttribute('style'))}"` : '';
             section.innerHTML = `
                 <h2 id="${uid}-title" class="tt-title ${esc(headingClass)}"${headingStyle}>Recent Tournament Tops</h2>
-                <p class="tt-lede">TCG top cuts from YGOProDeck, newest first. Updated every Sunday.</p>
-                ${data.state === 'tops' ? topsBody(data, uid) : cardsBody(data)}`;
+                <div class="tt-head">
+                    <p class="tt-lede" data-tt-lede>TCG top cuts from YGOProDeck, newest first. Updated every Sunday.</p>
+                    <p class="tt-lede" data-tt-summary hidden>${summaryHtml(data)}</p>
+                    <button type="button" class="tt-btn tt-collapse" data-tt-collapse aria-expanded="true" aria-controls="${uid}-body">${chevron}<span>Collapse</span></button>
+                </div>
+                <div class="tt-body" id="${uid}-body">
+                    ${data.state === 'tops' ? topsBody(data, uid) : cardsBody(data)}
+                </div>`;
             before.parentNode.insertBefore(section, before);
             applyTheme(section);
             watchTheme(section);
             wire(section);
-            // The section arrives after the page has loaded, so a link to it (the updates feed) can't jump there itself
-            if (location.hash === '#tournament-tops') section.scrollIntoView();
+            // The section arrives after the page has loaded, so a link to it (the updates feed) can't jump there
+            // itself. Such a link opens it even if the reader collapsed it before.
+            const linked = location.hash === '#tournament-tops';
+            if (storedCollapsed() && !linked) setCollapsed(section, true);
+            if (linked) section.scrollIntoView();
         } catch (error) {
             mounted.delete(key);
             console.warn('[TournamentTops]', error);
