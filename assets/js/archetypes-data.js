@@ -2851,7 +2851,7 @@ const archetypes = [
     },
     {
         name: 'Graydle',
-        description: 'An AQUA/Water archetype of alien-like monsters that take control of opponent�s monsters when destroyed, featuring tentacles and toxic themes.',
+        description: 'An AQUA/Water archetype of alien-like monsters that take control of opponent\'s monsters when destroyed, featuring tentacles and toxic themes.',
         filepath: 'pages/Graydle Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
                             <defs>
@@ -22777,7 +22777,7 @@ const archetypes = [
     },
     {
         name: 'Melodious',
-        description: 'A LIGHT Fairy Fusion archetype focused on harmonious field control, powerful fusion monsters, and protection effects that lock down the opponent�s board.',
+        description: 'A LIGHT Fairy Fusion archetype focused on harmonious field control, powerful fusion monsters, and protection effects that lock down the opponent\'s board.',
         filepath: 'pages/Melodious Deck Analysis.html',
         icon: `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg">
     <defs>

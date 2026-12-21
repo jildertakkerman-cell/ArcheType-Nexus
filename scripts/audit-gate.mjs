@@ -77,22 +77,31 @@ if (showAll) {
     }
 }
 
+// From here on, set process.exitCode instead of calling process.exit(): the OSV
+// fetches leave sockets closing, and exiting under them aborts Node on Windows
+// ("Assertion failed: !(handle->flags & UV_HANDLE_CLOSING) ... async.c").
 if (errors.length) {
     const msg = `${tag} could not finish: ${errors.join('; ')}`;
-    if (policy.onError === 'block') fail(`${msg}. Commit blocked because onError is "block" in audit-policy.json.`);
-    console.warn(`${msg}. Run \`npm run audit:deps\` once you're back online.`);
+    if (policy.onError === 'block') {
+        console.error(`${msg}. Commit blocked because onError is "block" in audit-policy.json.`);
+        process.exitCode = 1;
+    } else {
+        console.warn(`${msg}. Run \`npm run audit:deps\` once you're back online.`);
+    }
 }
-if (blocking.length) process.exit(1);
+if (blocking.length) process.exitCode = 1;
 
-const counts = LEVELS.slice(1).reverse()
-    .map(l => [l, advisories.filter(a => a.severity === l).length])
-    .filter(([, n]) => n)
-    .map(([l, n]) => `${n} ${l}`);
-const extras = [
-    allowed.length && `${allowed.length} accepted`,
-    below.length && !showAll && 'details: npm run audit:deps -- --all',
-].filter(Boolean).join('; ');
-console.log(`${tag} OK (${counts.length ? counts.join(', ') : 'no known vulnerabilities'}${extras ? `; ${extras}` : ''}; blocking at ${policy.blockAt}+)`);
+if (!process.exitCode) {
+    const counts = LEVELS.slice(1).reverse()
+        .map(l => [l, advisories.filter(a => a.severity === l).length])
+        .filter(([, n]) => n)
+        .map(([l, n]) => `${n} ${l}`);
+    const extras = [
+        allowed.length && `${allowed.length} accepted`,
+        below.length && !showAll && 'details: npm run audit:deps -- --all',
+    ].filter(Boolean).join('; ');
+    console.log(`${tag} OK (${counts.length ? counts.join(', ') : 'no known vulnerabilities'}${extras ? `; ${extras}` : ''}; blocking at ${policy.blockAt}+)`);
+}
 
 // ---------------------------------------------------------------------------
 
