@@ -13,6 +13,10 @@
  * text color, and the page's heading color as its accent when that reads well. Pages style bare headings,
  * paragraphs, lists, tables and buttons, so the stylesheet sets everything it uses.
  *
+ * The featured top's list has the test deck's tools: 10,000 simulated opening hands, draw a hand, download the
+ * .ydk, copy the ydke link or the list as text. They are decklist.js's (attachTools). It loads, and reads the
+ * list's cards from the card database, when the reader gets near them.
+ *
  * The section can be collapsed to one line about the latest top. That choice is kept (localStorage "tt-collapsed")
  * and applies on every deck page, except when a link points at the section itself (#tournament-tops).
  */
@@ -101,6 +105,7 @@ window.TournamentTops = (function () {
     };
 
     const external = '<svg class="tt-ext" aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M8 7h9v9"/></svg>';
+    const icon = paths => `<svg aria-hidden="true" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${paths}</svg>`;
     const deckLink = top => top.path
         ? `<a href="${DECK_URL}${encodeURIComponent(top.path)}" target="_blank" rel="noopener noreferrer">${esc(top.deck)}</a>`
         : esc(top.deck);
@@ -156,6 +161,18 @@ window.TournamentTops = (function () {
             </div>`;
     }
 
+    // decklist.js runs these; data-dl-act names the tool
+    const TOOLS = [
+        ['hand', 'Draw a hand', 'Draw an opening hand from this list and see what it can do', '<rect x="3" y="7" width="10" height="14" rx="1.5"/><path d="m8 7 .6-2.6a1.5 1.5 0 0 1 1.8-1.1l7.8 1.8a1.5 1.5 0 0 1 1.1 1.8l-2.4 10.7a1.5 1.5 0 0 1-1.8 1.1L13 18"/>'],
+        ['ydk', 'Download .ydk', 'For EDOPro, YGO Omega or YGOProDeck’s deck builder', '<path d="M12 3v12M7 10l5 5 5-5M4 20h16"/>'],
+        ['ydke', 'Copy ydke link', 'Paste into EDOPro’s or YGO Omega’s deck editor', '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>'],
+        ['text', 'Copy as text', 'Card names and copies, by deck', '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>']
+    ];
+    const toolsHtml = () => `
+        <div class="tt-actions tt-tools" role="group" aria-label="Use this decklist" data-tt-tools>${TOOLS.map(([act, label, title, paths]) =>
+            `<button type="button" class="tt-btn" data-dl-act="${act}" title="${esc(title)}">${icon(paths)}<span>${label}</span></button>`).join('')}</div>
+        <p class="tt-status dl-status" role="status" aria-live="polite"></p>`;
+
     function compositionHtml(featured) {
         const main = featured.main || [];
         const total = copies(main);
@@ -209,8 +226,11 @@ window.TournamentTops = (function () {
                         <dl class="tt-facts">${facts}</dl>
                         ${featured ? compositionHtml(featured) : ''}
                         <div class="tt-actions">${actions}</div>
+                        ${featured && copies(featured.main || []) ? toolsHtml() : ''}
                     </div>
                 </div>
+                ${featured && copies(featured.main || []) ? '<div class="tt-odds dl-root"><div class="dl-odds" aria-busy="true"><p class="dl-hand-note">Simulating opening hands…</p></div></div>' : ''}
+                <div class="tt-hand dl-root" data-tt-hand></div>
                 ${featured ? decklistHtml(featured, `${uid}-list`) : ''}
             </article>`;
     }
@@ -454,9 +474,80 @@ window.TournamentTops = (function () {
         [document.documentElement, document.body].forEach(el => el && observer.observe(el, { attributes: true, attributeFilter: ['class', 'data-theme', 'style'] }));
     }
 
+    // ---- The featured list's tools (decklist.js) ----
+
+    // Loads decklist.js and hands it the featured list; its own click listener then runs the buttons
+    async function attachListTools(box, data) {
+        if (!window.CardLoader || !window.CardLoader.loadDeckListModule) throw new Error('card-loader.js has no loadDeckListModule');
+        const deckList = await window.CardLoader.loadDeckListModule();
+        const top = data.tops[0];
+        const featured = data.featured;
+        const entries = cards => (cards || []).map(c => ({ name: c[0], count: c[1] }));
+        const passcode = new Map([...featured.main, ...(featured.extra || []), ...(featured.side || [])].map(c => [c[0], c[2]]));
+        const list = { main: entries(featured.main), extra: entries(featured.extra), side: entries(featured.side) };
+        const result = `${top.place}, ${top.event}, ${day(top.date, 'long')}`;
+        box.querySelector('[data-tt-hand]').innerHTML = deckList.handPanelHtml({ button: 'tt-btn', closable: true });
+        return deckList.attachTools(box, {
+            list,
+            groups: KINDS.map(([kind, label]) => ({ label, entries: entries(featured.main.filter(c => c[3] === kind)) })),
+            idOf: name => passcode.get(name),
+            title: `${top.deck} (${result})`,
+            author: top.player || 'ArcheType Nexus',
+            file: `${top.deck} ${top.date}`,
+            textTitle: `${top.deck}${top.player ? ` by ${top.player}` : ''}\n${result}`,
+            handKey: `tt-${fileKey(data.archetype)}-hand`,
+            loadRoles: () => deckList.loadTournamentRoles(featured.groups, list, featured.routes)
+        });
+    }
+
+    function wireTools(section, data) {
+        const row = section.querySelector('[data-tt-tools]');
+        if (!row) return;
+        const box = row.closest('.tt-featured');
+        let attached = false;
+        let attaching = null;
+        const attach = () => {
+            if (!attaching) {
+                attaching = attachListTools(box, data).then(tools => {
+                    attached = true;
+                    tools.loadRoles(); // fills the simulated hands
+                    return tools;
+                });
+                attaching.catch(error => {
+                    attaching = null; // the next click tries again
+                    console.warn('[TournamentTops]', error);
+                    const odds = box.querySelector('.dl-odds');
+                    odds.innerHTML = '<p class="dl-hand-note">The deck tools didn’t load, so the opening hands couldn’t be simulated. Draw a hand to retry.</p>';
+                    odds.removeAttribute('aria-busy');
+                });
+            }
+            return attaching;
+        };
+        // Near the screen, not on every page view: the simulated hands read the card database. It also has the
+        // tools ready before a click; a browser may refuse to copy when a download comes between the two.
+        if ('IntersectionObserver' in window) {
+            const observer = new IntersectionObserver(seen => {
+                if (!seen.some(entry => entry.isIntersecting)) return;
+                observer.disconnect();
+                attach().catch(() => {});
+            }, { rootMargin: '300px 0px' });
+            observer.observe(row);
+        } else {
+            attach().catch(() => {});
+        }
+        row.addEventListener('click', event => {
+            const button = event.target.closest('[data-dl-act]');
+            if (!button || attached) return; // attached: decklist.js's listener on the box takes it
+            attach().then(tools => tools.run(button.dataset.dlAct)).catch(() => {
+                box.querySelector('.tt-status').textContent = 'The deck tools didn’t load. Check your connection and try again.';
+            });
+        });
+    }
+
     // ---- Events ----
 
-    function wire(section) {
+    function wire(section, data) {
+        wireTools(section, data);
         section.addEventListener('error', onPictureError, true);
         section.addEventListener('click', event => {
             const card = event.target.closest('[data-tt-card]');
@@ -540,7 +631,7 @@ window.TournamentTops = (function () {
             before.parentNode.insertBefore(section, before);
             applyTheme(section);
             watchTheme(section);
-            wire(section);
+            wire(section, data);
             // The section arrives after the page has loaded, so a link to it (the updates feed) can't jump there
             // itself. Such a link opens it even if the reader collapsed it before.
             const linked = location.hash === '#tournament-tops';

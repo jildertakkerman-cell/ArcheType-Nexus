@@ -104,6 +104,13 @@ jobs:
       - name: Build Tournament Tops
         run: node scripts/build-tournament-tops.js
 
+      # Plays the generic searchers of each featured tournament list out in the duel engine, as "Probe
+      # Generic Searchers" does for the test decks, for the opening hands in that section. Adds what they
+      # fetch to the list's own file (featured.routes); a list that didn't change isn't run again. After a
+      # failure, lists seen before keep their routes and a new list's searchers go by their Type/Level rules.
+      - name: Probe Tournament Lists
+        run: node --max-old-space-size=4096 scripts/probe-generic-searchers.mjs --tops || echo "::warning::The tournament list probe failed; new lists' searchers go by their rules this week."
+
       # Validates all curated JSON combos (assets/data/combos/*.json) and HTML written
       # combo walkthroughs (pages/*.html) against the headless OCGCore engine, then
       # rebuilds the unified audit report (assets/data/combos/engine-audit-report.json).

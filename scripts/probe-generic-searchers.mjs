@@ -11,6 +11,8 @@
 //   node scripts/probe-generic-searchers.mjs --all-decks             no Type/Attribute pre-filter
 //   node scripts/probe-generic-searchers.mjs --verbose               every probe's log
 //   node scripts/probe-generic-searchers.mjs --check-hands=10        check the routes against 10 real hands per pair
+//   node scripts/probe-generic-searchers.mjs --tops                  the featured tournament lists instead (see below);
+//                                                                    takes --only, --fresh, --verbose and --check-hands
 //
 // Searchers: assets/data/generic-searchers.json (the ones on the site, except Pot of Prosperity, which excavates)
 // and assets/data/generic-searcher-candidates.json (waiting for review on the admin page).
@@ -35,6 +37,12 @@
 //     `with` lists the card sets that enable the route (any one set will do); names are the test deck's own.
 //   scripts/data/searcher-probe-cache.json     per searcher, its script hash and the hash of each deck it was tried
 //                                              in, so a pair whose searcher and deck are unchanged isn't run again
+// --tops: the featured list of every archetype with a tournament top (assets/data/tournament-tops), for the opening
+// hands in the page's "Recent Tournament Tops" section. Only the searchers on the site that the list runs are tried,
+// without the pre-filter. The result goes into the archetype's own file:
+//   featured.routes  { searcher: routes as above, [] when it fetches nothing in this list }
+//   featured.probed  a hash of the list, its searchers and their scripts; while it matches, the list isn't run again
+// A searcher the engine couldn't run stays out of routes (the page then goes by its rule) and is tried again next time.
 // Type/Attribute pre-filter: a deck is only probed when its Main Deck (and Extra Deck, for a card whose text names
 // the Extra Deck) holds a card of the Type, Attribute and frame the searcher's rule names (Level left out, since a
 // fetch can depend on another card's Level). It only skips; the engine decides every fit.
@@ -49,6 +57,7 @@ import { getCardByCode, getCardByName, resolveCardAsync, inCardsDb } from './lib
 
 const require = createRequire(import.meta.url);
 const DeckList = require('../assets/js/decklist.js');
+const { format: formatTops } = require('./lib/tournament-tops-format.js');
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(__dirname, '..');
@@ -59,6 +68,7 @@ const CANDIDATES_FILE = path.join(DATA_DIR, 'generic-searcher-candidates.json');
 const ROUTES_FILE = path.join(ROOT, 'scripts', 'data', 'generic-searcher-routes.json');
 const CACHE_FILE = path.join(ROOT, 'scripts', 'data', 'searcher-probe-cache.json');
 const SCRIPT_DIR = path.join(DATA_DIR, 'cardscripts');
+const TOPS_DIR = path.join(DATA_DIR, 'tournament-tops');
 
 // Bump to run every pair again (a change to the probe or to this file's route rules)
 const METHOD = 'probe-2026-12-16.2'; // .2: only the searcher's own chain link counts
@@ -78,6 +88,7 @@ const ONLY_SEARCHER = arg('searcher', '') ? arg('searcher', '').toLowerCase() : 
 const FRESH = flag('fresh');
 const ALL_DECKS = flag('all-decks');
 const VERBOSE = flag('verbose');
+const TOPS = flag('tops');
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const sha = s => crypto.createHash('sha1').update(s).digest('hex').slice(0, 12);
@@ -143,6 +154,18 @@ function loadSearchers() {
     return all;
 }
 
+// The featured tournament lists: { file, path, data, list }
+function loadTops() {
+    return fs.readdirSync(TOPS_DIR).filter(f => f.endsWith('.json') && f !== 'index.json').sort()
+        .filter(f => !ONLY || ONLY.includes(f.toLowerCase()) || ONLY.includes(f.replace(/\.json$/, '').toLowerCase()))
+        .map(f => ({ file: f, path: path.join(TOPS_DIR, f), data: readJson(path.join(TOPS_DIR, f)) }))
+        .filter(t => t.data.featured && (t.data.featured.main || []).length)
+        .map(t => {
+            const rows = cards => (cards || []).map(c => ({ name: c[0], count: c[1], code: Number(c[2]) }));
+            return { ...t, list: { main: rows(t.data.featured.main), extra: rows(t.data.featured.extra) } };
+        });
+}
+
 function loadDecks() {
     const index = readJson(path.join(DECK_DIR, 'index.json'));
     const packagesFile = readJson(path.join(DECK_DIR, 'packages.json'));
@@ -175,7 +198,8 @@ async function deckCodes(list) {
     const expand = async rows => {
         const out = [];
         for (const e of rows) {
-            const code = await codeOf(e.name);
+            // A tournament list has its passcodes; a test deck only names
+            const code = e.code && inCardsDb(e.code) ? e.code : await codeOf(e.name);
             if (!code) { unknown.push(e.name); continue; }
             if (!nameOf.has(code)) nameOf.set(code, e.name);
             for (let i = 0; i < e.count; i++) out.push(code);
@@ -347,6 +371,73 @@ function scriptHash(searcher) {
     return sha([METHOD, code, read(code), card?.alias ? read(card.alias) : '', JSON.stringify(searcher.target || null)].join('\n'));
 }
 
+// The searcher's card in the duel engine, or null. A card newer than cards.cdb (a pre-release passcode): the site's
+// card table has it, and resolveCardAsync caches it into cards.cdb; else its TCG name may already be there under
+// another code (the results keep the listed passcode; `engineCode` is the one the duel uses).
+async function engineCard(s) {
+    s.engineCode = s.passcode;
+    if (!inCardsDb(s.engineCode)) {
+        try { await resolveCardAsync(s.engineCode); } catch { /* not in the card table either */ }
+        if (!inCardsDb(s.engineCode)) {
+            const byName = await codeOf(s.name);
+            if (byName) s.engineCode = byName;
+        }
+    }
+    const card = inCardsDb(s.engineCode) ? getCardByCode(s.engineCode) : null;
+    if (!card) console.warn(`  ${s.name}: passcode ${s.passcode} not in cards.cdb or the card table, skipped`);
+    return card;
+}
+
+const listHash = codes => sha([...codes.main].sort((a, b) => a - b).join(',') + '|' + [...codes.extra].sort((a, b) => a - b).join(','));
+
+async function mainTops() {
+    const byName = new Map();
+    for (const s of loadSearchers().filter(x => x.status === 'listed')) if (await engineCard(s)) byName.set(s.name, s);
+    const tops = loadTops();
+    const started = Date.now();
+    const done = new Map(); // one list can be featured on several pages ("Tri-Brigade Toon")
+    let ran = 0, reused = 0, written = 0, withSearchers = 0;
+    for (const t of tops) {
+        const { probed, routes: oldRoutes, ...featured } = t.data.featured;
+        const searchers = t.list.main.map(e => byName.get(e.name)).filter(Boolean);
+        let result = {};
+        if (searchers.length) {
+            withSearchers++;
+            const codes = await deckCodes(t.list);
+            if (codes.unknown.length) console.log(`  ${t.file}: not in cards.cdb: ${codes.unknown.join(', ')}`);
+            const hash = sha([listHash(codes), ...searchers.map(s => `${s.name}:${scriptHash(s)}`).sort()].join('\n'));
+            if (!FRESH && probed === hash && oldRoutes) {
+                result = { probed, routes: oldRoutes };
+                reused++;
+            } else if (done.has(hash)) {
+                result = done.get(hash);
+            } else {
+                const routes = {};
+                let failed = false;
+                for (const s of searchers) {
+                    try {
+                        routes[s.name] = mergeRoutes(await probePair(s, codes), codes.nameOf);
+                        ran++;
+                    } catch (err) {
+                        failed = true;
+                        console.warn(`  ${s.name} / ${t.file}: ${err.message}`);
+                    }
+                }
+                result = failed ? { routes } : { probed: hash, routes };
+                done.set(hash, result);
+                console.log(`  ${t.file}: ${Object.entries(routes).map(([n, r]) => `${n} (${r.length ? [...new Set(r.map(x => x.use || 'alone'))].join(', ') : 'fetches nothing'})`).join('; ')}`);
+            }
+        }
+        t.data.featured = { ...featured, ...result };
+        const text = formatTops(t.data);
+        if (fs.readFileSync(t.path, 'utf8').replace(/\r\n/g, '\n') !== text) {
+            fs.writeFileSync(t.path, text);
+            written++;
+        }
+    }
+    console.log(`Done in ${((Date.now() - started) / 1000).toFixed(0)}s: ${tops.length} featured list(s), ${withSearchers} with a generic searcher; ${ran} pair(s) probed (${probes} duels), ${reused} list(s) unchanged, ${written} file(s) written.`);
+}
+
 async function main() {
     const searchers = loadSearchers();
     const decks = loadDecks();
@@ -368,8 +459,7 @@ async function main() {
     for (const d of decks) {
         const codes = await deckCodes(d.list);
         if (codes.unknown.length) console.log(`  ${d.file}: not in cards.cdb: ${codes.unknown.slice(0, 6).join(', ')}${codes.unknown.length > 6 ? ', ...' : ''}`);
-        const hash = sha([...codes.main].sort((a, b) => a - b).join(',') + '|' + [...codes.extra].sort((a, b) => a - b).join(','));
-        deckData.push({ file: d.file, ...codes, hash });
+        deckData.push({ file: d.file, ...codes, hash: listHash(codes) });
     }
 
     const out = [];
@@ -378,22 +468,7 @@ async function main() {
     let reused = 0;
     let skipped = 0;
     for (const s of searchers) {
-        // A card newer than cards.cdb (a pre-release passcode): the site's card table has it, and
-        // resolveCardAsync caches it into cards.cdb; else its TCG name may already be there under another code
-        // (the results keep the listed passcode; `engineCode` is the one the duel uses)
-        s.engineCode = s.passcode;
-        if (!inCardsDb(s.engineCode)) {
-            try { await resolveCardAsync(s.engineCode); } catch { /* not in the card table either */ }
-            if (!inCardsDb(s.engineCode)) {
-                const byName = await codeOf(s.name);
-                if (byName) s.engineCode = byName;
-            }
-        }
-        const sCard = inCardsDb(s.engineCode) ? getCardByCode(s.engineCode) : null;
-        if (!sCard) {
-            console.warn(`  ${s.name}: passcode ${s.passcode} not in cards.cdb or the card table, skipped`);
-            continue;
-        }
+        if (!await engineCard(s)) continue;
         const sHash = scriptHash(s);
         const cached = cache.searchers[s.passcode]?.hash === sHash ? cache.searchers[s.passcode].decks : {};
         const nextPairs = nextCache.searchers[s.passcode]?.hash === sHash ? nextCache.searchers[s.passcode].decks : {};
@@ -480,10 +555,11 @@ function mulberry32(seed) {
 }
 
 async function checkHands(perPair) {
-    const routesJson = readJson(ROUTES_FILE);
-    const byCode = new Map(routesJson.searchers.map(s => [s.passcode, s]));
-    const searchers = loadSearchers();
-    const decks = loadDecks();
+    const searchers = loadSearchers().filter(s => !TOPS || s.status === 'listed');
+    const decks = TOPS ? loadTops() : loadDecks();
+    const byCode = TOPS
+        ? new Map(searchers.map(s => [s.passcode, { decks: Object.fromEntries(decks.map(d => [d.file, (d.data.featured.routes || {})[s.name]])) }]))
+        : new Map(readJson(ROUTES_FILE).searchers.map(s => [s.passcode, s]));
     const count = names => names.reduce((m, n) => m.set(n, (m.get(n) || 0) + 1), new Map());
     const started = Date.now();
     let total = 0, agree = 0;
@@ -543,7 +619,7 @@ function loadSearchersAll() {
 }
 
 const CHECK_HANDS = parseInt(arg('check-hands', '0'), 10) || 0;
-(CHECK_HANDS ? checkHands(CHECK_HANDS) : main()).catch(err => {
+(CHECK_HANDS ? checkHands(CHECK_HANDS) : TOPS ? mainTops() : main()).catch(err => {
     console.error(err);
     process.exitCode = 1;
 });

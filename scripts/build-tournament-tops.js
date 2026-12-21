@@ -27,6 +27,9 @@
 //    When the first page of an archetype's search has no top and none was found before, older pages are read
 //    too (up to DEEP_PAGES).
 //
+// scripts/probe-generic-searchers.mjs --tops then plays the featured list's generic searchers out in the duel engine
+// and adds what they fetch to its file (featured.routes), for the section's opening hands.
+//
 // assets/js/tournament-tops.js draws the section from these files; card-loader.js loads it on every deck page.
 // The files carry no build date, so they only change, and get committed, when a result changes.
 // If YGOProDeck can't be reached the files stay as they are (exit 0). getDecks.php is the endpoint behind its own
@@ -36,6 +39,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { format } = require('./lib/tournament-tops-format.js');
 
 const ROOT = path.join(__dirname, '..');
 const PAGES_DIR = path.join(ROOT, 'pages');
@@ -365,6 +369,12 @@ function topsResult(a, tops, before, card, ownOf, namer) {
             side: section(featuredList.side)
         };
         if (featuredList.video) result.featured.video = featuredList.video;
+        // The engine's routes for this list (scripts/probe-generic-searchers.mjs --tops, which runs next and
+        // checks them again): kept while the same list is featured, so a week without the probe loses nothing
+        if (before && before.featured && before.featured.id === featuredList.id && before.featured.routes) {
+            result.featured.probed = before.featured.probed;
+            result.featured.routes = before.featured.routes;
+        }
     } else if (before && before.featured && before.featured.id === featuredList.id) {
         result.featured = before.featured; // the same top as last week: its list doesn't change
     }
@@ -406,21 +416,6 @@ function cardsResult(a, lists, complete, card, ownOf) {
     };
     if (win) result.win = { date: win.list.date, event: win.list.event, deck: win.list.deck };
     return result;
-}
-
-// Writes one top-level key per line inside the lists, so a week's diff shows which tops changed
-function format(result) {
-    const lines = Object.entries(result).map(([k, v]) => {
-        if (Array.isArray(v) && v.length && typeof v[0] === 'object') {
-            return ` ${JSON.stringify(k)}: [\n${v.map(x => `  ${JSON.stringify(x)}`).join(',\n')}\n ]`;
-        }
-        if (v && typeof v === 'object' && !Array.isArray(v) && k === 'featured') {
-            const inner = Object.entries(v).map(([fk, fv]) => `  ${JSON.stringify(fk)}: ${JSON.stringify(fv)}`);
-            return ` ${JSON.stringify(k)}: {\n${inner.join(',\n')}\n }`;
-        }
-        return ` ${JSON.stringify(k)}: ${JSON.stringify(v)}`;
-    });
-    return `{\n${lines.join(',\n')}\n}\n`;
 }
 
 // ---------- Main ----------

@@ -5418,6 +5418,7 @@ window.CardLoader = (function () {
         openSuggestionForm,
         renderDeckSearchSection,
         renderDeckResourcesCompact,
+        loadDeckListModule, // decklist.js, which tournament-tops.js uses too
         cardDataCache,
         // Banlist methods
         fetchBanlistData,

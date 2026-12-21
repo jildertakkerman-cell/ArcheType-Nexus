@@ -49,6 +49,10 @@
  * click loads this file and opens the list in a dialog. While it's open the URL
  * ends in #test-deck, so the link can be shared; card-loader opens the dialog
  * when a page loads with that hash.
+ *
+ * tournament-tops.js loads it too, for the hand, the simulated hands and the
+ * exports of the featured tournament list (attachTools, handPanelHtml,
+ * loadTournamentRoles).
  */
 (function (root, factory) {
     const api = factory(root);
@@ -440,9 +444,10 @@
         return entries.flatMap(e => Array(e.count).fill(e.name));
     }
 
-    function toYdk(list, idOf, title) {
-        const ids = zone => expand(list[zone]).map(idOf);
-        return [`#created by ArcheType Nexus: ${title}`, '#main', ...ids('main'), '#extra', ...ids('extra'), '!side', ''].join('\n');
+    // The exports also take a Side Deck (list.side): test decks have none, tournament lists do.
+    function toYdk(list, idOf, title, author = 'ArcheType Nexus') {
+        const ids = zone => expand(list[zone] || []).map(idOf);
+        return [`#created by ${author}: ${title}`, '#main', ...ids('main'), '#extra', ...ids('extra'), '!side', ...ids('side'), ''].join('\n');
     }
 
     function base64(bytes) {
@@ -463,11 +468,11 @@
     }
 
     function toYdke(list, idOf) {
-        const ids = zone => expand(list[zone]).map(idOf);
-        return `ydke://${passcodesBase64(ids('main'))}!${passcodesBase64(ids('extra'))}!!`;
+        const ids = zone => expand(list[zone] || []).map(idOf);
+        return `ydke://${passcodesBase64(ids('main'))}!${passcodesBase64(ids('extra'))}!${passcodesBase64(ids('side'))}!`;
     }
 
-    // groups: [{ label, entries }] for the Main Deck; the Extra Deck is one block.
+    // groups: [{ label, entries }] for the Main Deck; the Extra and Side Deck are one block each.
     function toText(list, title, groups) {
         const block = entries => entries.map(e => `${e.count} ${e.name}`);
         const total = entries => entries.reduce((s, e) => s + e.count, 0);
@@ -477,6 +482,7 @@
             lines.push(`${g.label} (${total(g.entries)})`, ...block(g.entries), '');
         });
         lines.push(`Extra Deck (${total(list.extra)})`, ...block(list.extra));
+        if (list.side && list.side.length) lines.push('', `Side Deck (${total(list.side)})`, ...block(list.side));
         return lines.join('\n');
     }
 
@@ -908,7 +914,7 @@
 
         if (c.starter) {
             give('starter', c.source === 'added'
-                ? (ctx.note || 'This test deck counts it as a starter.')
+                ? (ctx.note || 'This site counts it as a starter in this deck.')
                 : 'Takes a card from your Deck on its own, with nothing else needed.');
         } else if (c.searcher) {
             give('searcher', c.searcher.note || 'Fetches a card by its Type, Level or kind.');
@@ -1292,7 +1298,8 @@
     }
 
     // What the list's cards do in an opening hand, read from the card database; throws when that fails
-    async function loadHandRoles({ deck, file, list, packages }, cardOf) {
+    // (`score`: the engine's routes for a list that isn't a test deck, in the shape of a score file)
+    async function loadHandRoles({ deck, file, list, packages, score: given = null }, cardOf) {
         const names = [...new Set(list.main.map(e => e.name))];
         const [rows, searchers, openings, score] = await Promise.all([
             fetchRoleRows(root.SUPABASE_CONFIG, names, names.map(n => (cardOf(n) || {}).id)),
@@ -1300,9 +1307,58 @@
             // Without these the report only leaves out the curated lines
             fetchJson(OPENINGS_URL).catch(() => ({ lines: [] })),
             // The engine's routes for this deck's generic searchers; without them they go by their rules
-            file ? fetchJson(SCORES_URL + file).catch(() => null) : null
+            file ? fetchJson(SCORES_URL + file).catch(() => null) : given
         ]);
         return handRoles(deck, list, roleRecords(names, rows, cardOf), { searchers: withScoreRoutes(searchers.searchers, score), packages, lines: openings.lines });
+    }
+
+    /**
+     * The same for a list that isn't a test deck: the featured list in "Recent Tournament Tops".
+     * `archetypes` are the ones it is named after, the page's own first; their test decks' starter
+     * corrections ("smallWorld") hold here too. `routes` is what the duel engine found this list's generic
+     * searchers to fetch ({ name: routes }, scripts/probe-generic-searchers.mjs --tops); one it has no
+     * entry for goes by its rule.
+     */
+    async function loadTournamentRoles(archetypes, list, routes = {}) {
+        const loader = root.CardLoader;
+        const [index, staples] = await Promise.all([
+            fetchJson(DATA_URL + 'index.json').catch(() => ({})),
+            fetchJson(DATA_URL + 'packages.json'),
+            loader && loader.preloadCards ? loader.preloadCards([...new Set(list.main.map(e => e.name))]) : null
+        ]);
+        const files = [...new Set(archetypes.map(name => index[name]).filter(Boolean))];
+        const decks = await Promise.all(files.map(file => fetchJson(DATA_URL + file).catch(() => null)));
+        const fixes = decks.map(deck => deck && deck.smallWorld).filter(Boolean);
+        const all = key => fixes.flatMap(fix => (fix.starters && fix.starters[key]) || []);
+        const deck = {
+            archetype: archetypes[0],
+            smallWorld: {
+                starters: { add: all('add'), remove: all('remove'), addMatching: all('addMatching') },
+                note: fixes.length === 1 ? fixes[0].note : null
+            }
+        };
+        const score = { searchersChecked: Object.keys(routes), searcherRoutes: routes };
+        return loadHandRoles({ deck, list, packages: staples.packages, score }, cardLookup(loader));
+    }
+
+    // name -> card-loader's cached card data, or null
+    function cardLookup(loader) {
+        return name => {
+            if (!loader) return null;
+            if (loader.getCachedCard) {
+                const c = loader.getCachedCard(name);
+                if (c) return c;
+            }
+            if (loader.cardDataCache) {
+                if (loader.cardDataCache[name]) return loader.cardDataCache[name];
+                const lower = name.toLowerCase();
+                if (loader.cardDataCache[lower]) return loader.cardDataCache[lower];
+                for (const key of Object.keys(loader.cardDataCache)) {
+                    if (key.toLowerCase() === lower) return loader.cardDataCache[key];
+                }
+            }
+            return null;
+        };
     }
 
     // "2026-10-12" and banlist.json's "18/05/2026" -> "12 Oct 2026"
@@ -1470,7 +1526,7 @@
 
         parts.push(`<details class="dl-hand-how">
             <summary>How it’s worked out</summary>
-            <p>Each card’s roles come from the card database’s gameplay tags and the actions behind them, read when you open the deck.</p>
+            <p>Each card’s roles come from the card database’s gameplay tags and the actions behind them, as they are today.</p>
             <ul>
                 <li><strong>Starter</strong>: one of its effects takes a card from your Deck with nothing else needed. It’s the same rule as the card browser’s Small World score.</li>
                 <li><strong>Search</strong>: a generic searcher. It counts as a starter while a starter it can fetch is still in the Deck. <strong>Small World</strong> counts when a monster in hand reaches a starter in the Deck.</li>
@@ -1609,6 +1665,24 @@
         `;
     }
 
+    // The panel "Draw a hand" opens; attachTools() runs it. `closable` adds a Hide button.
+    function handPanelHtml({ button = 'dl-btn', closable = false } = {}) {
+        return `
+                <div class="dl-hand" hidden>
+                    <div class="dl-hand-head">
+                        <p class="dl-label">Opening hand</p>
+                        <div class="dl-seg" role="group" aria-label="Hand size">
+                            <button type="button" data-dl-size="5" aria-pressed="true">Going first · 5</button>
+                            <button type="button" data-dl-size="6" aria-pressed="false">Going second · 6</button>
+                        </div>
+                        <button type="button" class="${button}" data-dl-act="redraw"><i class="fas fa-redo-alt" aria-hidden="true"></i><span>Draw again</span></button>
+                        ${closable ? `<button type="button" class="${button}" data-dl-act="hide-hand"><i class="fas fa-times" aria-hidden="true"></i><span>Hide</span></button>` : ''}
+                    </div>
+                    <div class="dl-cards dl-hand-cards"></div>
+                    <div class="dl-hand-report" aria-live="polite"></div>
+                </div>`;
+    }
+
     async function render(container, archetype, { headingLevel = 3 } = {}) {
         container.classList.add('dl-root');
         container.innerHTML = '<p class="dl-loading"><i class="fas fa-spinner fa-spin" aria-hidden="true"></i> Loading the test deck…</p>';
@@ -1626,22 +1700,7 @@
         const names = [...new Set([...list.main, ...list.extra].map(e => e.name))];
         if (loader && loader.preloadCards) await loader.preloadCards(names);
         if (loader && loader.fetchGenesysData) await loader.fetchGenesysData().catch(() => {});
-        const record = name => {
-            if (!loader) return null;
-            if (loader.getCachedCard) {
-                const c = loader.getCachedCard(name);
-                if (c) return c;
-            }
-            if (loader.cardDataCache) {
-                if (loader.cardDataCache[name]) return loader.cardDataCache[name];
-                const lower = name.toLowerCase();
-                if (loader.cardDataCache[lower]) return loader.cardDataCache[lower];
-                for (const key of Object.keys(loader.cardDataCache)) {
-                    if (key.toLowerCase() === lower) return loader.cardDataCache[key];
-                }
-            }
-            return null;
-        };
+        const record = cardLookup(loader);
 
         const currentFormat = (loader && loader.currentBanlistFormat) || 'tcg';
         const genesys = verifyGenesys(list, record, genesysData, currentFormat);
@@ -1710,18 +1769,7 @@
                 ${summaryHtml(deck.summary)}
                 ${issuesHtml(list.issues)}
                 ${genesysHtml(genesys, n)}
-                <div class="dl-hand" hidden>
-                    <div class="dl-hand-head">
-                        <p class="dl-label">Opening hand</p>
-                        <div class="dl-seg" role="group" aria-label="Hand size">
-                            <button type="button" data-dl-size="5" aria-pressed="true">Going first · 5</button>
-                            <button type="button" data-dl-size="6" aria-pressed="false">Going second · 6</button>
-                        </div>
-                        <button type="button" class="dl-btn" data-dl-act="redraw"><i class="fas fa-redo-alt" aria-hidden="true"></i><span>Draw again</span></button>
-                    </div>
-                    <div class="dl-cards dl-hand-cards"></div>
-                    <div class="dl-hand-report" aria-live="polite"></div>
-                </div>
+                ${handPanelHtml()}
                 <div class="dl-zone">
                     <p class="dl-label">Main Deck <span class="dl-count">${total(list.main)}</span></p>
                     ${groups.filter(g => g.entries.length).map(g => `
@@ -1786,20 +1834,33 @@
                 decorateCards(container);
             });
         }
-        wire(container, { archetype, title, list, groups, record, n, genesys, decorateCards, loadRoles: () => loadHandRoles(data, record) });
+        wire(container, { title, list, groups, record, n, decorateCards, loadRoles: () => loadHandRoles(data, record) });
     }
 
-    function wire(container, ctx) {
+    /**
+     * "Draw a hand", the simulated opening hands and the three exports for one list: the test deck's (wire)
+     * and the featured list in "Recent Tournament Tops" (tournament-tops.js). `container` holds the
+     * [data-dl-act] buttons (hand, ydk, ydke, text), a .dl-status line, handPanelHtml() and, for the
+     * simulated hands, a .dl-odds box that fills once loadRoles() has run.
+     *   list        { main, extra, side? } of { name, count } entries
+     *   groups      [{ label, entries }] of the Main Deck, for the text export
+     *   idOf        name -> passcode; `missing` lists the names it has none for
+     *   title       the .ydk file's title line; `author` its "created by"; `file` its name
+     *   textTitle   the heading of the text export
+     *   handKey     prefix for the ids of the cards in hand, unique on the page
+     *   loadRoles   () => Promise of handRoles()
+     *   decorate    called with the hand's cards whenever they are drawn or their pictures arrive
+     * Returns { run(act), loadRoles() }.
+     */
+    function attachTools(container, ctx) {
         const status = container.querySelector('.dl-status');
         const say = message => { status.textContent = message; };
-        const missing = [...new Set([...ctx.list.main, ...ctx.list.extra].map(e => e.name))].filter(name => !(ctx.record(name) && ctx.record(name).id));
-        const idOf = name => ctx.record(name).id;
+        const decorate = ctx.decorate || (() => {});
         const exportable = () => {
-            if (!missing.length) return true;
-            say(`Card data didn't load for ${missing.join(', ')}, so the list can't be exported. Reload the page to try again.`);
+            if (!ctx.missing || !ctx.missing.length) return true;
+            say(`Card data didn't load for ${ctx.missing.join(', ')}, so the list can't be exported. Reload the page to try again.`);
             return false;
         };
-        const textGroups = ctx.groups.map(g => ({ label: g.label, entries: g.entries }));
 
         let handSize = 5;
         let draws = 0;
@@ -1809,9 +1870,7 @@
         const hand = container.querySelector('.dl-hand');
         const handCards = container.querySelector('.dl-hand-cards');
         const report = container.querySelector('.dl-hand-report');
-
         const odds = container.querySelector('.dl-odds');
-        loadRoles();
 
         // A failed read is tried again on the next draw
         function loadRoles() {
@@ -1833,7 +1892,7 @@
                 const j = Math.floor(Math.random() * (i + 1));
                 [pool[i], pool[j]] = [pool[j], pool[i]];
             }
-            const prefix = `dl${ctx.n}-hand${++draws}`;
+            const prefix = `${ctx.handKey}${++draws}`;
             const cards = {};
             shown = { hand: pool.slice(0, handSize), rest: pool.slice(handSize) };
             handCards.innerHTML = shown.hand.map((name, i) => {
@@ -1843,31 +1902,12 @@
                     <ul class="dl-roles" aria-label="Roles of ${escapeHtml(name)}"></ul>
                 </div>`;
             }).join('');
-            if (ctx.decorateCards) ctx.decorateCards(handCards);
+            decorate(handCards);
             if (root.CardLoader && root.CardLoader.loadCards) {
-                Promise.resolve(root.CardLoader.loadCards(cards)).then(() => {
-                    if (ctx.decorateCards) ctx.decorateCards(handCards);
-                });
+                Promise.resolve(root.CardLoader.loadCards(cards)).then(() => decorate(handCards));
             }
             loadRoles();
             paintReport();
-        }
-
-        // In slices, so a slow phone stays responsive
-        async function paintOdds() {
-            if (!roles) {
-                odds.innerHTML = '<p class="dl-hand-note">The card database couldn’t be reached, so the opening hands couldn’t be simulated. Draw a hand to retry.</p>';
-            } else if (!roles.starterCopies) {
-                odds.innerHTML = `<p class="dl-label">Opening hands</p><p class="dl-hand-note">${escapeHtml(starterCaveat(roles))}</p>`;
-            } else {
-                const runs = [['Going first', 5], ['Going second', 6]].map(([label, size]) => ({ label, size, draw: handSampler(ctx.list, roles, size) }));
-                for (let drawn = 0; drawn < SIMULATED; drawn += 1000) {
-                    await new Promise(resolve => setTimeout(resolve));
-                    runs.forEach(run => { run.counts = run.draw(1000); });
-                }
-                odds.innerHTML = oddsHtml(runs, roles);
-            }
-            odds.removeAttribute('aria-busy');
         }
 
         // Role chips under each card, then the verdict, the roles in this hand and the curated lines
@@ -1886,6 +1926,88 @@
             });
             report.innerHTML = handReportHtml(analysis, roles, second);
         }
+
+        // In slices, so a slow phone stays responsive
+        async function paintOdds() {
+            if (!odds) return;
+            if (!roles) {
+                odds.innerHTML = '<p class="dl-hand-note">The card database couldn’t be reached, so the opening hands couldn’t be simulated. Draw a hand to retry.</p>';
+            } else if (!roles.starterCopies) {
+                odds.innerHTML = `<p class="dl-label">Opening hands</p><p class="dl-hand-note">${escapeHtml(starterCaveat(roles))}</p>`;
+            } else {
+                const runs = [['Going first', 5], ['Going second', 6]].map(([label, size]) => ({ label, size, draw: handSampler(ctx.list, roles, size) }));
+                for (let drawn = 0; drawn < SIMULATED; drawn += 1000) {
+                    await new Promise(resolve => setTimeout(resolve));
+                    runs.forEach(run => { run.counts = run.draw(1000); });
+                }
+                odds.innerHTML = oddsHtml(runs, roles);
+            }
+            odds.removeAttribute('aria-busy');
+        }
+
+        async function run(act) {
+            if (act === 'hand') {
+                say('');
+                hand.hidden = false;
+                drawHand();
+                hand.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            } else if (act === 'redraw') {
+                drawHand();
+            } else if (act === 'hide-hand') {
+                hand.hidden = true;
+                const opener = container.querySelector('[data-dl-act="hand"]');
+                if (opener) opener.focus();
+            } else if (act === 'ydk') {
+                if (!exportable()) return;
+                const blob = new Blob([toYdk(ctx.list, ctx.idOf, ctx.title, ctx.author)], { type: 'text/plain' });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = `${slug(ctx.file || ctx.title) || 'deck'}.ydk`;
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+                say('Downloaded. Open it from your simulator’s deck folder or its deck import.');
+            } else if (act === 'ydke') {
+                if (!exportable()) return;
+                say(await copy(toYdke(ctx.list, ctx.idOf))
+                    ? 'Copied the ydke link. Paste it into EDOPro’s or YGO Omega’s deck editor.'
+                    : 'Copying was blocked by the browser. Use Download .ydk instead.');
+            } else if (act === 'text') {
+                say(await copy(toText(ctx.list, ctx.textTitle || ctx.title, ctx.groups))
+                    ? 'Copied the list as text.'
+                    : 'Copying was blocked by the browser.');
+            }
+        }
+
+        container.addEventListener('click', event => {
+            const sizeBtn = event.target.closest('[data-dl-size]');
+            if (sizeBtn) {
+                handSize = Number(sizeBtn.dataset.dlSize);
+                container.querySelectorAll('[data-dl-size]').forEach(b => b.setAttribute('aria-pressed', String(b === sizeBtn)));
+                drawHand();
+                return;
+            }
+            const button = event.target.closest('[data-dl-act]');
+            if (button) run(button.dataset.dlAct);
+        });
+
+        return { run, loadRoles };
+    }
+
+    function wire(container, ctx) {
+        const names = [...new Set([...ctx.list.main, ...ctx.list.extra].map(e => e.name))];
+        attachTools(container, {
+            list: ctx.list,
+            groups: ctx.groups.map(g => ({ label: g.label, entries: g.entries })),
+            idOf: name => ctx.record(name).id,
+            missing: names.filter(name => !(ctx.record(name) && ctx.record(name).id)),
+            title: ctx.title,
+            textTitle: `${ctx.title} (TCG test deck, ArcheType Nexus)`,
+            handKey: `dl${ctx.n}-hand`,
+            loadRoles: ctx.loadRoles,
+            decorate: ctx.decorateCards
+        }).loadRoles();
 
         function toggleGenesysMode(forceState) {
             const genesysPanel = container.querySelector('.dl-genesys');
@@ -1908,48 +2030,9 @@
             }
         }
 
-        container.addEventListener('click', async event => {
-            const sizeBtn = event.target.closest('[data-dl-size]');
-            if (sizeBtn) {
-                handSize = Number(sizeBtn.dataset.dlSize);
-                container.querySelectorAll('[data-dl-size]').forEach(b => b.setAttribute('aria-pressed', String(b === sizeBtn)));
-                drawHand();
-                return;
-            }
-            const button = event.target.closest('[data-dl-act]');
-            if (!button) return;
-            const act = button.dataset.dlAct;
-            if (act === 'genesys') {
-                toggleGenesysMode();
-            } else if (act === 'genesys-close') {
-                toggleGenesysMode(false);
-            } else if (act === 'hand') {
-                hand.hidden = false;
-                drawHand();
-                hand.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            } else if (act === 'redraw') {
-                drawHand();
-            } else if (act === 'ydk') {
-                if (!exportable()) return;
-                const blob = new Blob([toYdk(ctx.list, idOf, ctx.title)], { type: 'text/plain' });
-                const a = document.createElement('a');
-                a.href = URL.createObjectURL(blob);
-                a.download = `${slug(ctx.title)}.ydk`;
-                document.body.appendChild(a);
-                a.click();
-                a.remove();
-                setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-                say('Downloaded. Open it from your simulator’s deck folder or its deck import.');
-            } else if (act === 'ydke') {
-                if (!exportable()) return;
-                say(await copy(toYdke(ctx.list, idOf))
-                    ? 'Copied the ydke link. Paste it into EDOPro’s or YGO Omega’s deck editor.'
-                    : 'Copying was blocked by the browser. Use Download .ydk instead.');
-            } else if (act === 'text') {
-                say(await copy(toText(ctx.list, `${ctx.title} (TCG test deck, ArcheType Nexus)`, textGroups))
-                    ? 'Copied the list as text.'
-                    : 'Copying was blocked by the browser.');
-            }
+        container.addEventListener('click', event => {
+            const button = event.target.closest('[data-dl-act^="genesys"]');
+            if (button) toggleGenesysMode(button.dataset.dlAct === 'genesys-close' ? false : undefined);
         });
     }
 
@@ -2045,5 +2128,5 @@
         overlay.querySelector('.dl-close').focus();
     }
 
-    return Object.assign(core, { render, open, close: closeDialog });
+    return Object.assign(core, { render, open, close: closeDialog, attachTools, handPanelHtml, loadTournamentRoles });
 });
