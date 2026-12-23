@@ -399,6 +399,7 @@ class ComboLoader {
  * by ComboLoader).
  *
  * Read from each combo in assets/data/combos/*-combos.json, all optional:
+ *   title       plain text, no HTML; without it, "Combo #N"
  *   shortTitle  the tile's name ("Dictator + Maiden"); without it the tile shows the full title
  *   keyCards    one or two card names for the art; without them, the first hand card the line plays
  *   turn        "second" or "opponent" (a line on the opponent's turn); left out means going first
@@ -741,7 +742,7 @@ class ComboSelector {
 
     /** What a combo's tile shows and which group it belongs to. */
     static tileInfo(combo, num) {
-        const title = String(combo.title || `Combo #${num}`).replace(/<[^>]*>/g, '');
+        const title = String(combo.title || `Combo #${num}`);
         let turn = combo.turn;
         if (!turn) {
             const second = combo.viewPlayer === 1 || combo.viewedAs === 1 || /^going second/i.test(title);
@@ -950,7 +951,7 @@ class ComboSelector {
 
         const fillPanel = (num) => {
             const combo = combos[`combo${num}`];
-            detail.querySelector('.combo-selector-detail-title').innerHTML = combo.title || `Combo #${num}`;
+            detail.querySelector('.combo-selector-detail-title').textContent = combo.title || `Combo #${num}`;
             showMeta(num);
             showLegacyNote(num);
             const paragraphs = ComboGuide.parseMarkdownLinks(combo.description || '', colors.heading)
@@ -1604,8 +1605,8 @@ class ComboGuide {
      * under this bar) says how. No sign-in needed for that one.
      */
     static voteBarHtml(comboId, accent, textMain, isDark, comboTitle) {
-        // Titles are trusted JSON but may carry markup; the context is plain text.
-        const context = `Combo guide: ${String(comboTitle || comboId).replace(/<[^>]*>/g, '')}`
+        // Titles are plain text; escape them for the attribute.
+        const context = `Combo guide: ${comboTitle || comboId}`
             .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         return `
             <div data-suggest-anchor style="color:${textMain}; padding:0.75rem 1.25rem; display:flex; align-items:center; gap:0.85rem; flex-wrap:wrap;
