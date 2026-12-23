@@ -27,25 +27,33 @@ async function fetchStaticComboVotes(comboIds) {
 }
 
 // Replay combos in format version 2 (docs/replay-combo-format.md) are played
-// through replay-v2.js, which sits next to this file. Pages with hand-written
-// combos only never load it.
+// through replay-v2.js, which sits next to this file, and chain-display.js shows
+// their chains. Pages with hand-written combos only never load either.
 const COMBO_SYSTEM_SRC = (document.currentScript && document.currentScript.src) || '';
 let replayV2Promise = null;
 
 const isReplayV2Combo = combo => !!combo && Number(combo.formatVersion) >= 2 && !combo._v2;
 
+function loadComboScript(file) {
+    return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = new URL(file, COMBO_SYSTEM_SRC || new URL('../assets/js/', document.baseURI)).href;
+        s.onload = resolve;
+        s.onerror = () => reject(new Error(`could not load ${file}`));
+        document.head.appendChild(s);
+    });
+}
+
 function ensureReplayV2() {
-    if (window.ReplayV2) return Promise.resolve(window.ReplayV2);
+    if (window.ReplayV2 && window.ChainDisplay) return Promise.resolve(window.ReplayV2);
     if (!replayV2Promise) {
-        replayV2Promise = new Promise((resolve, reject) => {
-            const s = document.createElement('script');
-            s.src = new URL('replay-v2.js', COMBO_SYSTEM_SRC || new URL('../assets/js/', document.baseURI)).href;
-            s.onload = () => resolve(window.ReplayV2);
-            s.onerror = () => {
-                replayV2Promise = null; // let the next combo try again
-                reject(new Error('could not load replay-v2.js'));
-            };
-            document.head.appendChild(s);
+        replayV2Promise = Promise.all([
+            window.ReplayV2 || loadComboScript('replay-v2.js'),
+            // A board without its chain display still plays the combo
+            window.ChainDisplay || loadComboScript('chain-display.js').catch(e => console.warn('[DuelSimulator]', e)),
+        ]).then(() => window.ReplayV2, e => {
+            replayV2Promise = null; // let the next combo try again
+            throw e;
         });
     }
     return replayV2Promise;
@@ -1421,7 +1429,7 @@ class ComboGuide {
                     const badgeColor = isOpponentStep ? '#ef4444' : accent;
                     const badgeText = `STEP ${stepNum}`
                         + (isOpponentStep ? ' · OPPONENT' : '')
-                        + (v2Step && v2Step.chainSize > 1 ? ` · CHAIN LINK ${v2Step.chainLink}` : '');
+                        + this.chainBadge(v2Step);
 
                     // Resolve primary card for this step (handle single card or multiple actions)
                     let primaryCardId = step.card;
@@ -1686,6 +1694,19 @@ class ComboGuide {
     /**
      * Turn or phase heading between the steps of a v2 replay combo.
      */
+    /** What a v2 step is to a chain of two or more links, for its badge. */
+    static chainBadge(v2Step) {
+        if (!v2Step) return '';
+        const { frame, chainLink, chainSize } = v2Step;
+        // Exports from before `causedBy` only number the activations
+        if (!frame) return chainSize > 1 ? ` · CHAIN LINK ${chainLink}` : '';
+        return {
+            activate: ` · CHAIN LINK ${frame.link}`,
+            cost: ` · COST OF CHAIN LINK ${frame.link}`,
+            effect: ` · CHAIN LINK ${frame.link} RESOLVES`,
+        }[frame.as] || '';
+    }
+
     static markerDivider(text, accent, isTurn) {
         const el = document.createElement('div');
         el.style.cssText = `display:flex; align-items:center; gap:0.75rem; color:${accent}; margin:${isTurn ? '0.5rem' : '-0.5rem'} 0 -0.5rem;`;
@@ -1870,6 +1891,10 @@ class DuelSimulator {
 
         // NOTE: Removed internal createPopup(). Using global CardLoader.showPopup instead.
 
+        if (window.ChainDisplay && Object.values(this.combos).some(c => c._v2 && c._v2.hasChains)) {
+            this.chain = this.createChainDisplay();
+        }
+
         // 3. Resize Observer (Keeps cards aligned when tabs change)
         // Optimized to not trigger during scrolling for better performance
         if (window.ResizeObserver) {
@@ -1903,7 +1928,10 @@ class DuelSimulator {
                         this.releaseArt();
                     }
                     // Switched away in the middle of a line: don't play on, with sound, out of sight.
-                    else if (this.isPlaying) this.togglePlay();
+                    else {
+                        if (this.isPlaying) this.togglePlay();
+                        if (this.chain) this.chain.finish();
+                    }
                 }
                 if (shown && !isScrolling) {
                     clearTimeout(resizeTimeout);
@@ -2052,7 +2080,7 @@ class DuelSimulator {
             this.speed = 2800 - parseInt(e.target.value); // fuller bar = faster (shorter delay)
             if (this.isPlaying) {
                 clearInterval(this.interval);
-                this.interval = setInterval(() => this.nextStep(), this.speed);
+                this.interval = setInterval(() => this.autoStep(), this.speed);
             }
         };
         const soundBtn = container.querySelector('.btn-sound');
@@ -2076,6 +2104,7 @@ class DuelSimulator {
         if (!combo) return;
 
         this.log(`Loaded: ${combo.title}`);
+        if (this.chain) this.chain.reserve(combo._v2 && combo._v2.hasChains);
 
         // 1. Create Cards. The ones on view at the start (hand, field, top of each pile) fetch their art first.
         // A hidden board leaves it at those until it's shown: a lab with ten combos would otherwise fetch every
@@ -2119,6 +2148,26 @@ class DuelSimulator {
             const parts = faceUp.concat(set ? [`${set} Set card${set > 1 ? 's' : ''}`] : []);
             this.log(`Opponent's field: ${parts.join(', ')}`, 'log-opponent');
         }
+    }
+
+    // The chain stack on the board, and the seals on the cards in it (chain-display.js)
+    createChainDisplay() {
+        const names = () => this.combos[this.currentComboId]._v2.names;
+        return new window.ChainDisplay(this.boardEl, {
+            token: id => (this.cards[id] ? this.cards[id].element : null),
+            card: id => {
+                const name = names()[id] || 'Card';
+                const known = typeof window.CardLoader !== 'undefined' && !/^Card #\d+$/.test(name);
+                return { name, art: known ? window.CardLoader.getCardImageUrl(name, true) : null };
+            },
+            open: (e, name) => {
+                if (typeof window.CardLoader !== 'undefined') window.CardLoader.showPopup(e, name);
+            },
+            log: text => this.log(`  ${text}`, 'log-chain'),
+            sound: (event, detail) => {
+                if (typeof ComboSounds !== 'undefined') ComboSounds.play(event, detail);
+            },
+        });
     }
 
     // Link to the whole duel on the Replay Analyzer, for a v2 combo that has
@@ -2832,6 +2881,7 @@ class DuelSimulator {
             this.currentStep++;
         }
         if (this.currentStep >= steps.length) {
+            if (this.chain) this.chain.show(null);
             this.notifyStepChange();
             this.log("Combo Complete!");
             this.togglePlay(false);
@@ -2841,7 +2891,8 @@ class DuelSimulator {
 
         const s = steps[this.currentStep];
         const v = s._v2;
-        this.log(`> ${s.text}`, v.kind === 'opponent' ? 'log-opponent' : '');
+        const text = this.chain && v.frame ? window.ChainDisplay.prefix(v.frame) + v.plainText : s.text;
+        this.log(`> ${text}`, v.kind === 'opponent' ? 'log-opponent' : '');
         if (s.type === 'activate') {
             this.playEffectAnimation(s.card);
             this.showLastEffectForCard(s.card, s.text);
@@ -2851,7 +2902,8 @@ class DuelSimulator {
 
         this.currentStep++;
         this.notifyStepChange();
-        if (typeof ComboSounds !== 'undefined') ComboSounds.play(v.sound);
+        if (typeof ComboSounds !== 'undefined') ComboSounds.play(v.sound, { link: v.chainLink });
+        if (this.chain) this.chain.show(v.frame, { speed: this.isPlaying ? this.speed : undefined });
     }
 
     /**
@@ -2964,6 +3016,7 @@ class DuelSimulator {
         this.currentStep = targetStep;
         this.log(`< Positioned at Step ${targetStep}`);
         this.notifyStepChange();
+        if (this.chain) this.chain.show(steps[targetStep - 1]?._v2?.frame, { instant: true });
 
         // Restore the Last Effect panel to match the target step
         for (let i = targetStep - 1; i >= 0; i--) {
@@ -3039,6 +3092,7 @@ class DuelSimulator {
         clearInterval(this.interval);
         this.updatePlayButton();
         this.currentStep = 0;
+        if (this.chain) this.chain.clear();
         this.tokenLayer.innerHTML = '';
         this.cards = {};
         // Clear Xyz attachments too, or a replayed combo drags stale materials along
@@ -3089,8 +3143,14 @@ class DuelSimulator {
     togglePlay(force) {
         this.isPlaying = typeof force !== 'undefined' ? force : !this.isPlaying;
         this.updatePlayButton();
-        if (this.isPlaying) this.interval = setInterval(() => this.nextStep(), this.speed);
+        if (this.isPlaying) this.interval = setInterval(() => this.autoStep(), this.speed);
         else clearInterval(this.interval);
+    }
+
+    // A tick of autoplay. A chain whose last links are still resolving on the board gets to finish first.
+    autoStep() {
+        if (this.chain && performance.now() < this.chain.busyUntil) return;
+        this.nextStep();
     }
 
     updatePlayButton() {

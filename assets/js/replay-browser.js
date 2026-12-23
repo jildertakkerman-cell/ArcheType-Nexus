@@ -405,6 +405,7 @@ class ReplayBrowser {
         this.p1TokenLayer = document.querySelector('#rb-p1-half .token-layer');
         this.p2TokenLayer = document.querySelector('#rb-p2-half .token-layer');
 
+        this._setupChain();
         this._populateLogList();
         this._wireControls();
         this._wireMobileToggle();
@@ -480,6 +481,72 @@ class ReplayBrowser {
         `;
     }
 
+    /* ------------------------------------------------------------------
+       Chains: the stack and the seals are chain-display.js, the frames
+       come from ReplayV2.chainFrames()
+       ------------------------------------------------------------------ */
+
+    _setupChain() {
+        this.chain = null;
+        this.chainFrames = [];
+        if (typeof ReplayV2 === 'undefined' || typeof ChainDisplay === 'undefined') return;
+
+        // An analysis log has the negations as entries of their own, a v2 replay on the activation
+        this.chainFrames = ReplayV2.chainFrames(this.moveLog.map(step => {
+            const card = step.actions?.[0];
+            if (step.type === 'effect-activate' && step.chainLink && card) {
+                return {
+                    link: step.chainLink, card: card.id, player: step.player ?? card.player,
+                    negated: !!step.negated, disabled: !!step._isNegated && !step.negated,
+                };
+            }
+            if (step.type === 'effect-negate' || step.type === 'effect-disabled') return { voids: step.chainLink };
+            return { by: step.causedBy };
+        }));
+        if (!this.chainFrames.some(Boolean)) return;
+
+        const cards = new Map();
+        this.moveLog.forEach(step => (step.actions || []).forEach(a => {
+            if (step.type === 'effect-activate' && !cards.has(a.id)) cards.set(a.id, a);
+        }));
+        this.chain = new ChainDisplay(this.p1Board, {
+            token: id => this.tokens.get(id)?.el || null,
+            card: id => {
+                const { name, isToken, code } = cards.get(id) || {};
+                return { name: name || 'Card', art: name ? this._resolveImageUrl(name, isToken, code) : null };
+            },
+            open: (e, name, id) => this._onTokenClick(e, id, name),
+            log: text => this._log(text.replace(/&/g, '&amp;').replace(/</g, '&lt;')),
+            sound: (event, detail) => {
+                if (typeof ComboSounds !== 'undefined') ComboSounds.play(event, detail);
+            },
+            negated: id => this._applyEffectAnimation({ id }, 'effect-negate'),
+        });
+        this.chain.reserve(true);
+        this._placeChain();
+    }
+
+    // In the free corner of player 1's board. On a phone one board is hidden at a
+    // time, so there the stack is a row under both.
+    _placeChain() {
+        if (!this.chain) return;
+        const phone = window.matchMedia('(max-width: 768px)').matches;
+        this.chain.place(phone ? this.p1Board.closest('.replay-board-outer') : this.p1Board);
+    }
+
+    _showChain(options) {
+        if (this.chain) this.chain.show(this.chainFrames[this.currentIndex], options);
+    }
+
+    // What an entry is to its chain, in the timeline
+    _chainChip(i) {
+        const frame = this.chainFrames[i];
+        if (!frame || !frame.link || !frame.as) return '';
+        if (/^\(CL/.test(this.moveLog[i].label || '')) return '';   // an analysis log's label has it
+        const what = { activate: '', cost: ' cost', effect: ' resolves' }[frame.as];
+        return `<span class="log-chain-chip is-${frame.as}">CL${frame.link}${what}</span>`;
+    }
+
     _populateLogList() {
         const list = document.getElementById('rb-log-list');
         if (!list) return;
@@ -553,6 +620,7 @@ class ReplayBrowser {
             html += `<li id="rb-log-item-${i}" class="log-item" style="display:none;${extraStyle}" onclick="if(currentReplayBrowser) { if(currentReplayBrowser.isPlaying) currentReplayBrowser.togglePlay(); currentReplayBrowser._rebuildTo(${i}); currentReplayBrowser.currentIndex=${i}; }">
                 <span class="log-turn">${turnStr}</span>
                 <span class="log-icon">${icon}</span>
+                ${this._chainChip(i)}
                 <span class="log-text" style="${textStyle}">${step.label || 'Action'}</span>
                 ${step.effectText ? `<div class="log-effect-preview">${esc(step.effectText)}</div>` : ''}
             </li>`;
@@ -570,7 +638,7 @@ class ReplayBrowser {
             this.speed = 2800 - parseInt(e.target.value); // fuller bar = faster (shorter delay)
             if (this.isPlaying) {
                 clearInterval(this.playInterval);
-                this.playInterval = setInterval(() => this.nextStep(), this.speed);
+                this.playInterval = setInterval(() => this._autoStep(), this.speed);
             }
         };
         document.getElementById('rb-sound').onclick = () => {
@@ -612,7 +680,7 @@ class ReplayBrowser {
         let t;
         this.resizeObserver = new ResizeObserver(() => {
             clearTimeout(t);
-            t = setTimeout(() => this._repositionAll(), 150);   // re-measures
+            t = setTimeout(() => { this._placeChain(); this._repositionAll(); }, 150);   // re-measures
         });
         if (this.p1Board) this.resizeObserver.observe(this.p1Board);
         if (this.p2Board) this.resizeObserver.observe(this.p2Board);
@@ -1587,6 +1655,7 @@ class ReplayBrowser {
 
     _applyStep(step, silent = false) {
         const { type, turn, phase, label, effectText, actions } = step;
+        const chained = !silent && !!this.chain && !!this.chainFrames[this.currentIndex];
         // _ensureToken sits several frames deep and needs to know not to play a
         // flip animation per card while the user is scrubbing the timeline.
         this._silent = silent;
@@ -1669,8 +1738,9 @@ class ReplayBrowser {
                             this._applySummonAnimation(a);
                         } else if (['effect-activate', 'effect-negate', 'effect-disabled'].includes(type)) {
                             // If this activation was negated, show the negation animation instead
-                            const effectType = (type === 'effect-activate' && step._isNegated) ? 'effect-negate' : type;
-                            this._applyEffectAnimation(a, effectType, step.chainLink);
+                            // (in a chain on show, that comes when the link resolves)
+                            const effectType = (type === 'effect-activate' && step._isNegated && !chained) ? 'effect-negate' : type;
+                            this._applyEffectAnimation(a, effectType, chained ? null : step.chainLink);
                         } else if (type === 'stat-change') {
                             this._applyStatChangeAnimation(a, step.label);
                         }
@@ -1682,8 +1752,8 @@ class ReplayBrowser {
         if (!silent && typeof ComboSounds !== 'undefined') {
             // If this is an effect-activate that was negated, override the sound to the negate sound
             const soundType = (type === 'effect-activate' && step._isNegated) ? 'effect-negate' : type;
-            const soundEvent = REPLAY_SOUND_MAP[soundType];
-            if (soundEvent) ComboSounds.play(soundEvent);
+            const soundEvent = chained && type === 'effect-activate' ? 'chain-link' : REPLAY_SOUND_MAP[soundType];
+            if (soundEvent) ComboSounds.play(soundEvent, { link: step.chainLink });
         }
     }
 
@@ -1790,8 +1860,15 @@ class ReplayBrowser {
         this.currentIndex++;
         const step = this.moveLog[this.currentIndex];
         this._applyStep(step);
+        this._showChain({ speed: this.isPlaying ? this.speed : undefined });
         this._updateCounter();
         setTimeout(() => this._repositionZones(this._zonesTouchedBy(step)), 30);
+    }
+
+    // A tick of autoplay. A chain whose last links are still resolving gets to finish first.
+    _autoStep() {
+        if (this.chain && performance.now() < this.chain.busyUntil) return;
+        this.nextStep();
     }
 
     prevStep() {
@@ -1814,6 +1891,7 @@ class ReplayBrowser {
         for (let i = 0; i <= targetIndex; i++) {
             this._applyStep(this.moveLog[i], true);
         }
+        if (this.chain) this.chain.show(this.chainFrames[targetIndex], { instant: true });
         this._updateCounter();
         setTimeout(() => this._repositionAll(), 30);
         if (targetIndex >= 0) this._log(this.moveLog[targetIndex].label || '');
@@ -1854,7 +1932,7 @@ class ReplayBrowser {
             this.isPlaying = true;
             const btn = document.getElementById('rb-play');
             if (btn) { btn.innerHTML = '<i class="fas fa-pause"></i> Pause'; btn.classList.add('paused'); }
-            this.playInterval = setInterval(() => this.nextStep(), this.speed);
+            this.playInterval = setInterval(() => this._autoStep(), this.speed);
         }
     }
 
@@ -1875,6 +1953,7 @@ class ReplayBrowser {
             document.removeEventListener('keydown', this._escHandler);
         }
         if (this.resizeObserver) this.resizeObserver.disconnect();
+        if (this.chain) this.chain.clear();
         this.tokens.forEach(({ el }) => el.remove());
         this.tokens.clear();
         const container = document.getElementById(this.containerId);

@@ -31,6 +31,10 @@ Some v2 fields were added after the first v2 export run, so files from that run 
 them as optional: `duel`, `reveal` steps, and `targets`, `selected` and `choices` on steps. Test-hand
 replays from that run also lack `decks`.
 
+`causedBy` on steps was added on 2026-12-23. The v2 combos in `assets/data/combos/` have it, and so do the
+full exports their `source` points to, which were replaced under the same names that day. The other GCS
+exports made before that date don't until they're exported again.
+
 In GCS, the first v2 run's files are `replays_json/2026-10-28T15-…` and the run with all the fields
 is `replays_json/2026-10-28T21-…`. The second run covers every replay, and taking the newest file
 per replay always gives it. Of its 227 files:
@@ -258,6 +262,8 @@ a list of `actions`:
 | `actions[]` | `{ card, from, to, position?, controller? }` per card |
 | `position` | On summons, Sets and position changes: `atk`, `def`, or `set` (face-down) |
 | `controller` | See "Zones and sides" |
+| `chainLink` | On activations; see "Activations and chains" |
+| `causedBy` | On steps a chain link made happen; see "Which link caused a step" |
 | `targets`, `selected`, `choices` | On activations and summons; see "Targets, selections and choices" |
 
 ### Step types
@@ -322,6 +328,41 @@ LP changes and ATK/DEF changes are left out: they follow from the steps.
   (MSG_CHAIN_DISABLED), for example Infinite Impermanence on Reinoheart.
 - In both cases the activation happened and its costs were paid.
 
+### Which link caused a step
+
+```json
+{ "type": "activate", "player": 0, "card": "p1-card-010", "from": "zone-em-left", "to": "zone-em-left", "chainLink": 1 }
+{ "type": "activate", "player": 1, "card": "p2-card-000", "from": "zone-hand", "to": "zone-s2", "chainLink": 2 }
+{ "type": "activate", "player": 0, "card": "p1-card-006", "from": "zone-hand", "to": "zone-s4", "chainLink": 3 }
+{ "type": "fusion-summon", "player": 0, "card": "p1-card-011", "from": "zone-extra", "to": "zone-m3",
+  "causedBy": { "link": 3, "as": "effect" } }
+{ "type": "add-to-hand", "player": 0, "card": "p1-card-012", "from": "zone-deck", "to": "zone-hand",
+  "causedBy": { "link": 1, "as": "effect" } }
+{ "type": "send-to-gy", "player": 0, "card": "p1-card-006", "from": "zone-s4", "to": "zone-gy",
+  "causedBy": { "link": 3, "as": "cleanup" } }
+```
+
+`causedBy.link` is the `chainLink` of an `activate` step in the most recent chain (the one that began
+at the last `chainLink: 1`). `causedBy.as` is one of:
+
+| `as` | When the step happened |
+|---|---|
+| `cost` | While the link was activated. Almost always its cost (a discard, a Tribute, a detached material, a revealed card), now and then something paying it set off, such as an Equip Spell losing its monster. |
+| `effect` | While the link resolved: whatever its effect did. |
+| `cleanup` | After the whole chain resolved: the activated Spell/Trap itself going to the GY (or being banished) by the game rules. |
+
+- An `activate` step never has `causedBy`, and no other step has `chainLink`.
+- In file order, a link's `cost` steps come right after its `activate`, `effect` steps run from the
+  highest link down to 1, and `cleanup` steps come last.
+- A link can have no `effect` steps: it was negated, or its effect moved no cards (LP and ATK/DEF
+  changes aren't steps).
+- `causedBy` says nothing about whose card moved. `player` still means what "Whose step it is" says, so
+  an effect of yours that destroys the opponent's card gives a `player: 1` step caused by your link.
+- A step without `causedBy` is a player's own action (a Normal Summon, a summon procedure, a Set), a
+  marker, or a rule move. The exception is a summon that an effect makes only after the last link
+  has resolved, such as an immediate Synchro Summon: that step and its materials aren't tagged (about
+  50 of 30,000 steps in 383 replays, none in `assets/data/combos/`).
+
 ### Targets, selections and choices
 
 ```json
@@ -366,7 +407,7 @@ Re-running the recorded duel recovers them all.
 ### Player actions and their consequences
 
 Steps record everything that moved, not only player decisions. Costs, effect results and rule moves
-are steps too. **There is no field yet that marks a step as a cost or a chain result.** In practice:
+are steps too. `causedBy` marks the ones a chain link made happen. For exports without it, in practice:
 
 - The steps between an `activate` and the next activation or chain resolution are mostly its costs
   (discards, tributes, detached materials).
@@ -406,6 +447,12 @@ are steps too. **There is no field yet that marks a step as a cost or a chain re
 `assets/js/replay-v2.js` holds the v2 rules for the site (browser global `ReplayV2`, also
 `require()`-able from Node):
 
+- **Chains.** `chainFrames()` turns `chainLink`, `causedBy`, `negated` and `disabled` into one frame per
+  step: which links are waiting, resolving or finished, and which ones finish before the next step
+  without a step of their own (`settle`: negated, or no card moved). `chain-display.js` draws it on
+  both boards, as a stack of small cards and a numbered seal on each card, for chains of two or more
+  links. ComboSounds plays `chain-link` as a link is added and `chain-resolve` or `negate` as it
+  resolves. Exports without `causedBy` show no stack, only the link number on an activation.
 - `combo-system.js` loads it on demand when it meets a v2 combo. `prepareForSimulator()` cuts the
   combo to player 0's first turn and to player 0's half of the board: the opponent's moves become
   log lines and step-list entries tagged "Opponent", a card that crosses to the opponent's half
@@ -440,7 +487,8 @@ are steps too. **There is no field yet that marks a step as a cost or a chain re
   choices"); the rest are only in `duel.replay.responses`.
 - **Lasting targets** (MSG_CARD_TARGET: an Equip-like card pointing at a monster for as long as it
   stays) are decoded but not exported.
-- **No cost/result tagging** (see above).
+- **LP payments, damage and ATK/DEF changes aren't steps**, so a link that only does those has no
+  `causedBy` steps.
 - **Tag duels (2 vs 2) aren't tracked.** Hands swapped in from a tag partner get fresh ids.
 - In a handful of long full duels the tracker misses a card's arrival somewhere. That card then
   starts in `zone-deck` (9 of 225 local replays, none of them combo guides).

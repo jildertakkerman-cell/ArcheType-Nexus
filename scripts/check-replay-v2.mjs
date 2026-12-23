@@ -58,13 +58,13 @@ const bump = (bag, rule, where) => {
     if (examples[rule].length < 3) examples[rule].push(where);
 };
 
-const stats = { files: files.length, v1: 0, v2: 0, steps: 0, windowSteps: 0, goingSecond: 0, multiTurn: 0 };
+const stats = { files: files.length, v1: 0, v2: 0, steps: 0, windowSteps: 0, goingSecond: 0, multiTurn: 0, chainLinks: 0 };
 const PILES = new Set(['zone-hand', 'zone-deck', 'zone-extra', 'zone-gy', 'zone-banish']);
 
 for (const file of files) {
     let data;
     try {
-        data = JSON.parse(fs.readFileSync(file, 'utf8'));
+        data = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));   // a few files start with a BOM
     } catch {
         continue;   // not JSON, or an upload-time analysis that failed to write
     }
@@ -123,8 +123,35 @@ for (const file of files) {
             ReplayV2.applyToBoard(board, step);
         });
 
+        // chains: a `causedBy` names a link of the current chain, and the viewers see every link resolve
+        // once, from the last to the first
+        if (!steps.some(s => s.causedBy)) bump(notes, 'no `causedBy`: the viewers show no chain', where);
+        let onChain = 0;
+        steps.forEach((step, i) => {
+            if (step.type === 'activate') {
+                if (step.causedBy) bump(errors, '`causedBy` on an activation', `${where} step ${i}`);
+                if (step.chainLink) onChain = step.chainLink;
+            } else if (step.causedBy && !(step.causedBy.link >= 1 && step.causedBy.link <= onChain)) {
+                bump(errors, '`causedBy` names a link that is not on the chain', `${where} step ${i}`);
+            }
+        });
+
         // The viewers' own preparation must not throw or point at unknown cards.
         try {
+            const due = new Map();   // chain → the link that has to finish next
+            ReplayV2.prepareForSimulator(combo, { range: 'all' }).steps.forEach((s, i) => {
+                const frame = s._v2.frame;
+                if (!frame) return;
+                stats.chainLinks += due.has(frame.chain) ? 0 : frame.chain.length;
+                if (!due.has(frame.chain)) due.set(frame.chain, frame.chain.length);
+                if (frame.finished !== due.get(frame.chain) + 1) bump(errors, 'a chain link resolves out of order', `${where} step ${i}`);
+                if (frame.as === 'effect' && frame.link !== due.get(frame.chain)) bump(errors, 'a chain link works after it resolved', `${where} step ${i}`);
+                frame.settle.forEach(link => {
+                    if (link !== due.get(frame.chain)) bump(errors, 'a chain link resolves out of order', `${where} step ${i}`);
+                    due.set(frame.chain, link - 1);
+                });
+            });
+            for (const left of due.values()) if (left) bump(errors, 'a chain never finishes resolving', where);
             const prepared = ReplayV2.prepareForSimulator(combo);
             stats.windowSteps += prepared.steps.length;
             const shown = new Set(prepared.cards.map(c => c.id));
@@ -160,6 +187,7 @@ const print = (title, bag) => {
 console.log(`${stats.files} replay exports: ${stats.v2} v2 combos, ${stats.v1} v1 (skipped)`);
 console.log(`${stats.steps} steps; player 0's first turn averages ${stats.v2 ? Math.round(stats.windowSteps / stats.v2) : 0} steps`);
 console.log(`${stats.multiTurn} combos run past turn 1; ${stats.goingSecond} have player 0 going second`);
+console.log(`${stats.chainLinks} links in chains of two or more`);
 print('Errors (rules the viewers rely on)', errors);
 print('Notes (data quirks)', notes);
 

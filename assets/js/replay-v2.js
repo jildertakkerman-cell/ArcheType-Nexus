@@ -140,6 +140,98 @@
     }
 
     /* ------------------------------------------------------------------
+       Chains — which link each step belongs to, and how the chain stands
+       ------------------------------------------------------------------ */
+
+    // One frame per item, or null outside a chain of two or more links (a single
+    // activation is no chain to show). Drawn by chain-display.js.
+    //
+    // Items, in order: { link } for an activation (its chain link number, with
+    // `card`, `player`, `negated`, `disabled`), { by } for a step a link caused
+    // (`causedBy`), { voids: n } for a log entry saying link n was negated, and {}
+    // for anything else.
+    //
+    // A frame:
+    //   chain    the chain's links, lowest first: { link, card, player, negated, disabled }
+    //   shown    how many links are on it so far
+    //   as       what the item is to the chain: 'activate', 'cost', 'effect',
+    //            'cleanup', or null
+    //   link     the link at work; null once every link has resolved
+    //   resolving `link` is resolving, not still being activated
+    //   starts   this is the first thing `link` does as it resolves
+    //   finished links from this number up have resolved
+    //   voided   links already said to be negated ({ voids } items only)
+    //   settle   links that finish after this item and before the next one, in
+    //            order. Every link has to be seen resolving, and one that was
+    //            negated or moves no card has no step of its own.
+    //
+    // Exports from before `causedBy` can't say when a link resolves, so they get no
+    // frames at all rather than a chain that resolves at the wrong moment.
+    function chainFrames(items) {
+        const frames = items.map(() => null);
+        if (!items.some(it => it.by)) return frames;
+
+        const chains = [];
+        items.forEach((it, i) => {
+            if (it.link === 1) chains.push({ links: [], from: i, to: i });
+            const chain = chains[chains.length - 1];
+            if (!chain) return;
+            if (it.link) {
+                chain.links.push({ link: it.link, card: it.card, player: it.player, negated: !!it.negated, disabled: !!it.disabled });
+            }
+            if (it.link || it.by || it.voids) chain.to = i;
+        });
+
+        // (a log can miss an activation it had no card for: that chain can't be shown whole)
+        const whole = c => c.links.length > 1 && c.links.every((l, k) => l.link === k + 1);
+        chains.filter(whole).forEach(({ links, from, to }) => {
+            const size = links.length;
+            const voided = [];
+            const begun = new Set();
+            let shown = 0, finished = size + 1, link = null, as = null;
+            for (let i = from; i <= to; i++) {
+                const it = items[i];
+                let starts = false;
+                as = null;
+                if (it.voids) voided.push(it.voids);
+                if (it.link) {
+                    shown = link = it.link;
+                    as = 'activate';
+                } else if (it.by) {
+                    as = it.by.as;
+                    link = as === 'cleanup' ? null : it.by.link;
+                    if (as === 'effect') {
+                        finished = link + 1;
+                        starts = !begun.has(link);
+                        begun.add(link);
+                    } else if (as === 'cleanup') {
+                        finished = 1;
+                    }
+                }
+
+                // What has to be over before the next item: everything above the link it
+                // belongs to, or the whole chain at its end
+                const next = i < to ? items[i + 1] : null;
+                let over = finished;
+                if (!next || (next.by && next.by.as === 'cleanup')) over = 1;
+                else if (next.by && next.by.as === 'effect') over = Math.min(finished, next.by.link + 1);
+                const settle = [];
+                for (let n = finished - 1; n >= over; n--) settle.push(n);
+
+                frames[i] = {
+                    chain: links, shown, as, link, resolving: begun.has(link), starts, finished, voided: voided.slice(), settle,
+                };
+                finished = over;
+            }
+        });
+        return frames;
+    }
+
+    const chainItem = step => (step.type === 'activate'
+        ? { link: step.chainLink, card: step.card, player: step.player, negated: step.negated, disabled: step.disabled }
+        : { by: step.causedBy });
+
+    /* ------------------------------------------------------------------
        Board tracking — where each copy is, and on whose half
        ------------------------------------------------------------------ */
 
@@ -195,12 +287,14 @@
 
     // `text` is generated and fine to show, except that a multi-card draw only
     // names its first card. Negation isn't in the text at all.
-    function stepLabel(step) {
+    // `plain` leaves the negation out, for a chain that shows it when it happens.
+    function stepLabel(step, plain = false) {
         let text = step.text || step.type;
         const acts = stepActions(step);
         if (step.type === 'draw' && acts.length > 1) {
             text = `${step.player === 1 ? 'Opponent: ' : ''}Draw ${acts.length} cards`;
         }
+        if (plain) return text;
         if (step.negated) text += ' (negated)';
         else if (step.disabled) text += ' (effect negated)';
         return text;
@@ -255,7 +349,10 @@
         'return-to-deck': 'to-hand',
     };
 
-    function soundFor(step) {
+    // In a chain of two or more links the activations sound the chain itself, and a
+    // negation is heard when it happens: as the chain resolves.
+    function soundFor(step, chained = false) {
+        if (step.type === 'activate' && chained) return 'chain-link';
         if (step.type === 'activate' && (step.negated || step.disabled)) return 'negate';
         if (SUMMON_ANIMATION[step.type] && !summonAnimation(step)) return 'special-summon';
         return SOUNDS[step.type] || 'step';
@@ -284,6 +381,7 @@
         const steps = combo.steps || [];
         const { start, end } = resolveRange(combo, range);
         const marks = annotate(combo);
+        const frames = chainFrames(steps.map(chainItem));
         const board = boardAt(combo, start);
 
         const names = {};
@@ -332,6 +430,7 @@
         const replayed = new Map(board);
         const out = steps.slice(start, end).map((step, k) => {
             const m = marks[start + k];
+            const frame = frames[start + k];
             const moves = [];
             stepActions(step).forEach(a => {
                 const before = replayed.get(a.card) || { side: owner(a.card) };
@@ -357,7 +456,9 @@
                     negated: !!step.negated,
                     disabled: !!step.disabled,
                     anim: summonAnimation(step),
-                    sound: soundFor(step),
+                    sound: soundFor(step, !!frame),
+                    frame,
+                    plainText: stepLabel(step, true),
                     empty: false,
                     index: start + k,
                 },
@@ -384,6 +485,7 @@
             startMaterials,
             opponentField,
             hasDecks: Array.isArray(combo.decks),
+            hasChains: out.some(s => s._v2.frame),
         };
         return prepared;
     }
@@ -506,6 +608,8 @@
                 actions,
             };
             if (m.chainLink) entry.chainLink = m.chainLink;
+            if (step.causedBy) entry.causedBy = step.causedBy;
+            if (step.negated) entry.negated = true;
             // The browser strikes these through; `disabled` (effect negated at
             // resolution) reads the same to a viewer.
             if (step.negated || step.disabled) entry._isNegated = true;
@@ -525,6 +629,7 @@
         primaryCard,
         decodeDesc,
         annotate,
+        chainFrames,
         startingBoard,
         applyToBoard,
         boardAt,

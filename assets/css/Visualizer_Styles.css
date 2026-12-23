@@ -1006,9 +1006,413 @@
     color: #fca5a5;
 }
 
+.sim-log .log-entry.log-chain {
+    color: #fde68a;
+    white-space: pre-wrap;
+}
+
 @keyframes fadeIn {
     to {
         opacity: 1;
+    }
+}
+
+/* Chain stack (assets/js/chain-display.js)
+   -------------------------------------------------------------------------
+   The chain in the free corner left of the Extra Monster Zones: one small card
+   per link, joined by a chain, first link on the left. The link at work is gold,
+   the ones waiting have their player's colour, and a link that has resolved goes
+   dark and lets go of the chain. Under 769px there is no free corner, so it's a
+   row under the hand, with its height reserved on combos that have a chain.
+   A seal with the same number and colour sits on each card on the board. */
+.chain-stack {
+    --chain-own: #38bdf8;
+    --chain-opponent: #f87171;
+    --chain-live: #facc15;
+    --chain-card: 46px;
+
+    position: absolute;
+    z-index: 5; /* over the field's scanlines, under the cards (10) */
+    top: 10px;
+    left: 14px;
+    right: calc(50% + 166px); /* the left Extra Monster Zone, and the card that sticks out of it */
+    container-type: inline-size;
+    height: 112px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 7px;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.35s ease, visibility 0s 0.35s;
+}
+
+.chain-stack.is-open {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.15s ease;
+}
+
+/* --links (set by the script) is how many links the whole chain has. A long one closes up until its cards overlap,
+   and keeps its spacing from the first link on. */
+.chain-links {
+    --room: 100cqw;
+    --gap: clamp(
+        var(--chain-card) * -0.6,
+        (var(--room) - 4px - var(--links) * var(--chain-card)) / (var(--links) - 1),
+        var(--chain-card) * 0.36);
+    list-style: none;
+    margin: 0;
+    padding: 0 0 0 2px;
+    display: flex;
+}
+
+.chain-item {
+    --chain-color: var(--chain-own);
+    position: relative;
+    flex: none;
+    width: var(--chain-card);
+    margin: 0;
+    transition: filter 0.3s ease, transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.chain-item.is-new {
+    animation: chainItemIn 0.32s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.chain-item + .chain-item {
+    margin-left: var(--gap);
+}
+
+.chain-item.is-opponent {
+    --chain-color: var(--chain-opponent);
+}
+
+.chain-item[hidden] {
+    display: none;
+}
+
+.chain-item[data-state='active'],
+.chain-item[data-state='resolving'] {
+    --chain-color: var(--chain-live);
+    z-index: 1;
+}
+
+.chain-item[data-state='resolving'] {
+    transform: translateY(-3px);
+}
+
+.chain-card {
+    display: block;
+    width: var(--chain-card);
+    aspect-ratio: 59 / 86;
+    padding: 0;
+    border: 2px solid var(--chain-color);
+    border-radius: 4px;
+    background: #0f172a url('https://images.ygoprodeck.com/images/cards/back_high.jpg') center / cover no-repeat;
+    box-shadow: 0 3px 8px rgba(0, 0, 0, 0.55);
+    cursor: pointer;
+    transition: border-color 0.25s ease, box-shadow 0.25s ease, filter 0.3s ease, opacity 0.3s ease;
+}
+
+.chain-card:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+}
+
+.chain-item[data-state='active'] .chain-card,
+.chain-item[data-state='resolving'] .chain-card {
+    box-shadow: 0 0 14px color-mix(in srgb, var(--chain-live) 60%, transparent), 0 3px 8px rgba(0, 0, 0, 0.55);
+}
+
+.chain-item[data-state='done'] .chain-card {
+    border-color: #475569;
+    opacity: 0.45;
+    filter: grayscale(1);
+}
+
+.chain-item[data-state='negated'] .chain-card {
+    border-color: #ef4444;
+    filter: grayscale(1) brightness(0.55);
+}
+
+.chain-number,
+.chain-seal {
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: #0b1026;
+    border: 2px solid var(--chain-color);
+    color: #fff;
+    font: 800 0.75rem/1 'Inter', sans-serif;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+}
+
+.chain-number {
+    position: absolute;
+    left: calc(var(--chain-card) / 2);
+    bottom: -7px;
+    width: 21px;
+    height: 21px;
+    transform: translateX(-50%);
+    transition: border-color 0.25s ease, background-color 0.25s ease;
+}
+
+.chain-item[data-state='active'] .chain-number,
+.chain-item[data-state='resolving'] .chain-number,
+.chain-seal.is-active,
+.chain-seal.is-resolving {
+    background: var(--chain-live);
+    color: #1c1917;
+}
+
+.chain-item[data-state='done'] .chain-number {
+    border-color: #475569;
+    color: #94a3b8;
+}
+
+.chain-item[data-state='negated'] .chain-number,
+.chain-seal.is-negated {
+    background: #b91c1c;
+    border-color: #fecaca;
+}
+
+/* A cross over a negated link */
+.chain-item[data-state='negated']::after {
+    content: '';
+    position: absolute;
+    top: 14%;
+    left: 8px;
+    width: calc(var(--chain-card) - 16px);
+    aspect-ratio: 1;
+    background:
+        linear-gradient(45deg, transparent calc(50% - 1.5px), #f87171 0 calc(50% + 1.5px), transparent 0),
+        linear-gradient(-45deg, transparent calc(50% - 1.5px), #f87171 0 calc(50% + 1.5px), transparent 0);
+    pointer-events: none;
+}
+
+/* The chain between a link and the one before it: three rings, in the gap */
+.chain-item + .chain-item::before {
+    content: '';
+    position: absolute;
+    top: calc(var(--chain-card) * 0.729 - 5px); /* half the card's height */
+    --width: max(var(--gap) + 8px, 20px);
+    left: calc((var(--gap) + var(--width)) / -2);
+    width: var(--width);
+    height: 10px;
+    z-index: 1;
+    background: #cbd5e1;
+    --rings: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 10'%3E%3Cg fill='none' stroke='%23000' stroke-width='2'%3E%3Crect x='1' y='1.5' width='10' height='7' rx='3.5'/%3E%3Crect x='15' y='1.5' width='10' height='7' rx='3.5'/%3E%3Cpath d='M8 5h10' stroke-width='2.6' stroke-linecap='round'/%3E%3C/g%3E%3C/svg%3E");
+    -webkit-mask: var(--rings) center / 100% 100% no-repeat;
+    mask: var(--rings) center / 100% 100% no-repeat;
+    transition: opacity 0.3s ease, transform 0.3s ease;
+    pointer-events: none;
+}
+
+.chain-item[data-state='active']::before,
+.chain-item[data-state='resolving']::before {
+    background: var(--chain-live);
+}
+
+.chain-item[data-state='done']::before,
+.chain-item[data-state='negated']::before {
+    opacity: 0;
+    transform: scaleX(1.5);
+}
+
+.chain-caption {
+    margin: 0;
+    padding-top: 3px;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+    font-family: 'Inter', sans-serif;
+    line-height: 1.25;
+    text-align: left;
+}
+
+.chain-what,
+.chain-who {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chain-what {
+    color: #fde68a;
+    font-size: 0.72rem;
+    font-weight: 700;
+}
+
+.chain-who {
+    color: #bae6fd;
+    font-size: 0.68rem;
+}
+
+.chain-who.is-opponent {
+    color: #fca5a5;
+}
+
+/* On the cards */
+.card-token.in-chain {
+    z-index: 30; /* a card activating in the GY comes out on top of its pile */
+}
+
+.chain-seal {
+    --chain-color: #38bdf8;
+    --chain-live: #facc15;
+    position: absolute;
+    top: 5px;
+    left: 50%;
+    z-index: 25;
+    width: 32px;
+    height: 32px;
+    margin-left: -16px;
+    font-size: 1.05rem;
+    box-shadow: 0 0 0 3px rgba(2, 6, 23, 0.55), 0 2px 10px rgba(0, 0, 0, 0.6);
+}
+
+.chain-seal.is-new {
+    animation: chainSealIn 0.35s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.chain-seal.is-opponent {
+    --chain-color: #f87171;
+}
+
+.chain-seal.is-active,
+.chain-seal.is-resolving {
+    --chain-color: #fef9c3;
+}
+
+.chain-seal.is-resolving,
+.chain-seal.is-resolving.is-new {
+    animation: chainSealPulse 0.5s ease-out;
+}
+
+/* A cross instead of the number, which wouldn't be readable under it */
+.chain-seal.is-negated {
+    font-size: 0;
+}
+
+.chain-seal.is-negated::after {
+    content: '\2715';
+    font-size: 1.05rem;
+}
+
+/* Sideways cards: the number stays upright */
+.card-token[data-zone='zone-banish'] .chain-seal {
+    rotate: -90deg;
+}
+
+@keyframes chainItemIn {
+    from {
+        opacity: 0;
+        transform: translateX(16px) scale(0.8);
+    }
+}
+
+@keyframes chainSealIn {
+    from {
+        opacity: 0;
+        scale: 2;
+    }
+}
+
+@keyframes chainSealPulse {
+    40% {
+        scale: 1.35;
+        box-shadow: 0 0 0 7px rgba(250, 204, 21, 0.25), 0 0 22px rgba(250, 204, 21, 0.8);
+    }
+}
+
+@media (max-width: 1024px) {
+    .chain-stack {
+        --chain-card: 38px;
+        top: 6px;
+        height: 94px;
+        gap: 5px;
+    }
+}
+
+@media (max-width: 768px) {
+    .chain-stack {
+        --chain-card: 32px;
+        position: static;
+        flex: none;
+        flex-direction: row;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 6px;
+        height: 64px;
+        padding: 0 10px 4px;
+        border-top: 1px solid var(--field-edge, rgba(99, 102, 241, 0.45));
+        background: rgba(5, 7, 26, 0.9);
+    }
+
+    .chain-stack:not(.has-chains) {
+        display: none;
+    }
+
+    /* The row keeps its place between chains, so nothing under it jumps */
+    .chain-stack:not(.is-open) {
+        opacity: 1;
+        visibility: visible;
+        transition: none;
+    }
+
+    .chain-stack:not(.is-open) > * {
+        display: none;
+    }
+
+    .chain-stack:not(.is-open)::before {
+        content: 'Chain Links show here';
+        color: #64748b;
+        font-size: 0.72rem;
+    }
+
+    .chain-links {
+        --room: 100cqw - 122px; /* the caption, the gap before it and the row's padding */
+        flex: none;
+    }
+
+    .chain-number {
+        width: 18px;
+        height: 18px;
+        font-size: 0.68rem;
+    }
+
+    .chain-caption {
+        flex: 1;
+        padding: 0;
+    }
+
+    .chain-what,
+    .chain-who {
+        white-space: normal;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+    }
+
+    .chain-seal {
+        width: 24px;
+        height: 24px;
+        margin-left: -12px;
+        top: 3px;
+        font-size: 0.82rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .chain-stack,
+    .chain-stack *,
+    .chain-stack *::before,
+    .chain-seal {
+        animation: none !important;
+        transition: none !important;
     }
 }
 

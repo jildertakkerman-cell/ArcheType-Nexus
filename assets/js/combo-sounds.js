@@ -8,11 +8,13 @@
  *         synchro | fusion | contact-fusion | xyz | link | ritual | pendulum
  *         equip | effect | negate | attack | lp-damage | lp-recover
  *         to-gy | to-banish | combo-complete | step | deal (another combo is picked)
+ *         chain-link | chain-resolve (both take the link: play('chain-link', { link: 2 }))
  *
  * How the set hangs together:
  *   - Pitched sounds share C major / A minor (the key of ComboMusic's first track), so any two can overlap.
  *   - The sounds a combo repeats most don't repeat themselves: effects climb a scale until the next big summon,
  *     Special Summons walk through four chords, and card noises are built from random paper grains.
+ *   - A chain climbs a chord as it's built, one note per link, and comes back down the same notes as it resolves.
  *   - A card needs LAND_S to reach its zone, so taps and thuds wait for it.
  *   - Low hits carry a body above 250Hz as well: phone speakers play nothing below that.
  *
@@ -53,9 +55,12 @@ class ComboSounds {
     static LAND_S = 0.2;
     // Effect activations this close together count as one build-up
     static CLIMB_RESET_S = 7;
+    // The note of each chain link: C E G A, then the same an octave up
+    static CHAIN_NOTES = [523.25, 659.25, 783.99, 880, 1046.5, 1318.5, 1567.98];
 
     // [method, tier, trim dB, approx length incl. tail (s), pitch spread (± cents)]
-    // Tiers: major = extra deck / finale (ducks older tails), mid, minor = frequent (randomised a little)
+    // Tiers: major = extra deck / finale (ducks older tails), mid, minor = frequent (randomised a little),
+    //        layer = under the sound of the step it comes with, so neither of the two ducks the other
     // Spread: wide for card noises (no two cards sound alike), narrow for notes (they must stay in tune)
     static EVENTS = {
         'draw':           ['_draw',           'minor',   3.3, 1.2,   5],
@@ -75,6 +80,8 @@ class ComboSounds {
         'equip':          ['_equip',          'mid',   0.8, 0.9,   0],
         'effect':         ['_effect',         'minor',   3.2, 1.0,   4],
         'negate':         ['_negate',         'mid',   3.6, 0.8,   0],
+        'chain-link':     ['_chainLink',      'minor',   3.8, 0.9,   4],
+        'chain-resolve':  ['_chainResolve',   'layer',   8.0, 0.8,   0],
         'attack':         ['_attack',         'mid',   0.0, 0.7,  60],
         'lp-damage':      ['_lpDamage',       'mid',   0.5, 0.9,  30],
         'lp-recover':     ['_lpRecover',      'minor',   0.6, 1.2,   5],
@@ -200,7 +207,7 @@ class ComboSounds {
 
     // ── Playback ───────────────────────────────────────────────────────────────
 
-    static play(event) {
+    static play(event, detail = {}) {
         if (this._muted) return;
         const entry = this.EVENTS[event];
         if (!entry) return;
@@ -218,7 +225,9 @@ class ComboSounds {
         const t0 = Math.max(now + 0.006, this._openAt);
         // Every new sound steps in front of the older tails, a big one further than a small one
         this._voices = this._voices.filter(vc => vc.end > now);
+        const layer = tier === 'layer';
         this._voices.forEach(vc => {
+            if (layer || (vc.tier === 'layer' && now - vc.born < 0.06)) return;
             // A new combo clears the table: whatever the last one left ringing goes with it
             const duck = event === 'deal' ? 0.05 : tier === 'major' ? 0.4 : (vc.tier === 'major' ? 1 : 0.6);
             if (duck >= vc.duck) return;
@@ -231,10 +240,12 @@ class ComboSounds {
 
         // The same small sound several times in a row (three materials to the GY) moves to the background
         const gap = now - this._lastAny;
-        this._lastAny = now;
-        this._streak = event === this._streak.event && gap < 3 ? { event, n: this._streak.n + 1 } : { event, n: 0 };
+        if (!layer) {
+            this._lastAny = now;
+            this._streak = event === this._streak.event && gap < 3 ? { event, n: this._streak.n + 1 } : { event, n: 0 };
+        }
         const minor = tier === 'minor';
-        const again = minor && event !== 'effect' ? -1.2 * Math.min(this._streak.n, 3) : 0;
+        const again = minor && event !== 'effect' && event !== 'chain-link' ? -1.2 * Math.min(this._streak.n, 3) : 0;
 
         // Frequent sounds get a little pitch/level variation to avoid the machine-gun effect
         this._cents = (Math.random() * 2 - 1) * spread;
@@ -252,13 +263,13 @@ class ComboSounds {
         dry.connect(master);
         wet.connect(this._getReverbIn(ctx));
 
-        if (typeof ComboMusic !== 'undefined') ComboMusic._duckFor(ctx, t0, tier);
+        if (typeof ComboMusic !== 'undefined' && !layer) ComboMusic._duckFor(ctx, t0, tier);
 
         this._t0 = t0;
         this._wet = wet;
-        this[method](ctx, this.BASE, dry);
+        this[method](ctx, this.BASE, dry, detail);
         this._cents = 0;
-        this._voices.push({ dry, wet, level, room, tier, duck: 1, end: t0 + length + 0.2 });
+        this._voices.push({ dry, wet, level, room, tier, duck: 1, born: now, end: t0 + length + 0.2 });
     }
 
     static _fadeVoice(vc, target, t, tc) {
@@ -730,6 +741,63 @@ class ComboSounds {
         const lowSide = this._pan(ctx, -pan);
         low.connect(lg); lg.connect(lowSide); lowSide.connect(out);
         low.start(now); low.stop(now + 0.5);
+    }
+
+    static _chainNote(link) {
+        return this.CHAIN_NOTES[Math.max(0, Math.min((link || 1) - 1, this.CHAIN_NOTES.length - 1))];
+    }
+
+    // A link going on the chain: the ring of metal closing on metal, twice, and this link's note over it. The first
+    // link has nothing to close on yet, so it's the note alone.
+    static _chainLink(ctx, v, out, { link = 1 } = {}) {
+        const now = this._t0;
+        const freq = this._chainNote(link);
+        const pan = this._pan(ctx, (link % 2 ? -1 : 1) * 0.18);
+        pan.connect(out);
+        if (link > 1) {
+            [[0, 1], [0.055, 0.7]].forEach(([delay, level]) => {
+                const t = now + delay;
+                this._noise(ctx, v * 0.2 * level, 0.001, 0.014, 'highpass', 4200, delay, pan);
+                // Partials of a small steel ring: not in any scale, and too short to hear as notes
+                [[1870, 0.12, 0.1], [2930, 0.09, 0.075], [4410, 0.05, 0.05]].forEach(([f, lvl, dur]) => {
+                    const o = this._osc(ctx, 'triangle');
+                    o.frequency.setValueAtTime(f * (delay ? 1.06 : 1), t);
+                    const g = this._env(ctx, t, v * lvl * level, 0.001, dur);
+                    o.connect(g); g.connect(pan);
+                    this._reverbSend(ctx, g, 0.12);
+                    o.start(t); o.stop(t + dur + 0.02);
+                });
+            });
+            this._body(ctx, out, now + 0.055, 392, 0.09, v * 0.26);
+        }
+        const at = now + (link > 1 ? 0.06 : 0);
+        const note = this._fm(ctx, freq, 2, 0.7, at, 0.5, 'triangle');
+        const g = this._env(ctx, at, v * 0.36, 0.005, 0.48);
+        note.connect(g); g.connect(pan);
+        this._reverbSend(ctx, g, 0.22);
+        note.start(at); note.stop(at + 0.52);
+        const low = this._fm(ctx, freq / 2, 1, 0.3, at, 0.36);
+        const lg = this._env(ctx, at, v * 0.2, 0.008, 0.36);
+        low.connect(lg); lg.connect(out);
+        low.start(at); low.stop(at + 0.4);
+    }
+
+    // A link coming off as it resolves: a light unlatching, and its note again, shorter. The first link is the end of
+    // the chain, so its note gets the low octave and the fifth to rest on.
+    static _chainResolve(ctx, v, out, { link = 1 } = {}) {
+        const now = this._t0;
+        const freq = this._chainNote(link);
+        this._noise(ctx, v * 0.16, 0.001, 0.016, 'bandpass', 3400, 0, out, 1.4);
+        const notes = link > 1 ? [[freq, 0.24, 0.26]] : [[freq, 0.2, 0.42], [freq / 2, 0.12, 0.5], [freq * 0.75, 0.11, 0.46]];
+        notes.forEach(([f, level, dur], i) => {
+            const t = now + 0.012 + i * 0.012;
+            const note = this._fm(ctx, f, 2, 0.35, t, dur, 'triangle');
+            const g = this._env(ctx, t, v * level, 0.005, dur);
+            const side = this._pan(ctx, [0, -0.2, 0.2][i]);
+            note.connect(g); g.connect(side); side.connect(out);
+            this._reverbSend(ctx, g, 0.2);
+            note.start(t); note.stop(t + dur + 0.04);
+        });
     }
 
     // Glass crack + resonant power-down buzz + weighty thump — aggressive spell cancellation

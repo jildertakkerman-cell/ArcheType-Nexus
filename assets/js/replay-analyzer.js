@@ -67,12 +67,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 const DUEL_SOURCE_SITE = /^assets\/data\/combos\/[\w.-]+\.json$/;
 const DUEL_SOURCE_GCS = /^(?:combo-json|replays_json)\/[^?#]+\.json$/;
 const DUEL_GCS_BASE = 'https://storage.googleapis.com/yugioh-card-images-archetype-nexus/';
+// Exports are cached for a year. Raise this after replacing them in the bucket under
+// the same names (2: `causedBy` added, 2026-12-23).
+const DUEL_GCS_REVISION = 2;
 
 async function openDuelView(src, key) {
     let url = null;
     if (DUEL_SOURCE_SITE.test(src)) url = '../' + src;
     else if (DUEL_SOURCE_GCS.test(src) && !src.split('/').includes('..')) {
-        url = DUEL_GCS_BASE + src.split('/').map(encodeURIComponent).join('/');
+        url = DUEL_GCS_BASE + src.split('/').map(encodeURIComponent).join('/') + `?v=${DUEL_GCS_REVISION}`;
     }
     if (!url) {
         showError('That duel link isn\'t one this page can open.');
