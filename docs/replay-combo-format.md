@@ -60,6 +60,19 @@ per replay always gives it. Of its 227 files:
 }
 ```
 
+**Picker fields.** Every combo in `assets/data/combos/*-combos.json`, v1 or v2, can also have these. They
+are written by hand when a line is adopted; the generator doesn't make them. The combo picker
+(`ComboSelector` in `combo-system.js`) shows one picture tile per combo from them:
+
+| Field | Meaning |
+|---|---|
+| `shortTitle` | The tile's name: the cards the line starts from, such as `Dictator + Maiden`. Keep it under about 28 characters, and different from the other tiles in its group. Without it the tile shows the full `title`. |
+| `keyCards` | One or two card names whose art fills the tile, spelled as in `cards`. Without it: the first hand card the line plays. |
+| `turn` | `"second"`, or `"opponent"` for a line on the opponent's turn. Left out means going first. |
+| `date` | Sorts the tiles (newest first) and fades the art of older lines. Use the day the replay was **recorded**: the timestamp in the `.yrpX` header (bytes 12-15, seconds since 1970). The timestamps at the start of the file names are upload and conversion times. |
+| `description` | What the line does, shown in the panel next to the tiles (under them on a phone). `<br><br>` starts a new paragraph. The panel shows about five lines and hides the rest behind "Read more", so open with what the line starts from and ends on. |
+| `credits` | Who gets the credit, shown under the chosen combo's title. |
+
 **Player 0 is the combo player** (the replay's first player, usually the uploader). Player 1 is the
 opponent.
 

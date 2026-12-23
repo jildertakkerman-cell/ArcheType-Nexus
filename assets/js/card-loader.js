@@ -1396,8 +1396,10 @@ window.CardLoader = (function () {
 
     /**
      * Get card image URL by name
+     * @param {string} cardName
+     * @param {boolean} [urgent] - fetch the image ahead of the page's other pictures
      */
-    async function getCardImageUrl(cardName) {
+    async function getCardImageUrl(cardName, urgent = false) {
         try {
             const cardInfo = await fetchCardData(cardName);
             if (!cardInfo) return null;
@@ -1406,6 +1408,7 @@ window.CardLoader = (function () {
             // Test GCS URL; resolve with ygoprodeck CDN if the bucket image is missing
             return new Promise(resolve => {
                 const img = new Image();
+                if (urgent) img.fetchPriority = 'high';
                 img.onload = () => resolve(gcsUrl);
                 img.onerror = () => resolve(fallbackUrl);
                 img.src = gcsUrl;

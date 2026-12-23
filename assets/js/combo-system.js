@@ -1,7 +1,7 @@
 /**
  * Fetches vote rows for a batch of static combo ids from `staticcombovotes`
  * in one query, reducing them into per-combo up/down/score/userVote. Shared
- * by ComboSelector (list badges + sort) and ComboGuide (vote bar) so a page
+ * by ComboSelector (votes of the chosen combo) and ComboGuide (vote bar) so a page
  * only pays for one Supabase round trip instead of two.
  */
 async function fetchStaticComboVotes(comboIds) {
@@ -224,8 +224,10 @@ class ComboLoader {
                     </a>
                 </div>
                 <div id="${containerId}-curated-view" class="combo-hub-view">
-                    <div id="${selectorContainerId}"></div>
-                    <div id="${guideContainerId}"></div>
+                    <div class="combo-stage">
+                        <div id="${selectorContainerId}"></div>
+                        <div class="combo-stage-body" id="${guideContainerId}"></div>
+                    </div>
                 </div>
                 <div id="${containerId}-community-view" class="combo-hub-view" style="display: none;">
                     <div id="${containerId}-community-mount"></div>
@@ -307,18 +309,22 @@ class ComboLoader {
                 hubEntry.mountCommunity(cached.combos, cached.session);
             }
 
+            // Two labs on one page can hold the same combo numbers (Blue-Eyes and its Maestros tab both have
+            // combo7-10). The later lab then prefixes its ids, so each one finds its own guides and boards.
+            const idPrefix = Object.keys(comboData.combos).some(key => document.getElementById(`duel-simulator-${key}`)) ? `${containerId}-` : '';
+
             // 5. Define the showCombo callback for switching between combos
             const showCombo = (comboKey) => {
                 const combos = comboData.combos || {};
                 Object.keys(combos).forEach(key => {
                     const normalizedKey = key.replace('combo', '');
-                    const contentDiv = document.getElementById(`combo-${normalizedKey}-content`);
+                    const contentDiv = document.getElementById(`${idPrefix}combo-${normalizedKey}-content`);
                     if (contentDiv) {
                         contentDiv.classList.add('hidden');
                     }
                 });
 
-                const selectedContent = document.getElementById(`combo-${comboKey}-content`);
+                const selectedContent = document.getElementById(`${idPrefix}combo-${comboKey}-content`);
                 if (selectedContent) {
                     selectedContent.classList.remove('hidden');
                 }
@@ -330,16 +336,21 @@ class ComboLoader {
             const votesPromise = fetchStaticComboVotes(comboIds);
 
             // 7. Render combo selector
-            ComboSelector.render(selectorContainerId, comboData, showCombo, { ...selectorOptions, archetypeSlug, votesPromise });
+            const selector = ComboSelector.render(selectorContainerId, comboData, showCombo, { ...selectorOptions, archetypeSlug, votesPromise });
 
             // 8. Render combo guide (includes simulators)
-            ComboGuide.render(guideContainerId, comboData, archetypeSlug, votesPromise);
+            ComboGuide.render(guideContainerId, comboData, archetypeSlug, votesPromise, idPrefix);
+            // The guide opens on the file's first combo; the selector may start on another (the newest).
+            if (selector) showCombo(selector.dataset.value);
 
             // 9. Initialize all DuelSimulator instances
+            // The combo on view goes first, so its cards are first in line for the connection.
             const simulators = {};
-            Object.keys(comboData.combos).forEach(key => {
+            const shownKey = selector ? `combo${selector.dataset.value}` : null;
+            const simulatorKeys = Object.keys(comboData.combos).sort((a, b) => (b === shownKey) - (a === shownKey));
+            simulatorKeys.forEach(key => {
                 const normalizedKey = key.replace('combo', '');
-                const simElementId = `duel-simulator-${key}`;
+                const simElementId = `${idPrefix}duel-simulator-${key}`;
                 simulators[key] = new DuelSimulator(simElementId, { [normalizedKey]: comboData.combos[key] }, {
                     duelSource: { src: comboFile, key }
                 });
@@ -381,10 +392,22 @@ class ComboLoader {
 }
 
 /**
- * ComboSelector - Modular Combo Dropdown Generator
- * Automatically creates a themed combo selector from combo data
+ * ComboSelector - the combo picker above every combo lab.
+ * One picture tile per combo: the art of its key cards, its short name and its month, newest first and
+ * grouped by turn. Next to the tiles (under them on a narrow screen) a panel says what the chosen combo
+ * does: title, credit, date and description. Picker, board and guide share one frame (`.combo-stage`, made
+ * by ComboLoader).
+ *
+ * Read from each combo in assets/data/combos/*-combos.json, all optional:
+ *   shortTitle  the tile's name ("Dictator + Maiden"); without it the tile shows the full title
+ *   keyCards    one or two card names for the art; without them, the first hand card the line plays
+ *   turn        "second" or "opponent" (a line on the opponent's turn); left out means going first
+ *   description what the line does; <br><br> starts a new paragraph, a long one is cut short with "Read more"
  */
 class ComboSelector {
+    /** Height in px the panel beside the tiles may take before its text is cut short; taller tiles give it more. */
+    static PANEL_HEIGHT = 304;
+
     /**
      * Convert a '#rrggbb'/'#rgb' hex color or an 'rgb(...)'/'rgba(...)' string
      * into an 'rgba(r, g, b, alpha)' string. Theme accent colors can come from
@@ -410,240 +433,258 @@ class ComboSelector {
         return fallback;
     }
 
+    /** Any CSS color as [r, g, b, a], resolved by the browser. */
+    static toRgba(color) {
+        const probe = document.createElement('span');
+        probe.style.color = color;
+        document.body.appendChild(probe);
+        const parts = (getComputedStyle(probe).color.match(/[\d.]+/g) || []).map(Number);
+        probe.remove();
+        return parts.length >= 3 ? [parts[0], parts[1], parts[2], parts[3] ?? 1] : [0, 0, 0, 1];
+    }
+
+    static contrast(a, b) {
+        const lum = c => c.slice(0, 3).map(v => v / 255)
+            .map(v => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+            .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+        const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+        return (hi + 0.05) / (lo + 0.05);
+    }
+
     /**
-     * Inject the (page-agnostic) stylesheet for the custom dropdown once.
-     * Per-instance colors are supplied via CSS custom properties on the
-     * `.combo-selector-wrapper` element itself, so this is safe to share.
+     * Colors for the picker. A lab can sit in a panel that is darker or lighter than the page, so the text
+     * colors are checked against what is really behind the container instead of the page's own mode.
+     */
+    static pickerColors(container, theme) {
+        const over = (top, bottom) => [0, 1, 2].map(i => top[i] * top[3] + bottom[i] * (1 - top[3])).concat(1);
+        const layers = [];
+        for (let el = container; el; el = el.parentElement) {
+            const bg = ComboSelector.toRgba(getComputedStyle(el).backgroundColor);
+            if (bg[3] > 0) layers.push(bg);
+            if (bg[3] === 1) break;
+        }
+        const base = theme.isDarkMode === false ? [255, 255, 255, 1] : [12, 18, 30, 1];
+        const backdrop = layers.reduceRight((below, layer) => over(layer, below), base);
+        const css = c => `rgb(${c.slice(0, 3).map(Math.round).join(', ')})`;
+        const readable = (wanted, bg, min = 4.5) => {
+            const color = ComboSelector.toRgba(wanted);
+            if (ComboSelector.contrast(color, bg) >= min) return css(color);
+            return ComboSelector.contrast([255, 255, 255], bg) >= ComboSelector.contrast([17, 24, 39], bg) ? '#ffffff' : '#111827';
+        };
+        const accent = ComboSelector.toRgba(theme.accentColor);
+        const tile = over(ComboSelector.toRgba(theme.cardBg), backdrop);
+        const bar = over([accent[0], accent[1], accent[2], 0.16], backdrop);
+        return {
+            accent: css(accent),
+            onAccent: ComboSelector.contrast([17, 24, 39], accent) >= ComboSelector.contrast([255, 255, 255], accent) ? '#111827' : '#ffffff',
+            text: readable(theme.textColor, backdrop, 7),
+            // Also used in the bar, which is the backdrop with a touch of the accent
+            heading: readable(theme.accentColor, ComboSelector.contrast(accent, bar) < ComboSelector.contrast(accent, backdrop) ? bar : backdrop),
+            bar: css(bar),
+            tile: css(tile),
+            tileText: readable(theme.textColor, tile, 7),
+            isDark: ComboSelector.contrast([255, 255, 255], backdrop) >= ComboSelector.contrast([17, 24, 39], backdrop)
+        };
+    }
+
+    /**
+     * Inject the (page-agnostic) stylesheet for the tiles once. Per-instance
+     * colors are CSS custom properties on the `.combo-selector-wrapper` itself.
      */
     static injectStyles() {
         if (document.getElementById('combo-selector-dynamic-styles')) return;
         const style = document.createElement('style');
         style.id = 'combo-selector-dynamic-styles';
         style.textContent = `
-            .combo-selector-wrapper { position: relative; }
-            .combo-selector-trigger {
-                appearance: none;
-                width: 100%;
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 1rem;
-                padding: 0.85rem 1.25rem;
-                background-color: var(--csel-card-bg);
-                border: 2px solid var(--csel-accent);
-                border-radius: 0.5rem;
-                color: var(--csel-text);
-                cursor: pointer;
-                transition: background-color 0.25s ease, box-shadow 0.25s ease;
-                box-shadow: 0 4px 6px rgba(0, 0, 0, 0.3);
-                text-align: left;
-                font-family: inherit;
+            .combo-stage {
+                border: 1px solid var(--csel-line);
+                border-radius: 16px;
+                background: rgba(6, 10, 20, 0.6);
+                box-shadow: 0 16px 40px rgba(0, 0, 0, 0.3);
             }
-            .combo-selector-trigger:hover {
-                background-color: var(--csel-bg);
-                box-shadow: 0 0 15px var(--csel-accent-40);
-            }
-            .combo-selector-trigger:focus-visible {
-                outline: none;
-                box-shadow: 0 0 0 3px var(--csel-accent-40);
-            }
-            .combo-selector-trigger-text { display: flex; flex-direction: column; min-width: 0; }
-            .combo-selector-trigger-title {
-                font-weight: 700;
-                font-size: 1.1rem;
-                line-height: 1.3;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-            }
-            .combo-selector-trigger-meta {
-                display: flex;
-                align-items: center;
-                flex-wrap: wrap;
-                gap: 0.4rem;
-                font-size: 0.75rem;
-                font-weight: 500;
-                opacity: 0.75;
-                margin-top: 0.2rem;
-            }
-            .combo-selector-meta-credits,
-            .combo-selector-meta-date,
-            .combo-selector-option-credits {
-                display: inline-flex;
-                align-items: center;
-                gap: 0.3rem;
-                overflow: hidden;
-                text-overflow: ellipsis;
-                white-space: nowrap;
-            }
-            .combo-selector-meta-sep { opacity: 0.6; }
-            .combo-selector-chevron {
-                flex-shrink: 0;
-                color: var(--csel-accent);
-                transition: transform 0.25s ease;
-            }
-            .combo-selector-wrapper[data-open="true"] .combo-selector-chevron { transform: rotate(180deg); }
-            .combo-selector-panel {
-                position: absolute;
-                left: 0;
-                right: 0;
-                top: calc(100% + 0.5rem);
-                z-index: 60;
-                max-height: 24rem;
-                display: none;
-                flex-direction: column;
-                overflow: hidden;
-                background-color: var(--csel-card-bg);
-                border: 2px solid var(--csel-accent);
-                border-radius: 0.5rem;
-                box-shadow: 0 12px 24px rgba(0, 0, 0, 0.4);
-            }
-            .combo-selector-wrapper[data-open="true"] .combo-selector-panel { display: flex; }
-            .combo-selector-search-row {
-                flex-shrink: 0;
-                padding: 0.6rem 0.65rem;
-                border-bottom: 1px solid var(--csel-accent-30);
-            }
-            .combo-selector-search-input {
-                width: 100%;
-                appearance: none;
-                background-color: var(--csel-bg);
-                border: 1px solid var(--csel-accent-40);
-                border-radius: 0.375rem;
-                padding: 0.5rem 0.7rem;
-                color: var(--csel-text);
-                font-size: 0.85rem;
-                font-family: inherit;
-            }
-            .combo-selector-search-input:focus {
-                outline: none;
-                border-color: var(--csel-accent);
-                box-shadow: 0 0 0 3px var(--csel-accent-40);
-            }
-            .combo-selector-no-results {
-                padding: 0.85rem 0.75rem;
-                font-size: 0.85rem;
-                opacity: 0.7;
-                text-align: center;
-                display: none;
-            }
-            .combo-selector-menu {
-                flex: 1 1 auto;
-                min-height: 0;
-                overflow-y: auto;
-                margin: 0;
-                padding: 0.4rem;
-                list-style: none;
-            }
-            .combo-selector-panel::after {
-                content: '';
-                position: absolute;
-                left: 2px;
-                right: 2px;
-                bottom: 2px;
-                height: 2rem;
-                background: linear-gradient(to bottom, transparent, var(--csel-card-bg));
-                border-radius: 0 0 0.5rem 0.5rem;
-                pointer-events: none;
-                opacity: 0;
-                transition: opacity 0.2s ease;
-            }
-            .combo-selector-wrapper[data-has-more="true"] .combo-selector-panel::after { opacity: 1; }
-            .combo-selector-option-top {
-                display: inline-flex;
-                align-items: center;
-                gap: 0.3rem;
-                font-size: 0.68rem;
-                font-weight: 700;
-                text-transform: uppercase;
-                letter-spacing: 0.03em;
-                color: #f59e0b;
-            }
-            .combo-selector-option-votes {
-                display: inline-flex;
-                align-items: center;
-                gap: 0.55rem;
-                font-size: 0.72rem;
-                font-weight: 700;
-                flex-shrink: 0;
-            }
-            .combo-selector-option-votes .csel-vote-up { color: #4ade80; }
-            .combo-selector-option-votes .csel-vote-down { color: #f87171; }
+            .combo-stage.is-light { background: rgba(255, 255, 255, 0.8); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12); }
+            .combo-stage-body { padding: 1rem 0.5rem 1.25rem; }
+            .combo-selector-wrapper { container-type: inline-size; text-align: left; color: var(--csel-text); }
+            .combo-selector-groups { display: flex; flex-direction: column; gap: 1.6rem; padding: 1.1rem 0.85rem 1.4rem; }
+            .combo-selector-group-label { margin: 0 0 0.85rem; font-size: 1rem; line-height: 1.3; font-weight: 600; color: var(--csel-heading); }
+            .combo-selector-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; }
             .combo-selector-option {
                 display: flex;
                 flex-direction: column;
-                gap: 0.3rem;
-                padding: 0.65rem 0.75rem;
-                border-radius: 0.375rem;
-                cursor: pointer;
-                color: var(--csel-text);
-                transition: background-color 0.15s ease;
-            }
-            .combo-selector-option:hover,
-            .combo-selector-option.is-active { background-color: var(--csel-accent-20); }
-            .combo-selector-option[aria-selected="true"] { background-color: var(--csel-accent-30); }
-            .combo-selector-option-title { font-weight: 600; font-size: 0.95rem; }
-            .combo-selector-option-meta {
-                display: flex;
-                align-items: center;
-                gap: 0.5rem;
-                font-size: 0.75rem;
-            }
-            .combo-selector-option-credits {
-                min-width: 0;
-                opacity: 0.75;
-                font-weight: 500;
-            }
-            .combo-selector-option-date {
-                flex-shrink: 0;
-                margin-left: auto;
-                display: inline-flex;
-                align-items: center;
-                gap: 0.3rem;
-                font-size: 0.7rem;
+                align-items: stretch;
+                justify-content: flex-start;
+                width: 100%;
+                margin: 0;
+                padding: 0;
+                border: 0;
+                border-radius: 10px;
+                overflow: hidden;
+                background: var(--csel-tile);
+                color: var(--csel-tile-text);
+                box-shadow: 0 0 0 1px var(--csel-line);
+                font-family: inherit;
+                font-size: 0.875rem;
                 font-weight: 600;
-                white-space: nowrap;
-                padding: 0.2rem 0.55rem;
-                border-radius: 999px;
-                background-color: var(--csel-accent-15);
-                color: var(--csel-accent);
+                line-height: 1.3;
+                text-align: left;
+                cursor: pointer;
+                transition: transform 0.18s ease-out, box-shadow 0.18s ease-out;
             }
-            .combo-selector-option-date i { opacity: 0.8; }
-            .combo-selector-option-legacy {
-                display: inline-flex;
-                align-items: center;
-                gap: 0.3rem;
-                flex-shrink: 0;
-                font-size: 0.68rem;
-                font-weight: 700;
-                text-transform: uppercase;
-                letter-spacing: 0.03em;
-                color: var(--csel-legacy);
+            .combo-selector-option:hover { transform: translateY(-4px); box-shadow: 0 0 0 1px var(--csel-accent); }
+            .combo-selector-option:focus-visible { outline: 3px solid var(--csel-text); outline-offset: 4px; }
+            .combo-selector-option[aria-pressed="true"] {
+                background: var(--csel-accent);
+                color: var(--csel-on-accent);
+                transform: translateY(-3px);
+                box-shadow: 0 0 0 3px var(--csel-accent), 0 14px 28px rgba(0, 0, 0, 0.35);
             }
+            .combo-selector-art { display: block; position: relative; aspect-ratio: 2 / 1; overflow: hidden; background: rgba(0, 0, 0, 0.45); }
+            .combo-selector-art img {
+                position: absolute;
+                top: 0;
+                left: 0;
+                width: 100%;
+                max-width: none;
+                height: 100%;
+                margin: 0;
+                border: 0;
+                border-radius: 0;
+                object-fit: cover;
+                object-position: 50% 6%;
+            }
+            /* Two key cards share the picture, split on a slant. */
+            .combo-selector-art.is-duo img { width: 60%; object-position: 50% 25%; }
+            .combo-selector-art.is-duo img[data-side="0"] { clip-path: polygon(0 0, 100% 0, 70% 100%, 0 100%); }
+            .combo-selector-art.is-duo img[data-side="1"] { left: 40%; clip-path: polygon(36% 0, 100% 0, 100% 100%, 6% 100%); }
+            .combo-selector-option[aria-pressed="false"] .combo-selector-art { filter: var(--csel-fade, none); }
+            .combo-selector-option-title,
+            .combo-selector-option-date { display: block; padding: 0 0.7rem; }
+            .combo-selector-option-title { padding-top: 0.5rem; padding-bottom: 0.6rem; overflow-wrap: anywhere; }
+            .combo-selector-option-title:not(:last-child) { padding-bottom: 0; }
+            .combo-selector-option-date { padding-bottom: 0.6rem; font-size: 0.8125rem; font-weight: 400; opacity: 0.8; }
+            .combo-selector-option[aria-pressed="true"] .combo-selector-option-date { opacity: 1; }
+
+            /* What the chosen combo does, in the color of its tile. */
+            .combo-selector-detail {
+                display: flex;
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 0.6rem;
+                min-width: 0;
+                padding: 1rem 0.85rem;
+                scroll-margin-top: 6rem;
+                background: var(--csel-bar);
+                border-bottom: 1px solid var(--csel-line);
+            }
+            .combo-selector-detail:first-child { border-radius: 15px 15px 0 0; }
+            .combo-selector-groups + .combo-selector-detail { border-top: 3px solid var(--csel-accent); }
+            .combo-selector-detail-title { margin: 0; font-size: 1.2rem; line-height: 1.3; font-weight: 700; color: var(--csel-text); text-wrap: balance; }
+            .combo-selector-detail-text { max-width: 60rem; font-size: 0.9375rem; line-height: 1.6; color: var(--csel-text); }
+            .combo-selector-detail-text p { margin: 0; font-size: inherit; line-height: inherit; color: inherit; opacity: 0.9; text-wrap: pretty; }
+            .combo-selector-detail-text p + p { margin-top: 0.75rem; }
+            .combo-selector-detail-text.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--lines); overflow: hidden; }
+            .combo-selector-detail-more {
+                min-height: 2.75rem;
+                margin: -0.5rem 0 -0.6rem;
+                padding: 0;
+                border: 0;
+                background: none;
+                color: var(--csel-heading);
+                font-family: inherit;
+                font-size: 0.9375rem;
+                font-weight: 600;
+                cursor: pointer;
+            }
+            .combo-selector-detail-more:hover { text-decoration: underline; }
+            .combo-selector-detail-more:focus-visible { outline: 3px solid var(--csel-text); outline-offset: 2px; }
+            .combo-selector-detail-text[hidden], .combo-selector-detail-more[hidden] { display: none; }
+            .combo-selector-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 1rem; font-size: 0.9375rem; }
+            .combo-selector-detail-meta:empty { display: none; }
+            .combo-selector-detail-meta i { margin-right: 0.4rem; color: var(--csel-heading); }
+            .combo-selector-detail-credits { font-weight: 600; }
+            .combo-selector-detail-date { color: var(--csel-heading); }
+            .combo-selector-detail-votes { display: inline-flex; gap: 0.75rem; }
             .combo-selector-legacy-note {
                 display: flex;
                 align-items: flex-start;
                 gap: 0.6rem;
-                margin-top: 0.75rem;
                 padding: 0.65rem 0.85rem;
                 border: 1px solid rgba(248, 113, 113, 0.45);
-                border-left-width: 4px;
                 border-radius: 0.5rem;
                 background-color: rgba(248, 113, 113, 0.1);
-                font-size: 0.8rem;
+                font-size: 0.875rem;
                 line-height: 1.45;
-                text-align: left;
+                color: var(--csel-text);
             }
             .combo-selector-legacy-note[hidden] { display: none; }
-            .combo-selector-wrapper[data-open="true"] + .combo-selector-legacy-note { visibility: hidden; }
-            .combo-selector-legacy-note > i { color: #f87171; margin-top: 0.2rem; }
-            .combo-selector-legacy-note strong { color: #fca5a5; }
-            .combo-selector-legacy-note.is-light {
-                border-color: rgba(220, 38, 38, 0.4);
-                background-color: rgba(254, 226, 226, 0.85);
+            .combo-selector-legacy-note > i { color: var(--csel-legacy); margin-top: 0.2rem; }
+            .combo-selector-legacy-note strong { color: var(--csel-legacy); }
+
+            @container (min-width: 34rem) {
+                .combo-selector-tiles { grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr)); gap: 0.875rem; }
+                .combo-selector-option { font-size: 0.9375rem; }
+                .combo-selector-art { aspect-ratio: 3 / 2; }
+                .combo-selector-groups { padding: 1.25rem 1.25rem 1.6rem; }
+                .combo-selector-detail { padding: 1.1rem 1.25rem; }
+                .combo-selector-detail-title { font-size: 1.35rem; }
+                .combo-selector-detail-text { font-size: 1rem; }
             }
-            .combo-selector-legacy-note.is-light > i { color: #dc2626; }
-            .combo-selector-legacy-note.is-light strong { color: #b91c1c; }
+            @media (min-width: 640px) {
+                .combo-stage-body { padding: 1.25rem; }
+            }
+            /* Wide enough for the panel to sit beside the tiles (set by fitPanel). Up to three tiles stand in one
+               row, at most 15rem wide each. */
+            .combo-selector-top.is-beside { display: grid; grid-template-columns: auto minmax(0, 1fr); border-bottom: 1px solid var(--csel-line); }
+            .is-beside .combo-selector-groups {
+                --tile: min(15rem, calc((54cqw - 2.5rem - (var(--tiles) - var(--groups)) * 0.875rem - (var(--groups) - 1) * 2rem) / var(--tiles)));
+                flex-direction: row;
+                align-items: flex-start;
+                gap: 2rem;
+                padding: 1.25rem;
+            }
+            .is-beside .combo-selector-group { flex: 0 0 calc(var(--span) * var(--tile) + (var(--span) - 1) * 0.875rem); min-width: 0; }
+            .is-beside .combo-selector-tiles { grid-template-columns: repeat(var(--span), minmax(0, 1fr)); }
+            .is-beside .combo-selector-detail { padding: 1.15rem 1.5rem; border-top: 0; border-bottom: 0; border-radius: 0 15px 0 0; }
+            .is-beside .combo-selector-detail.is-measuring { align-self: start; }
+
+            /* Four or more tiles, or a narrower page: rows with the art on the left, in one or two columns, so the
+               tiles stay about as tall as the text beside them. */
+            .is-rows .combo-selector-groups { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); align-content: start; align-items: start; gap: 1.35rem 0.875rem; box-sizing: border-box; width: min(40rem, 52cqw); }
+            .is-rows.is-narrow .combo-selector-groups { width: clamp(16rem, 38cqw, 20rem); }
+            .is-rows .combo-selector-group.is-wide { grid-column: span var(--columns); }
+            .is-rows .combo-selector-tiles { grid-template-columns: minmax(0, 1fr); grid-auto-rows: minmax(var(--row), auto); }
+            .is-rows .is-wide .combo-selector-tiles { grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); }
+            .is-rows .combo-selector-option { display: grid; grid-template-columns: min(42%, calc(var(--row) * 1.42)) minmax(0, 1fr); grid-template-rows: 1fr auto auto 1fr; }
+            .is-rows .combo-selector-art { grid-row: 1 / -1; aspect-ratio: auto; }
+            .is-rows .combo-selector-option-title { grid-area: 2 / 2; padding: 0.35rem 0.75rem 0; }
+            .is-rows .combo-selector-option-date { grid-area: 3 / 2; padding: 0 0.75rem 0.35rem; }
+
+            /* The step-by-step guide under the board (ComboGuide). */
+            .combo-guide-toggle {
+                display: flex;
+                align-items: center;
+                gap: 0.75rem;
+                width: 100%;
+                min-height: 3.75rem;
+                margin: 0;
+                padding: 0.5rem 1.25rem;
+                border: 0;
+                background: none;
+                font-family: inherit;
+                font-size: 1.0625rem;
+                font-weight: 600;
+                line-height: 1.3;
+                text-align: left;
+                cursor: pointer;
+            }
+            .combo-guide-toggle:hover { background: rgba(127, 127, 127, 0.12); }
+            .combo-guide-toggle:focus-visible { outline: 3px solid currentColor; outline-offset: -3px; }
+            .combo-guide-count { font-size: 0.9375rem; font-weight: 400; opacity: 0.8; }
+            .combo-guide-chevron { margin-left: auto; opacity: 0.7; transition: transform 0.3s; }
+            .combo-guide-toggle[aria-expanded="true"] .combo-guide-chevron { transform: rotate(180deg); }
+            @media (prefers-reduced-motion: reduce) {
+                .combo-selector-option, .combo-guide-chevron { transition: none; }
+            }
         `;
         document.head.appendChild(style);
     }
@@ -698,392 +739,366 @@ class ComboSelector {
         return found;
     }
 
-    /**
-     * Bind a single document-level click/Escape listener (shared across every
-     * instance) that closes any open combo-selector menu when the user clicks
-     * outside it or presses Escape.
-     */
-    static ensureGlobalListeners() {
-        if (ComboSelector._globalListenersBound) return;
-        ComboSelector._globalListenersBound = true;
-
-        const closeWrapper = (wrapper) => {
-            wrapper.setAttribute('data-open', 'false');
-            const trigger = wrapper.querySelector('.combo-selector-trigger');
-            if (trigger) trigger.setAttribute('aria-expanded', 'false');
-        };
-
-        document.addEventListener('click', (e) => {
-            document.querySelectorAll('.combo-selector-wrapper[data-open="true"]').forEach(wrapper => {
-                if (!wrapper.contains(e.target)) closeWrapper(wrapper);
-            });
-        });
-
-        document.addEventListener('keydown', (e) => {
-            if (e.key !== 'Escape') return;
-            document.querySelectorAll('.combo-selector-wrapper[data-open="true"]').forEach(closeWrapper);
-        });
+    /** What a combo's tile shows and which group it belongs to. */
+    static tileInfo(combo, num) {
+        const title = String(combo.title || `Combo #${num}`).replace(/<[^>]*>/g, '');
+        let turn = combo.turn;
+        if (!turn) {
+            const second = combo.viewPlayer === 1 || combo.viewedAs === 1 || /^going second/i.test(title);
+            turn = second ? 'second' : 'first';
+        }
+        let cards = (combo.keyCards || []).slice(0, 2);
+        if (!cards.length) {
+            const hand = new Map((combo.cards || [])
+                .filter(c => c.zone === 'zone-hand' && !c.isDummy && !c.isOpponentCard && !/^p2-/.test(c.id || ''))
+                .map(c => [c.id, c.name]));
+            const step = (combo.steps || []).find(s => hand.has(s.card));
+            const name = step ? hand.get(step.card) : [...hand.values()][0];
+            if (name) cards = [name];
+        }
+        const time = Date.parse(combo.date || '');
+        return { num, turn, cards, name: combo.shortTitle || title, time: Number.isNaN(time) ? null : new Date(time) };
     }
 
+    /**
+     * The art of an older line loses color, so its age shows before its date is read: full color for the
+     * first two months, then paler each month down to a third. Lines without a date don't fade.
+     */
+    static fadeFor(time) {
+        if (!time) return 'none';
+        const now = new Date();
+        const months = (now.getFullYear() - time.getFullYear()) * 12 + now.getMonth() - time.getMonth();
+        const color = Math.max(0.35, Math.min(1, 1 - (months - 2) * 0.09));
+        return color === 1 ? 'none' : `saturate(${color.toFixed(2)}) brightness(${(0.7 + color * 0.25).toFixed(2)})`;
+    }
+
+    /**
+     * Height in px of one tile when the tiles are rows beside the panel. A few rows are drawn taller, so the
+     * tiles fill the height of the text next to them.
+     */
+    static rowHeight(counts, showLabels, columns) {
+        let lines = 0, rows = 0, halfFull = false;
+        counts.forEach(n => {
+            // With two columns, two groups of one tile share a line; a bigger group has its own (see .is-wide).
+            if (n === 1 && halfFull) { halfFull = false; return; }
+            halfFull = n === 1 && columns > 1;
+            lines++;
+            rows += Math.ceil(n / columns);
+        });
+        const room = ComboSelector.PANEL_HEIGHT - 40 - (showLabels ? lines * 34 : 0) - (lines - 1) * 22 - (rows - lines) * 14;
+        return Math.round(Math.max(62, Math.min(124, room / rows)));
+    }
+
+    /**
+     * @param {string} containerId - Element the picker is rendered into
+     * @param {Object} comboData - A combo file ({ combos: { combo1: {...} } })
+     * @param {Function} onChangeCallback - Called with the combo number, once at the start and on every pick
+     * @param {Object} options
+     * @param {string} options.labelText - Name of the tile group for screen readers
+     * @param {string} options.selectorId - Id prefix; tiles are `${selectorId}-option-${num}`
+     * @param {string} options.defaultCombo - Combo to open on; without it, the newest going-first combo that uses
+     *   no Forbidden cards
+     * @returns {HTMLElement} The picker; `dataset.value` is the chosen combo number
+     *
+     * Pages open a line by clicking its tile: `.combo-selector-option[data-value="N"]`.
+     */
     static render(containerId, comboData, onChangeCallback, options = {}) {
         const container = document.getElementById(containerId);
         if (!container) return;
 
         const {
             labelText = 'Select a Combo',
-            labelIcon = 'fas fa-layer-group',
             selectorId = 'combo-selector',
-            defaultCombo = '1',
-            votesPromise = null,
-            searchThreshold = 8
+            defaultCombo = null,
+            votesPromise = null
         } = options;
 
         const combos = comboData.combos || {};
-        const comboNumbers = Object.keys(combos).map(key => key.replace('combo', ''));
-        const initialCombo = combos[`combo${defaultCombo}`] ? defaultCombo : (comboNumbers[0] || defaultCombo);
-        const showSearch = comboNumbers.length > searchThreshold;
+        const escapeHtml = text => String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-        // Infer theme to get colors
+        // Newest first; combos of the same day, and those without a date, keep the file's order.
+        const tiles = Object.keys(combos).map(key => ComboSelector.tileInfo(combos[key], key.replace('combo', '')))
+            .sort((a, b) => (b.time || 0) - (a.time || 0));
+        if (!tiles.length) return;
+        const groups = [['first', 'Going first'], ['second', 'Going second'], ['opponent', "Opponent's turn"]]
+            .map(([turn, label]) => ({ turn, label, tiles: tiles.filter(t => t.turn === turn) }))
+            .filter(g => g.tiles.length);
+        const showLabels = groups.length > 1 || (groups[0] && groups[0].turn !== 'first');
+
         const theme = ComboSelector.inferTheme();
-        console.log('[ComboSelector] Using theme:', theme);
-
         ComboSelector.injectStyles();
-        ComboSelector.ensureGlobalListeners();
+        const stage = container.closest('.combo-stage');
+        if (stage) {
+            // The frame takes the side (light or dark) of what is behind it; the text colors are then measured on the frame.
+            stage.classList.toggle('is-light', !ComboSelector.pickerColors(stage.parentElement, theme).isDark);
+            stage.style.setProperty('--csel-line', ComboSelector.colorWithAlpha(theme.accentColor, 0.45));
+        }
+        const colors = ComboSelector.pickerColors(container, theme);
 
-        const dateIconHtml = '<i class="fas fa-calendar-alt"></i>';
-        const creditsIconHtml = '<i class="fas fa-user-circle"></i>';
-        const initialComboObj = combos[`combo${initialCombo}`] || {};
-        const initialLabel = initialComboObj.title || `Combo #${initialCombo}`;
+        const monthOf = time => time.toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+        const tileHtml = tile => `
+            <button type="button" class="combo-selector-option" data-value="${tile.num}" aria-pressed="false" id="${selectorId}-option-${tile.num}" style="--csel-fade: ${ComboSelector.fadeFor(tile.time)};">
+                <span class="combo-selector-art${tile.cards.length > 1 ? ' is-duo' : ''}" aria-hidden="true"></span>
+                <span class="combo-selector-option-title">${escapeHtml(tile.name)}</span>
+                ${tile.time ? `<span class="combo-selector-option-date">${monthOf(tile.time)}</span>` : ''}
+            </button>`;
+        const groupsHtml = groups.map(g => `
+            <div class="combo-selector-group${g.tiles.length > 1 ? ' is-wide' : ''}" role="group" style="--span: ${g.tiles.length};" aria-label="${escapeHtml(showLabels ? `${labelText}: ${g.label}` : labelText)}">
+                ${showLabels ? `<p class="combo-selector-group-label">${g.label}</p>` : ''}
+                <div class="combo-selector-tiles">${g.tiles.map(tileHtml).join('')}</div>
+            </div>`).join('');
 
-        // Populated once (if ever) votesPromise resolves; keyed by combo number.
-        const voteMap = {};
-        const voteBadgeHtml = (num) => {
-            const v = voteMap[num];
-            if (!v || (v.up + v.down) === 0) return '';
-            return `<span class="combo-selector-option-votes">
-                <span class="csel-vote-up"><i class="fas fa-thumbs-up"></i> ${v.up}</span>
-                <span class="csel-vote-down"><i class="fas fa-thumbs-down"></i> ${v.down}</span>
-            </span>`;
-        };
-
-        // Build the small "submitted by / on" meta line shared by the trigger
-        // button and each menu row.
-        const buildTriggerMeta = (combo, num) => {
-            const parts = [];
-            if (combo.credits) parts.push(`<span class="combo-selector-meta-credits">${creditsIconHtml}${combo.credits}</span>`);
-            if (combo.date) parts.push(`<span class="combo-selector-meta-date">${dateIconHtml}${combo.date}</span>`);
-            const votes = voteBadgeHtml(num);
-            if (votes) parts.push(votes);
-            return parts.join('<span class="combo-selector-meta-sep">•</span>');
-        };
-
-        const optionsHtml = comboNumbers.map(num => {
-            const combo = combos[`combo${num}`];
-            const label = combo.title || `Combo #${num}`;
-            const isSelected = num === initialCombo;
-            const hasMeta = combo.credits || combo.date;
-            return `
-                <li role="option" class="combo-selector-option" data-value="${num}" aria-selected="${isSelected}" id="${selectorId}-option-${num}">
-                    <span class="combo-selector-option-title">${label}</span>
-                    <span class="combo-selector-option-meta" id="${selectorId}-option-meta-${num}" style="${hasMeta ? '' : 'display: none;'}">
-                        <span class="combo-selector-option-top" id="${selectorId}-option-top-${num}" style="display: none;"><i class="fas fa-crown"></i> Top voted</span>
-                        ${combo.credits ? `<span class="combo-selector-option-credits">${creditsIconHtml}${combo.credits}</span>` : ''}
-                        ${combo.date ? `<span class="combo-selector-option-date">${dateIconHtml}${combo.date}</span>` : ''}
-                        <span class="combo-selector-option-votes" id="${selectorId}-option-votes-${num}" data-combo-id="${options.archetypeSlug || ''}-combo${num}"></span>
-                    </span>
-                </li>
-            `;
-        }).join('');
-
-        // Create a cleaner, more integrated selector: a themed custom dropdown
-        // (rather than a native <select>) so each combo's title and date can be
-        // laid out separately instead of being squashed into one option string.
         container.innerHTML = `
-            <div style="max-width: 32rem; margin: 0 auto 2rem auto;">
-                <label id="${selectorId}-label" for="${selectorId}" style="display: block; text-align: center; color: ${theme.accentColor}; font-size: 0.875rem; font-weight: 600; margin-bottom: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em;">
-                    <i class="${labelIcon}" style="margin-right: 0.5rem;"></i>${labelText}
-                </label>
-                <div id="${selectorId}-wrapper" class="combo-selector-wrapper" data-open="false" style="
-                    --csel-accent: ${theme.accentColor};
-                    --csel-accent-15: ${ComboSelector.colorWithAlpha(theme.accentColor, 0.15)};
-                    --csel-accent-20: ${ComboSelector.colorWithAlpha(theme.accentColor, 0.2)};
-                    --csel-accent-30: ${ComboSelector.colorWithAlpha(theme.accentColor, 0.3)};
-                    --csel-accent-40: ${ComboSelector.colorWithAlpha(theme.accentColor, 0.4)};
-                    --csel-card-bg: ${theme.cardBg};
-                    --csel-bg: ${theme.backgroundColor};
-                    --csel-text: ${theme.textColor};
-                    --csel-legacy: ${theme.isDarkMode === false ? '#dc2626' : '#f87171'};
-                ">
-                    <button type="button" id="${selectorId}" class="combo-selector-trigger" role="combobox" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="${selectorId}-label" aria-controls="${selectorId}-menu" data-value="${initialCombo}">
-                        <span class="combo-selector-trigger-text">
-                            <span class="combo-selector-trigger-title" id="${selectorId}-trigger-title">${initialLabel}</span>
-                            <span class="combo-selector-trigger-meta" id="${selectorId}-trigger-meta" style="${(initialComboObj.credits || initialComboObj.date) ? '' : 'display: none;'}">${buildTriggerMeta(initialComboObj)}</span>
-                        </span>
-                        <svg class="combo-selector-chevron" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                            <polyline points="6 9 12 15 18 9"></polyline>
-                        </svg>
-                    </button>
-                    <div id="${selectorId}-panel" class="combo-selector-panel">
-                        ${showSearch ? `
-                        <div class="combo-selector-search-row">
-                            <input type="text" id="${selectorId}-search" class="combo-selector-search-input"
-                                   placeholder="Filter combos..." autocomplete="off" aria-label="Filter combos"
-                                   aria-controls="${selectorId}-menu">
+            <div id="${selectorId}" class="combo-selector-wrapper" style="
+                --csel-accent: ${colors.accent};
+                --csel-on-accent: ${colors.onAccent};
+                --csel-text: ${colors.text};
+                --csel-heading: ${colors.heading};
+                --csel-tile: ${colors.tile};
+                --csel-tile-text: ${colors.tileText};
+                --csel-line: ${ComboSelector.colorWithAlpha(colors.accent, 0.35)};
+                --csel-bar: ${colors.bar};
+                --csel-legacy: ${colors.isDark ? '#fca5a5' : '#b91c1c'};
+            ">
+                <div class="combo-selector-top">
+                    ${tiles.length > 1 ? `<div class="combo-selector-groups" style="--tiles: ${tiles.length}; --groups: ${groups.length};">${groupsHtml}</div>` : ''}
+                    <div class="combo-selector-detail" id="${selectorId}-detail">
+                        <h3 class="combo-selector-detail-title"></h3>
+                        <div class="combo-selector-detail-meta"></div>
+                        <div id="${selectorId}-legacy-note" class="combo-selector-legacy-note" role="note" hidden>
+                            <i class="fas fa-ban" aria-hidden="true"></i>
+                            <span><strong>Legacy line.</strong> It uses cards that are Forbidden in the TCG: <span class="combo-selector-legacy-cards"></span>. It stays here as an archive of how the deck played, but you can't play it as written.</span>
                         </div>
-                        ` : ''}
-                        <ul id="${selectorId}-menu" class="combo-selector-menu" role="listbox" aria-labelledby="${selectorId}-label" tabindex="-1">
-                            ${optionsHtml}
-                        </ul>
-                        ${showSearch ? `<div id="${selectorId}-no-results" class="combo-selector-no-results">No combos match your search.</div>` : ''}
+                        <div id="${selectorId}-text" class="combo-selector-detail-text"></div>
+                        <button type="button" class="combo-selector-detail-more" aria-expanded="false" aria-controls="${selectorId}-text" hidden>Read more</button>
                     </div>
-                </div>
-                <div id="${selectorId}-legacy-note" class="combo-selector-legacy-note${theme.isDarkMode === false ? ' is-light' : ''}" role="note" hidden style="color: ${theme.textColor};">
-                    <i class="fas fa-ban" aria-hidden="true"></i>
-                    <span><strong>Legacy line.</strong> It uses cards that are Forbidden in the TCG: <span class="combo-selector-legacy-cards"></span>. It stays here as an archive of how the deck played, but you can't play it as written.</span>
                 </div>
             </div>
         `;
 
-        const wrapper = document.getElementById(`${selectorId}-wrapper`);
-        const trigger = document.getElementById(selectorId);
-        const menu = document.getElementById(`${selectorId}-menu`);
-        const triggerTitle = document.getElementById(`${selectorId}-trigger-title`);
-        const triggerMeta = document.getElementById(`${selectorId}-trigger-meta`);
-        const searchInput = showSearch ? document.getElementById(`${selectorId}-search`) : null;
-        const noResultsEl = showSearch ? document.getElementById(`${selectorId}-no-results`) : null;
-        // "All options" (bind listeners, resync after vote-driven reorder) vs.
-        // "visible options" (keyboard nav target - excludes filtered-out rows).
-        const optionEls = Array.from(menu.querySelectorAll('.combo-selector-option'));
-        const getVisibleOptions = () => optionEls.filter(opt => opt.style.display !== 'none');
+        const root = document.getElementById(selectorId);
+        const detail = root.querySelector('.combo-selector-detail');
+        const optionEls = Array.from(root.querySelectorAll('.combo-selector-option'));
 
-        // Lines that use a card now Forbidden in the TCG stay up as a legacy
-        // archive: their rows get a pill, and choosing one shows a note naming
-        // the cards. Filled in once the banlist loads; keyed by combo number.
+        // Votes and the Forbidden list arrive later; keyed by combo number.
+        const voteMap = {};
+        // Lines that use a card now Forbidden in the TCG stay up as a legacy archive; choosing one shows a note naming the cards.
         const legacyCards = {};
         const listNames = names => (names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0]);
+
+        const showMeta = (num) => {
+            const combo = combos[`combo${num}`];
+            const parts = [];
+            const credits = String(combo.credits || '').replace(/✨/g, '').trim();
+            if (credits) parts.push(`<span class="combo-selector-detail-credits"><i class="fas fa-user-circle" aria-hidden="true"></i>${credits}</span>`);
+            if (combo.date) parts.push(`<span class="combo-selector-detail-date">${combo.date}</span>`);
+            const v = voteMap[num];
+            if (v && v.up + v.down > 0) {
+                parts.push(`<span class="combo-selector-detail-votes">
+                    <span><i class="fas fa-thumbs-up" aria-hidden="true"></i><span class="sr-only">Votes up: </span>${v.up}</span>
+                    <span><i class="fas fa-thumbs-down" aria-hidden="true"></i><span class="sr-only">Votes down: </span>${v.down}</span>
+                </span>`);
+            }
+            detail.querySelector('.combo-selector-detail-meta').innerHTML = parts.join('');
+        };
         const showLegacyNote = (num) => {
             const note = document.getElementById(`${selectorId}-legacy-note`);
             const names = legacyCards[num];
-            if (!note) return;
             note.hidden = !names;
             if (names) note.querySelector('.combo-selector-legacy-cards').textContent = listNames(names);
         };
 
-        let activeIndex = Math.max(0, comboNumbers.indexOf(initialCombo));
+        const textEl = detail.querySelector('.combo-selector-detail-text');
+        const moreEl = detail.querySelector('.combo-selector-detail-more');
+        const groupsEl = root.querySelector('.combo-selector-groups');
+        let expanded = false;
+        // Set by fitPanel: the height the panel may take beside the tiles, or null when it sits under them.
+        let panelRoom = null;
 
-        const focusOption = (index) => {
-            const visible = getVisibleOptions();
-            optionEls.forEach(opt => opt.classList.remove('is-active'));
-            const opt = visible[index];
-            if (opt) {
-                opt.classList.add('is-active');
-                opt.scrollIntoView({ block: 'nearest' });
+        // Cut a long description to the room there is, so the board starts at the same height for every combo.
+        const fitText = () => {
+            const paragraphs = Array.from(textEl.children);
+            textEl.classList.remove('is-clamped');
+            paragraphs.forEach(p => { p.hidden = false; });
+            moreEl.hidden = true;
+            if (!paragraphs.length || !textEl.offsetHeight) return;
+
+            const line = parseFloat(getComputedStyle(textEl).lineHeight);
+            const panelHeight = detail.offsetHeight;
+            // Under the tiles, or without tiles: a fixed number of lines
+            const room = panelRoom ? panelRoom - (panelHeight - textEl.offsetHeight) : line * (tiles.length > 1 ? 6 : 8);
+            if (textEl.offsetHeight <= room + 1) return;
+
+            moreEl.hidden = false;
+            moreEl.textContent = expanded ? 'Show less' : 'Read more';
+            moreEl.setAttribute('aria-expanded', String(expanded));
+            if (expanded) return;
+
+            const buttonHeight = panelRoom ? detail.offsetHeight - panelHeight : line * 2;
+            const lines = Math.max(4, Math.floor((room - buttonHeight) / line + 0.05));
+            // Stop after a whole paragraph when the next one would only get a line of its own.
+            const top = textEl.getBoundingClientRect().top;
+            const space = p => lines * line - (p.getBoundingClientRect().bottom - top);
+            const last = paragraphs.filter(p => space(p) > -1).pop();
+            if (last && space(last) < line * 2) {
+                paragraphs.slice(paragraphs.indexOf(last) + 1).forEach(p => { p.hidden = true; });
+            } else {
+                textEl.style.setProperty('--lines', lines);
+                textEl.classList.add('is-clamped');
             }
         };
 
-        // Shows a fade hint at the bottom of the menu whenever it's scrolled
-        // to reveal more options below the fold (the menu is display:none
-        // while closed, so this must be recomputed each time it opens/resizes
-        // or the filtered set changes).
-        const updateHasMore = () => {
-            const hasMore = (menu.scrollHeight - menu.scrollTop - menu.clientHeight) > 4;
-            wrapper.dataset.hasMore = hasMore ? 'true' : 'false';
-        };
-        menu.addEventListener('scroll', updateHasMore, { passive: true });
-
-        // Filters options by title/credits substring match. Only wired up
-        // when the combo count exceeds searchThreshold (search row exists).
-        const applyFilter = (query) => {
-            const q = query.trim().toLowerCase();
-            let anyVisible = false;
-            optionEls.forEach(li => {
-                const combo = combos[`combo${li.dataset.value}`];
-                const legacy = legacyCards[li.dataset.value];
-                const match = !q || `${combo.title || ''} ${combo.credits || ''} ${legacy ? `legacy forbidden ${legacy.join(' ')}` : ''}`.toLowerCase().includes(q);
-                li.style.display = match ? '' : 'none';
-                if (match) anyVisible = true;
-            });
-            if (noResultsEl) noResultsEl.style.display = anyVisible ? 'none' : '';
-            activeIndex = 0;
-            focusOption(activeIndex);
-            updateHasMore();
-        };
-
-        if (searchInput) {
-            searchInput.addEventListener('input', () => applyFilter(searchInput.value));
-            searchInput.addEventListener('keydown', (e) => {
-                if (!['ArrowDown', 'ArrowUp', 'Enter', 'Escape'].includes(e.key)) return;
-                if (e.key === 'Escape') {
-                    closeMenu();
-                    trigger.focus();
-                    return;
-                }
-                e.preventDefault();
-                const visible = getVisibleOptions();
-                if (e.key === 'ArrowDown') {
-                    activeIndex = Math.min(visible.length - 1, activeIndex + 1);
-                    focusOption(activeIndex);
-                } else if (e.key === 'ArrowUp') {
-                    activeIndex = Math.max(0, activeIndex - 1);
-                    focusOption(activeIndex);
-                } else if (e.key === 'Enter') {
-                    const opt = visible[activeIndex];
-                    if (opt) {
-                        selectCombo(opt.dataset.value);
-                        closeMenu();
-                        trigger.focus();
-                    }
-                }
-            });
-        }
-
-        const openMenu = () => {
-            wrapper.setAttribute('data-open', 'true');
-            trigger.setAttribute('aria-expanded', 'true');
-            // Always start from a clean, unfiltered list on open.
-            if (searchInput) searchInput.value = '';
-            applyFilter('');
-            const visible = getVisibleOptions();
-            activeIndex = Math.max(0, visible.findIndex(el => el.dataset.value === trigger.dataset.value));
-            focusOption(activeIndex);
-            updateHasMore();
-            if (searchInput) searchInput.focus();
-        };
-
-        const closeMenu = () => {
-            wrapper.setAttribute('data-open', 'false');
-            trigger.setAttribute('aria-expanded', 'false');
-        };
-
-        const selectCombo = (num, { silent = false } = {}) => {
+        const fillPanel = (num) => {
             const combo = combos[`combo${num}`];
-            if (!combo) return;
-            trigger.dataset.value = num;
-            triggerTitle.textContent = combo.title || `Combo #${num}`;
-            const votes = voteMap[num];
-            if (combo.credits || combo.date || (votes && (votes.up + votes.down) > 0)) {
-                triggerMeta.style.display = '';
-                triggerMeta.innerHTML = buildTriggerMeta(combo, num);
-            } else {
-                triggerMeta.style.display = 'none';
-                triggerMeta.innerHTML = '';
-            }
-            optionEls.forEach(opt => opt.setAttribute('aria-selected', opt.dataset.value === num ? 'true' : 'false'));
+            detail.querySelector('.combo-selector-detail-title').innerHTML = combo.title || `Combo #${num}`;
+            showMeta(num);
             showLegacyNote(num);
-            if (!silent && onChangeCallback) onChangeCallback(num);
+            const paragraphs = ComboGuide.parseMarkdownLinks(combo.description || '', colors.heading)
+                .split(/(?:<br\s*\/?>\s*){2,}/i).filter(p => p.trim());
+            textEl.hidden = !paragraphs.length;
+            textEl.innerHTML = paragraphs.map(p => `<p>${p}</p>`).join('');
+            detail.classList.add('is-measuring');
+            fitText();
+            const height = detail.offsetHeight;
+            detail.classList.remove('is-measuring');
+            return height;
         };
 
-        trigger.addEventListener('click', () => {
-            if (wrapper.getAttribute('data-open') === 'true') {
-                closeMenu();
-            } else {
-                openMenu();
+        // Puts the panel beside the tiles where it fits, measures the room there, then draws the chosen combo's panel. Runs again whenever the
+        // picker's width changes, which includes the moment a closed tab opens (a hidden picker has no size).
+        const fitPanel = () => {
+            const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+            const beside = !!groupsEl && root.clientWidth >= 42 * rem;
+            const columns = root.clientWidth >= 58 * rem ? 2 : 1;
+            const topEl = detail.parentElement;
+            topEl.classList.toggle('is-beside', beside);
+            topEl.classList.toggle('is-rows', beside && (tiles.length > 3 || columns === 1));
+            topEl.classList.toggle('is-narrow', columns === 1);
+            detail.style.minHeight = '';
+            panelRoom = null;
+            if (beside) {
+                groupsEl.style.setProperty('--columns', columns);
+                groupsEl.style.setProperty('--row', `${ComboSelector.rowHeight(groups.map(g => g.tiles.length), showLabels, columns)}px`);
+                const bottom = Math.max(...Array.from(groupsEl.children, g => g.getBoundingClientRect().bottom));
+                const tilesHeight = bottom - groupsEl.getBoundingClientRect().top + parseFloat(getComputedStyle(groupsEl).paddingBottom);
+                panelRoom = Math.max(tilesHeight, ComboSelector.PANEL_HEIGHT);
+                if (tilesHeight < panelRoom - 1) {
+                    // The text can be taller than the tiles: keep the height of the longest one for all of them.
+                    const shown = expanded;
+                    expanded = false;
+                    const tallest = Math.max(...tiles.map(t => fillPanel(t.num)));
+                    expanded = shown;
+                    detail.style.minHeight = `${Math.min(tallest, panelRoom)}px`;
+                }
             }
+            fillPanel(root.dataset.value);
+        };
+
+        const selectCombo = (num) => {
+            if (!combos[`combo${num}`]) return;
+            root.dataset.value = num;
+            optionEls.forEach(opt => opt.setAttribute('aria-pressed', String(opt.dataset.value === num)));
+            expanded = false;
+            fillPanel(num);
+            if (onChangeCallback) onChangeCallback(num);
+        };
+
+        moreEl.addEventListener('click', () => {
+            expanded = !expanded;
+            fillPanel(root.dataset.value);
+            // Measuring hides the button for a moment, which drops the keyboard focus.
+            moreEl.focus({ preventScroll: true });
         });
 
-        trigger.addEventListener('keydown', (e) => {
-            if (!['ArrowDown', 'ArrowUp', 'Enter', ' ', 'Escape'].includes(e.key)) return;
-            e.preventDefault();
-            const isOpen = wrapper.getAttribute('data-open') === 'true';
-            if (e.key === 'Escape') {
-                closeMenu();
-            } else if (!isOpen) {
-                openMenu();
-            } else if (e.key === 'ArrowDown') {
-                activeIndex = Math.min(getVisibleOptions().length - 1, activeIndex + 1);
-                focusOption(activeIndex);
-            } else if (e.key === 'ArrowUp') {
-                activeIndex = Math.max(0, activeIndex - 1);
-                focusOption(activeIndex);
-            } else {
-                const opt = getVisibleOptions()[activeIndex];
-                if (opt) selectCombo(opt.dataset.value);
-                closeMenu();
+        let picked = false;
+        root.addEventListener('pointerdown', () => { if (typeof ComboSounds !== 'undefined') ComboSounds.warmUp(); }, { once: true });
+        optionEls.forEach(opt => opt.addEventListener('click', event => {
+            picked = true;
+            // The new hand being dealt (see DuelSimulator.dealCards); not when this combo is already open
+            if (opt.dataset.value !== root.dataset.value && typeof ComboSounds !== 'undefined') ComboSounds.play('deal');
+            selectCombo(opt.dataset.value);
+            // On a phone the tiles can fill the screen: bring the chosen combo into view. Only for a reader's own
+            // click; a page's "Play line N" button does its own scrolling.
+            if (event.isTrusted && detail.getBoundingClientRect().top > window.innerHeight - 120) {
+                const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+                detail.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' });
             }
-        });
+        }));
 
-        optionEls.forEach((opt) => {
-            opt.addEventListener('click', () => {
-                selectCombo(opt.dataset.value);
-                closeMenu();
-                trigger.focus();
-            });
-            opt.addEventListener('mouseenter', () => {
-                // Looked up at event time (rather than closed over) because
-                // votesPromise may reorder optionEls, and filtering may hide
-                // some, after these listeners bind.
-                activeIndex = getVisibleOptions().indexOf(opt);
-                focusOption(activeIndex);
-            });
-        });
+        const wanted = combos[`combo${defaultCombo}`] ? String(defaultCombo) : null;
+        const inOrder = groups.flatMap(g => g.tiles.map(t => t.num));
+        selectCombo(wanted || inOrder[0]);
+        fitPanel();
+        if ('ResizeObserver' in window) {
+            let width = root.clientWidth;
+            new ResizeObserver(() => {
+                if (root.clientWidth === width) return;
+                width = root.clientWidth;
+                fitPanel();
+            }).observe(root);
+        }
+        // The page's own fonts can arrive after the first measurement.
+        if (document.fonts && document.fonts.status !== 'loaded') document.fonts.ready.then(fitPanel);
 
-        // Initialize display + notify the host page of the starting combo.
-        selectCombo(initialCombo, { silent: true });
-        if (onChangeCallback) onChangeCallback(initialCombo);
+        if (tiles.length > 1) ComboSelector.loadArt(root, tiles, selectorId);
 
-        // Votes patch in asynchronously once Supabase responds: badges get
-        // filled in, the top-voted combo is marked, and the list is
-        // re-sorted best-first. This never changes which combo is currently
-        // displayed/selected - only the list's order and decoration.
         if (votesPromise) {
             votesPromise.then(({ byId }) => {
                 if (!byId) return;
-                Object.assign(voteMap, ...comboNumbers.map(num => {
-                    const comboId = `${options.archetypeSlug}-combo${num}`;
-                    return byId[comboId] ? { [num]: byId[comboId] } : {};
-                }));
-
-                const topScore = Math.max(0, ...comboNumbers.map(num => voteMap[num]?.score ?? 0));
-
-                comboNumbers.forEach(num => {
-                    const votesEl = document.getElementById(`${selectorId}-option-votes-${num}`);
-                    const topEl = document.getElementById(`${selectorId}-option-top-${num}`);
-                    const metaEl = document.getElementById(`${selectorId}-option-meta-${num}`);
-                    const votes = voteMap[num];
-                    if (votesEl) votesEl.innerHTML = voteBadgeHtml(num);
-                    const isTop = topScore > 0 && votes && votes.score === topScore;
-                    if (topEl) topEl.style.display = isTop ? '' : 'none';
-                    if (metaEl && ((votes && (votes.up + votes.down) > 0) || isTop)) metaEl.style.display = '';
+                tiles.forEach(({ num }) => {
+                    const votes = byId[`${options.archetypeSlug}-combo${num}`];
+                    if (votes) voteMap[num] = votes;
                 });
-
-                // Re-sort options best-first (stable: ties/no-votes keep JSON order).
-                const sortedNums = [...comboNumbers].sort((a, b) => (voteMap[b]?.score ?? 0) - (voteMap[a]?.score ?? 0));
-                sortedNums.forEach(num => {
-                    const el = document.getElementById(`${selectorId}-option-${num}`);
-                    if (el) menu.appendChild(el); // moves the existing node; listeners survive
-                });
-
-                // Resync closures that track option order/identity in place
-                // (both are const bindings, so mutate contents rather than reassign).
-                comboNumbers.splice(0, comboNumbers.length, ...sortedNums);
-                optionEls.splice(0, optionEls.length, ...Array.from(menu.querySelectorAll('.combo-selector-option')));
-                activeIndex = Math.max(0, getVisibleOptions().findIndex(el => el.dataset.value === trigger.dataset.value));
-
-                // Refresh the trigger's meta line in case the selected combo now has a vote badge.
-                selectCombo(trigger.dataset.value, { silent: true });
-
-                if (wrapper.getAttribute('data-open') === 'true') updateHasMore();
+                fitPanel();
             }).catch(err => console.error('[ComboSelector] Failed to load votes:', err));
         }
+        // The reader voted under the board (castStaticVote): the count is shown here.
+        document.addEventListener('combo-voted', ({ detail: vote }) => {
+            const tile = tiles.find(({ num }) => `${options.archetypeSlug}-combo${num}` === vote.comboId);
+            if (!tile) return;
+            voteMap[tile.num] = { up: vote.up, down: vote.down };
+            fitPanel();
+        });
 
         ComboSelector.loadForbiddenKeys().then(keys => {
-            comboNumbers.forEach(num => {
+            tiles.forEach(({ num }) => {
                 const names = ComboSelector.forbiddenCardsIn(combos[`combo${num}`], keys);
-                const metaEl = document.getElementById(`${selectorId}-option-meta-${num}`);
-                if (!names.length || !metaEl) return;
-                legacyCards[num] = names;
-                const pill = document.createElement('span');
-                pill.className = 'combo-selector-option-legacy';
-                pill.title = `Legacy line, Forbidden in the TCG: ${listNames(names)}`;
-                pill.innerHTML = '<i class="fas fa-ban" aria-hidden="true"></i> Legacy';
-                metaEl.prepend(pill);
-                metaEl.style.display = '';
+                if (names.length) legacyCards[num] = names;
             });
-            showLegacyNote(trigger.dataset.value);
-            if (wrapper.getAttribute('data-open') === 'true') updateHasMore();
+            // Nobody chose this line yet: open on one that can still be played, if there is one.
+            const playable = inOrder.find(num => !legacyCards[num]);
+            if (!picked && !wanted && legacyCards[root.dataset.value] && playable) selectCombo(playable);
+            if (Object.keys(legacyCards).length) fitPanel();
         }).catch(err => console.error('[ComboSelector] Failed to load the banlist:', err));
 
-        return trigger;
+        return root;
+    }
+
+    /** Fill the tiles' art once the picker is near the screen; a lab in a closed tab costs nothing until it opens. */
+    static loadArt(root, tiles, selectorId) {
+        if (!window.CardLoader || typeof window.CardLoader.getCardCroppedImageUrl !== 'function') return;
+        const load = () => {
+            const urls = {};
+            tiles.forEach(tile => tile.cards.forEach((name, side) => {
+                urls[name] = urls[name] || window.CardLoader.getCardCroppedImageUrl(name);
+                urls[name].then(url => {
+                    const art = document.querySelector(`#${selectorId}-option-${tile.num} .combo-selector-art`);
+                    if (!url || !art) return;
+                    const img = document.createElement('img');
+                    img.alt = '';
+                    img.dataset.side = side;
+                    img.src = url;
+                    art.appendChild(img);
+                }).catch(() => { /* the tile keeps its plain background */ });
+            }));
+        };
+        if (!('IntersectionObserver' in window)) { load(); return; }
+        const observer = new IntersectionObserver(entries => {
+            if (!entries.some(e => e.isIntersecting)) return;
+            observer.disconnect();
+            load();
+        }, { rootMargin: '400px' });
+        observer.observe(root);
     }
 
     static setTheme(theme) {
@@ -1302,16 +1317,18 @@ class ComboSelector {
 
 /**
  * ComboGuide Module
- * Dynamically renders combo guides using the inferred page theme.
+ * Dynamically renders each combo's board and, under it, its step-by-step guide, using the inferred page theme.
+ * What the combo does (title, credit, description) is in ComboSelector's panel, above the board.
  * Uses CardLoader to handle image fetching and popups.
  */
 class ComboGuide {
-    static render(containerId, comboData, archetypeSlug, votesPromise = null) {
+    static render(containerId, comboData, archetypeSlug, votesPromise = null, idPrefix = '') {
         const container = document.getElementById(containerId);
         if (!container) return;
 
         // 1. Get Smart Theme
         const theme = ComboSelector.inferTheme();
+        ComboSelector.injectStyles();
         const accent = theme.accentColor;
         const textMain = theme.textColor;
 
@@ -1328,8 +1345,8 @@ class ComboGuide {
             comboIds.push(comboId);
 
             const comboSection = document.createElement('div');
-            comboSection.id = `combo-${normalizedKey}-content`;
-            comboSection.className = 'combo-content hidden animate-fadeIn flex flex-col gap-6';
+            comboSection.id = `${idPrefix}combo-${normalizedKey}-content`;
+            comboSection.className = 'combo-content hidden flex flex-col gap-6';
             if (comboIndex === 0) comboSection.classList.remove('hidden');
 
             const cardNameMap = {};
@@ -1344,94 +1361,52 @@ class ComboGuide {
             // PART 1: SIMULATOR (First)
             // ---------------------------------------------
             const simDiv = document.createElement('div');
-            simDiv.id = `duel-simulator-${key}`;
+            simDiv.id = `${idPrefix}duel-simulator-${key}`;
             simDiv.className = 'w-full mb-2';
             comboSection.appendChild(simDiv);
 
             // ---------------------------------------------
-            // PART 2: COLLAPSIBLE TEXT GUIDE (Second)
+            // PART 2: COLLAPSIBLE STEP-BY-STEP GUIDE (Second)
             // ---------------------------------------------
             const guideContainer = document.createElement('div');
             guideContainer.className = 'rounded-2xl border shadow-lg overflow-hidden backdrop-blur-sm';
             guideContainer.style.backgroundColor = theme.backgroundColor;
-            guideContainer.style.borderColor = `${accent}60`;
+            guideContainer.style.borderColor = ComboSelector.colorWithAlpha(accent, 0.4);
 
-            // --- HEADER / TOGGLE BAR ---
-            const header = document.createElement('div');
-            header.className = 'p-4 md:p-5 border-b cursor-pointer transition-colors duration-200 flex items-center justify-between group hover:bg-white/5';
-            header.style.borderColor = `${accent}30`;
-            header.onclick = () => {
-                const content = document.getElementById(`guide-steps-${key}`);
-                const icon = document.getElementById(`guide-icon-${key}`);
-                if (content.classList.contains('hidden')) {
-                    content.classList.remove('hidden');
-                    icon.style.transform = 'rotate(180deg)';
-                } else {
-                    content.classList.add('hidden');
-                    icon.style.transform = 'rotate(0deg)';
-                }
-            };
-
+            // --- TOGGLE BAR ---
+            const header = document.createElement('button');
+            header.type = 'button';
+            header.className = 'combo-guide-toggle';
+            header.style.color = textMain;
+            header.setAttribute('aria-expanded', 'false');
+            header.setAttribute('aria-controls', `${idPrefix}guide-steps-${key}`);
             header.innerHTML = `
-                <div class="flex items-center gap-4">
-                    <div class="p-2.5 rounded-lg shadow-inner flex-shrink-0" style="background: ${accent}26;">
-                        <i class="fas fa-book-open text-xl" style="color: ${accent}"></i>
-                    </div>
-                    <div>
-                        <h3 class="text-lg md:text-xl font-bold leading-none" style="color: ${textMain}">
-                            ${combo.title}
-                        </h3>
-                        <p class="text-xs md:text-sm mt-1 font-bold tracking-wide uppercase opacity-90" style="color: ${accent}">
-                            <i class="fas fa-info-circle mr-1"></i> Beginner Guide Available
-                        </p>
-                    </div>
-                </div>
-                <div class="text-2xl opacity-60 transition-transform duration-300" id="guide-icon-${key}" style="color: ${textMain}">
-                    <i class="fas fa-chevron-down"></i>
-                </div>
+                <i class="fas fa-book-open" style="color: ${accent}" aria-hidden="true"></i>
+                <span>Step-by-step guide</span>
+                <span class="combo-guide-count"></span>
+                <i class="fas fa-chevron-down combo-guide-chevron" aria-hidden="true"></i>
             `;
+            const setGuideOpen = (open) => {
+                stepsWrapper.classList.toggle('hidden', !open);
+                header.setAttribute('aria-expanded', String(open));
+            };
+            header.addEventListener('click', () => setGuideOpen(stepsWrapper.classList.contains('hidden')));
             guideContainer.appendChild(header);
-
-            // --- DESCRIPTION (if exists) ---
-            let descriptionHtml = '';
-            if (combo.description) {
-                // Parse markdown links in description
-                const parsedDescription = this.parseMarkdownLinks(combo.description, accent);
-                descriptionHtml = `
-                    <div class="px-6 pt-6 pb-2" style="background-color: ${theme.isDarkMode ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.4)'};">
-                        <p class="text-sm md:text-base leading-relaxed italic opacity-90" style="color: ${textMain}">
-                            <i class="fas fa-quote-left mr-2 opacity-50"></i>${parsedDescription}<i class="fas fa-quote-right ml-2 opacity-50"></i>
-                        </p>
-                        ${combo.credits || combo.date ? `
-                        <p class="mt-3 text-xs font-medium opacity-70 flex flex-wrap gap-x-4 gap-y-1" style="color: ${accent};">
-                            ${combo.credits ? `<span><i class="fas fa-user-circle mr-1"></i>${combo.credits}</span>` : ''}
-                            ${combo.date ? `<span><i class="fas fa-calendar-alt mr-1"></i>${combo.date}</span>` : ''}
-                        </p>
-                        ` : ''}
-                    </div>
-                `;
-            }
 
             // --- STEPS CONTAINER ---
             const stepsWrapper = document.createElement('div');
-            stepsWrapper.id = `guide-steps-${key}`;
-            stepsWrapper.className = `${combo.description ? 'pt-4' : 'pt-6'} px-6 pb-6 md:px-8 md:pb-8 flex flex-col gap-8 hidden`;
+            stepsWrapper.id = `${idPrefix}guide-steps-${key}`;
+            stepsWrapper.className = `pt-6 px-6 pb-6 md:px-8 md:pb-8 flex flex-col gap-8 hidden`;
             stepsWrapper.style.backgroundColor = theme.isDarkMode ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.4)';
-
-            // Add description HTML if it exists
-            if (descriptionHtml) {
-                const descDiv = document.createElement('div');
-                descDiv.innerHTML = descriptionHtml;
-                guideContainer.appendChild(descDiv.firstElementChild);
-            }
+            guideContainer.appendChild(stepsWrapper);
 
             // --- VOTE BAR ---
             const voteBarDiv = document.createElement('div');
             voteBarDiv.innerHTML = this.voteBarHtml(comboId, accent, textMain, theme.isDarkMode, combo.title);
             guideContainer.appendChild(voteBarDiv.firstElementChild);
 
+            let stepNum = 0;
             if (combo.steps) {
-                let stepNum = 0;
                 combo.steps.forEach((step, stepIndex) => {
                     // v2 replay steps: turn and phase markers are headings, not steps,
                     // and a phase nothing happens in is left out.
@@ -1458,7 +1433,7 @@ class ComboGuide {
                     // and let the click handler read the name back from data-card-name.
                     const cardNameAttr = String(cardName).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
                         .replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                    const imgId = `combo-${key}-step-${stepNum}-img`;
+                    const imgId = `${idPrefix}combo-${key}-step-${stepNum}-img`;
 
                     // Collect cards for batch loading via CardLoader
                     const tokenCode = tokenCodeMap[primaryCardId];
@@ -1524,6 +1499,8 @@ class ComboGuide {
                 });
             }
 
+            header.querySelector('.combo-guide-count').textContent = stepNum ? `${stepNum} step${stepNum === 1 ? '' : 's'}` : '';
+
             // Fixed collapse button — lives on document.body to escape overflow:hidden
             const fixedCollapseBtn = document.createElement('button');
             // Set each style individually to avoid any cssText parsing failures
@@ -1562,10 +1539,8 @@ class ComboGuide {
             fixedCollapseBtn.onclick = () => {
                 // Capture header position before the page shrinks
                 const headerTop = header.getBoundingClientRect().top + window.pageYOffset;
-                stepsWrapper.classList.add('hidden');
+                setGuideOpen(false);
                 fixedCollapseBtn.style.display = 'none';
-                const icon = document.getElementById(`guide-icon-${key}`);
-                if (icon) icon.style.transform = 'rotate(0deg)';
                 window.scrollTo({ top: headerTop });
             };
             document.body.appendChild(fixedCollapseBtn);
@@ -1584,7 +1559,6 @@ class ComboGuide {
             // Initial check in case the combo loads while page is already scrolled
             setTimeout(syncCollapseBtn, 500);
 
-            guideContainer.appendChild(stepsWrapper);
             comboSection.appendChild(guideContainer);
 
             container.appendChild(comboSection);
@@ -1612,7 +1586,7 @@ class ComboGuide {
             (votesPromise || fetchStaticComboVotes(comboIds)).then(({ enabled, byId }) => {
                 comboIds.forEach(comboId => {
                     const v = byId?.[comboId];
-                    ComboGuide._applyVoteState(comboId, v?.score ?? 0, v?.up ?? 0, v?.down ?? 0, v?.userVote ?? 0, !!enabled);
+                    ComboGuide._applyVoteState(comboId, v?.up ?? 0, v?.down ?? 0, v?.userVote ?? 0, !!enabled);
                 });
             }).catch(err => console.error('[ComboGuide] Failed to load votes:', err));
         }
@@ -1621,8 +1595,9 @@ class ComboGuide {
     /**
      * Vote bar HTML for a single combo, keyed by its derived comboId
      * (`${archetypeSlug}-${comboKey}`). Starts disabled/loading; the caller's
-     * votesPromise patches in the real score/breakdown and enabled state
+     * votesPromise patches in the reader's own vote and the enabled state
      * once Supabase responds (see ComboGuide.render and _applyVoteState).
+     * The count itself is in ComboSelector's panel, next to the title.
      *
      * Ends with a "Suggest an improvement" link: a vote says a line is off,
      * the page's suggestion form (CardLoader.openSuggestionForm, opened right
@@ -1633,25 +1608,21 @@ class ComboGuide {
         const context = `Combo guide: ${String(comboTitle || comboId).replace(/<[^>]*>/g, '')}`
             .replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
         return `
-            <div data-suggest-anchor style="padding:0.75rem 1.5rem; display:flex; align-items:center; gap:0.85rem; flex-wrap:wrap;
-                        border-bottom:1px solid ${accent}30; background-color: ${isDark ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.4)'};">
+            <div data-suggest-anchor style="color:${textMain}; padding:0.75rem 1.25rem; display:flex; align-items:center; gap:0.85rem; flex-wrap:wrap;
+                        border-top:1px solid ${ComboSelector.colorWithAlpha(accent, 0.3)}; background-color: ${isDark ? 'rgba(0,0,0,0.1)' : 'rgba(255,255,255,0.4)'};">
                 <span style="font-size:0.78rem; color:${textMain}; opacity:0.75; flex-shrink:0;">Was this guide helpful?</span>
                 <div style="display:flex; align-items:center; gap:0.5rem;">
                     <button id="static-vote-up-${comboId}" data-active="0" disabled title="Log in to vote"
                             onclick="castStaticVote('${comboId}', 1)"
                             style="display:inline-flex; align-items:center; gap:0.4rem; padding:0.4rem 0.9rem; border-radius:0.5rem;
-                                   background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15); color:#d4d4d4;
+                                   background:rgba(127,127,127,0.14); border:1px solid rgba(127,127,127,0.4); color:inherit;
                                    font-size:0.82rem; font-weight:600; cursor:default; font-family:inherit; transition:all 0.15s;">
                         <i class="fas fa-thumbs-up" style="font-size:0.8rem;"></i> Yes
                     </button>
-                    <span id="static-vote-score-${comboId}"
-                          style="font-size:0.9rem; font-weight:700; min-width:1.5rem; text-align:center; color:#a3a3a3;">&ndash;</span>
-                    <span id="static-vote-breakdown-${comboId}"
-                          style="font-size:0.72rem; font-weight:600; color:#a3a3a3; display:none;"></span>
                     <button id="static-vote-down-${comboId}" data-active="0" disabled title="Log in to vote"
                             onclick="castStaticVote('${comboId}', -1)"
                             style="display:inline-flex; align-items:center; gap:0.4rem; padding:0.4rem 0.9rem; border-radius:0.5rem;
-                                   background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15); color:#d4d4d4;
+                                   background:rgba(127,127,127,0.14); border:1px solid rgba(127,127,127,0.4); color:inherit;
                                    font-size:0.82rem; font-weight:600; cursor:default; font-family:inherit; transition:all 0.15s;">
                         <i class="fas fa-thumbs-down" style="font-size:0.8rem;"></i> No
                     </button>
@@ -1687,16 +1658,16 @@ class ComboGuide {
     }
 
     /**
-     * Sync a vote bar's DOM to a given score/breakdown/userVote/enabled state.
+     * Sync a vote bar's DOM to the reader's vote and enabled state; the counts are kept on it for castStaticVote.
      */
-    static _applyVoteState(comboId, score, up, down, userVote, enabled) {
+    static _applyVoteState(comboId, up, down, userVote, enabled) {
         const upBtn = document.getElementById(`static-vote-up-${comboId}`);
         const downBtn = document.getElementById(`static-vote-down-${comboId}`);
-        const scoreEl = document.getElementById(`static-vote-score-${comboId}`);
-        const breakdownEl = document.getElementById(`static-vote-breakdown-${comboId}`);
         const loginEl = document.getElementById(`static-vote-login-${comboId}`);
-        if (!upBtn || !downBtn || !scoreEl) return;
+        if (!upBtn || !downBtn) return;
 
+        upBtn.dataset.count = up;
+        downBtn.dataset.count = down;
         if (loginEl) loginEl.style.display = enabled ? 'none' : 'inline-flex';
 
         [[upBtn, 1], [downBtn, -1]].forEach(([btn, val]) => {
@@ -1705,33 +1676,10 @@ class ComboGuide {
             btn.disabled = !enabled;
             btn.title = enabled ? '' : 'Log in to vote';
             btn.style.cursor = enabled ? 'pointer' : 'default';
-            btn.style.background = active ? (val === 1 ? 'rgba(34,197,94,0.2)' : 'rgba(239,68,68,0.2)') : 'rgba(255,255,255,0.06)';
-            btn.style.borderColor = active ? (val === 1 ? 'rgba(34,197,94,0.5)' : 'rgba(239,68,68,0.5)') : 'rgba(255,255,255,0.15)';
-            btn.style.color = active ? (val === 1 ? '#4ade80' : '#f87171') : '#d4d4d4';
+            btn.style.background = active ? (val === 1 ? 'rgba(34,197,94,0.2)' : 'rgba(239,68,68,0.2)') : 'rgba(127,127,127,0.14)';
+            btn.style.borderColor = active ? (val === 1 ? 'rgba(34,197,94,0.5)' : 'rgba(239,68,68,0.5)') : 'rgba(127,127,127,0.4)';
+            btn.style.color = active ? (val === 1 ? '#4ade80' : '#f87171') : 'inherit';
         });
-
-        scoreEl.textContent = score;
-        scoreEl.style.color = score > 0 ? '#4ade80' : score < 0 ? '#f87171' : '#a3a3a3';
-
-        if (breakdownEl) {
-            breakdownEl.dataset.up = up;
-            breakdownEl.dataset.down = down;
-            if (up + down > 0) {
-                breakdownEl.style.display = '';
-                breakdownEl.innerHTML = `(<span style="color:#4ade80;">${up}<i class="fas fa-thumbs-up" style="font-size:0.6rem; margin-left:0.15rem;"></i></span> <span style="color:#f87171;">${down}<i class="fas fa-thumbs-down" style="font-size:0.6rem; margin-left:0.15rem;"></i></span>)`;
-            } else {
-                breakdownEl.style.display = 'none';
-            }
-        }
-
-        // Keep the selector's list badge for this combo in sync too, if present.
-        const selectorVotesEl = document.querySelector(`.combo-selector-option-votes[data-combo-id="${comboId}"]`);
-        if (selectorVotesEl) {
-            selectorVotesEl.innerHTML = (up + down) > 0 ? `
-                <span class="csel-vote-up"><i class="fas fa-thumbs-up"></i> ${up}</span>
-                <span class="csel-vote-down"><i class="fas fa-thumbs-down"></i> ${down}</span>
-            ` : '';
-        }
     }
 
     /**
@@ -1941,8 +1889,22 @@ class DuelSimulator {
 
             window.addEventListener('scroll', handleScroll, { passive: true });
 
+            let wasShown = false;
             this.resizeObserver = new ResizeObserver(() => {
-                if (this.boardEl.offsetParent !== null && !isScrolling) {
+                const shown = this.boardEl.offsetParent !== null;
+                if (shown !== wasShown) {
+                    wasShown = shown;
+                    // A hidden board has no size, so its cards have no place yet. This runs before the
+                    // browser paints: put them there now, or they trail behind the board.
+                    if (shown) {
+                        this.snapCards();
+                        this.dealCards();
+                        this.releaseArt();
+                    }
+                    // Switched away in the middle of a line: don't play on, with sound, out of sight.
+                    else if (this.isPlaying) this.togglePlay();
+                }
+                if (shown && !isScrolling) {
                     clearTimeout(resizeTimeout);
                     resizeTimeout = setTimeout(() => this.repositionCards(), 250);
                 }
@@ -2094,13 +2056,15 @@ class DuelSimulator {
         };
         const soundBtn = container.querySelector('.btn-sound');
         if (soundBtn) {
-            soundBtn.onclick = () => {
-                if (typeof ComboSounds === 'undefined') return;
-                const muted = ComboSounds.toggleMute();
+            const showMuted = muted => {
                 soundBtn.innerHTML = muted ? '<i class="fas fa-volume-mute"></i>' : '<i class="fas fa-volume-up"></i>';
                 soundBtn.title = muted ? 'Sound Off' : 'Sound On';
                 soundBtn.classList.toggle('sound-muted', muted);
             };
+            // Every board has its own button for the one setting: they all follow it
+            soundBtn.onclick = () => { if (typeof ComboSounds !== 'undefined') ComboSounds.toggleMute(); };
+            document.addEventListener('combo-sounds:mute', e => showMuted(e.detail.muted));
+            if (typeof ComboSounds !== 'undefined' && ComboSounds.isMuted) showMuted(true);
         }
     }
 
@@ -2112,8 +2076,18 @@ class DuelSimulator {
 
         this.log(`Loaded: ${combo.title}`);
 
-        // 1. Create Cards
-        combo.cards.forEach(c => this.createCardToken(c));
+        // 1. Create Cards. The ones on view at the start (hand, field, top of each pile) fetch their art first.
+        // A hidden board leaves it at those until it's shown: a lab with ten combos would otherwise fetch every
+        // card at once, and a switch would show card backs until the new hand had its turn.
+        const topOfPile = {};
+        combo.cards.forEach(c => { topOfPile[c.zone || 'zone-deck'] = c.id; });
+        this.heldArt = [];
+        combo.cards.forEach(c => {
+            const zone = c.zone || 'zone-deck';
+            const onView = zone === 'zone-hand' || /^zone-(?:[ms]\d|em-|field)/.test(zone) || topOfPile[zone] === c.id;
+            this.createCardToken(c, onView);
+        });
+        if (!window.ResizeObserver || this.boardEl.offsetParent !== null) this.releaseArt();
 
         // 2. Fill Hand. A v2 replay's opening hand is exact, so it needs no stand-ins.
         if (combo._v2) {
@@ -2159,7 +2133,14 @@ class DuelSimulator {
         return fullDuelUrl(src.src, src.key);
     }
 
-    createCardToken(data) {
+    /** Fetch the card art loadCombo held back. */
+    releaseArt() {
+        const held = this.heldArt || [];
+        this.heldArt = [];
+        held.forEach(load => load());
+    }
+
+    createCardToken(data, artNow = true) {
         const token = document.createElement('div');
         token.id = `token-${data.id}`;
         token.className = `card-token ctype-${data.type || 'monster'}`;
@@ -2188,7 +2169,7 @@ class DuelSimulator {
             setImg("https://images.ygoprodeck.com/images/cards/back_high.jpg");
 
             // Attempt to get the URL from CardLoader
-            window.CardLoader.getCardImageUrl(data.name).then(url => {
+            const loadArt = () => window.CardLoader.getCardImageUrl(data.name, artNow).then(url => {
                 if (url) {
                     setImg(url);
                     // Only transition background if it changes later
@@ -2202,6 +2183,8 @@ class DuelSimulator {
                     }
                 }
             });
+            if (artNow) loadArt();
+            else this.heldArt.push(loadArt);
         }
 
         this.tokenLayer.appendChild(token);
@@ -2306,8 +2289,10 @@ class DuelSimulator {
             token.style.top = (zoneRect.top - boardRect.top + (zoneRect.height - h) / 2) + 'px';
             token.style.zIndex = String(10 + idx);
         } else {
-            const jX = (zoneId.includes('gy') || zoneId.includes('deck') || zoneId.includes('banish')) ? (Math.random() * 4 - 2) : 0;
-            const jY = (zoneId.includes('gy') || zoneId.includes('deck') || zoneId.includes('banish')) ? (Math.random() * 4 - 2) : 0;
+            // Piles look a little untidy. Each card keeps its own offset, so laying the board out again moves nothing.
+            const inPile = zoneId.includes('gy') || zoneId.includes('deck') || zoneId.includes('banish');
+            if (inPile && !token._pileOffset) token._pileOffset = [Math.random() * 4 - 2, Math.random() * 4 - 2];
+            const [jX, jY] = inPile ? token._pileOffset : [0, 0];
             token.style.left = (zoneRect.left - boardRect.left + (zoneRect.width - w) / 2 + jX) + 'px';
             token.style.top = (zoneRect.top - boardRect.top + (zoneRect.height - h) / 2 + jY) + 'px';
             // Rotate banished cards sideways. This goes through --tk-rot rather
@@ -2350,6 +2335,35 @@ class DuelSimulator {
             this.setPosition(c.element, z, cachedRects);
         });
         Object.keys(this.equippedTo).forEach(cardId => this.positionEquippedCard(cardId));
+    }
+
+    /** Put every card straight on its zone, without the move animation. */
+    snapCards() {
+        const tokens = Object.values(this.cards).map(c => c.element);
+        const before = tokens.map(t => t.style.transition);
+        tokens.forEach(t => { t.style.transition = 'none'; });
+        this.repositionCards();
+        void this.tokenLayer.offsetWidth; // apply the positions before the animation is back on
+        tokens.forEach((t, i) => { t.style.transition = before[i]; });
+    }
+
+    /**
+     * A board coming into view: its hand is dealt in, card by card, and everything else fades in on its place.
+     * ComboSounds' 'deal' runs in step with it: change the timing here and there together.
+     * Only opacity and `translate` move, so it stays smooth and leaves the token's own transform and summon
+     * animations (--tk-fx, --tk-rot) alone.
+     */
+    dealCards() {
+        if (!this.tokenLayer.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        let inHand = 0;
+        Object.values(this.cards).forEach(({ element }) => {
+            if (element.style.display === 'none') return;
+            const dealt = element.getAttribute('data-zone') === 'zone-hand';
+            element.animate(
+                dealt ? [{ opacity: 0, translate: '0 35%' }, { opacity: 1, translate: '0 0' }] : [{ opacity: 0 }, { opacity: 1 }],
+                { duration: dealt ? 200 : 140, delay: dealt ? 16 * inHand++ : 0, easing: 'cubic-bezier(0.2, 0.8, 0.3, 1)', fill: 'backwards' }
+            );
+        });
     }
 
     getEquipTargetId(step, cardId) {
@@ -2706,8 +2720,16 @@ class DuelSimulator {
             // Check if this step is an effect activation
             const isEffectActivation = s.text && s.text.toLowerCase().includes('activate effect');
 
-            // Check for Extra Deck summon types
-            const summonType = this.detectSummonType(s.text);
+            // Check for Extra Deck summon types. Only a card that enters the Monster Zone is being summoned:
+            // "Add Instant Fusion to your hand" and "X was Xyz Summoned, so…" only mention one.
+            const moves = (Array.isArray(s.actions) && s.actions.length ? s.actions : [{ card: s.card, to: s.to }])
+                .filter(m => m.card && m.to)
+                .map(m => ({ to: m.to, from: this.cards[m.card]?.element.getAttribute('data-zone') || '' }));
+            const onField = zone => /^zone-(?:m\d|em-)/.test(zone);
+            const enters = moves.some(m => onField(m.to) && !onField(m.from));
+            let summonType = enters ? this.detectSummonType(s.text) : null;
+            // "Special Summon X from your GY. Instant Fusion summoned it properly" isn't a Fusion Summon either
+            if (summonType === 'fusion' && !/fusion summon(?!ed)/i.test(s.text) && !moves.some(m => m.from === 'zone-extra')) summonType = null;
 
             if (s.actions && Array.isArray(s.actions) && s.actions.length > 0) {
                 // For summons, find the summoned card (usually the last action or the one going to a monster zone)
@@ -2762,9 +2784,9 @@ class DuelSimulator {
                     soundEvent = 'equip';
                 } else if (isEffectActivation) {
                     soundEvent = 'effect';
-                } else if (lowerText.includes('normal summon')) {
+                } else if (enters && lowerText.includes('normal summon')) {
                     soundEvent = 'normal-summon';
-                } else if (lowerText.includes('special summon')) {
+                } else if (enters && /special summon|\bss\b/.test(lowerText)) {
                     soundEvent = 'special-summon';
                 } else if (!s.actions && s.to === 'zone-gy') {
                     soundEvent = 'to-gy';
@@ -2773,7 +2795,19 @@ class DuelSimulator {
                 } else if (!s.actions && s.to === 'zone-vanish') {
                     soundEvent = 'to-banish';
                 } else if (!s.actions && s.to === 'zone-hand') {
-                    soundEvent = 'draw';
+                    soundEvent = /\bdraws?\b/.test(lowerText) ? 'draw' : 'to-hand';
+                } else if (moves.length && moves.every(m => /^zone-(?:deck|extra)/.test(m.to))) {
+                    soundEvent = 'to-hand';
+                } else if (moves.some(m => m.to.startsWith('material:'))) {
+                    soundEvent = 'attach';
+                } else if (moves.some(m => m.to !== m.from && /^zone-(?:[ms]\d|em-|field)/.test(m.to))) {
+                    soundEvent = 'place';
+                } else if (/^(?:end|result)\b/.test(lowerText)) {
+                    soundEvent = 'step'; // a summary of the board: nothing happens in it
+                } else if (/^battle phase\b.*\battack|\battacks (?:directly|twice|a |for )/.test(lowerText)) {
+                    soundEvent = 'attack';
+                } else if (/\bactivate\b/.test(lowerText)) {
+                    soundEvent = 'effect'; // a card already on the field, such as one that was Set
                 } else {
                     soundEvent = 'step';
                 }
@@ -3237,9 +3271,7 @@ window.castStaticVote = async function (comboId, value) {
     const userId = session.user.id;
     const upBtn = document.getElementById(`static-vote-up-${comboId}`);
     const downBtn = document.getElementById(`static-vote-down-${comboId}`);
-    const scoreEl = document.getElementById(`static-vote-score-${comboId}`);
-    const breakdownEl = document.getElementById(`static-vote-breakdown-${comboId}`);
-    if (!upBtn || !downBtn || !scoreEl) return;
+    if (!upBtn || !downBtn) return;
 
     const currentVote = upBtn.dataset.active === '1' ? 1 : (downBtn.dataset.active === '1' ? -1 : 0);
     const newVote = currentVote === value ? 0 : value;
@@ -3250,14 +3282,14 @@ window.castStaticVote = async function (comboId, value) {
         } else {
             await client.from('staticcombovotes').upsert({ userid: userId, comboid: comboId, value: newVote });
         }
-        const prevScore = parseInt(scoreEl.textContent, 10) || 0;
-        let up = parseInt(breakdownEl?.dataset.up, 10) || 0;
-        let down = parseInt(breakdownEl?.dataset.down, 10) || 0;
+        let up = parseInt(upBtn.dataset.count, 10) || 0;
+        let down = parseInt(downBtn.dataset.count, 10) || 0;
         if (currentVote === 1) up--;
         if (currentVote === -1) down--;
         if (newVote === 1) up++;
         if (newVote === -1) down++;
-        ComboGuide._applyVoteState(comboId, prevScore + (newVote - currentVote), up, down, newVote, true);
+        ComboGuide._applyVoteState(comboId, up, down, newVote, true);
+        document.dispatchEvent(new CustomEvent('combo-voted', { detail: { comboId, up, down } }));
     } catch (e) {
         console.error('Static combo vote failed:', e.message);
     }

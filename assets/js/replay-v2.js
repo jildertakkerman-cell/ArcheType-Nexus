@@ -248,6 +248,11 @@
         'add-to-hand': 'to-hand',
         'return-to-hand': 'to-hand',
         'attack': 'attack',
+        'move': 'place',
+        'set': 'place',
+        'attach-material': 'attach',
+        'return-to-extra': 'to-hand',
+        'return-to-deck': 'to-hand',
     };
 
     function soundFor(step) {

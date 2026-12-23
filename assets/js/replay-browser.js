@@ -59,8 +59,12 @@ const REPLAY_SOUND_MAP = {
     'cease-to-exist':         'to-banish',
     'add-to-hand':            'to-hand',
     'equip':                  'equip',
-    'set':                    'normal-summon',
-    'set-monster':            'normal-summon',
+    'set':                    'place',
+    'set-monster':            'place',
+    'move':                   'place',
+    'attach-material':        'attach',
+    'return-to-extra':        'to-hand',
+    'return-to-deck':         'to-hand',
     'return-to-hand':         'to-hand',
     'position-change':        'step',
     'stat-change':            'effect',
@@ -571,11 +575,17 @@ class ReplayBrowser {
         };
         document.getElementById('rb-sound').onclick = () => {
             if (typeof ComboSounds === 'undefined') return;
-            const muted = ComboSounds.toggleMute();
+            ComboSounds.toggleMute();
+        };
+        const showMuted = muted => {
             const btn = document.getElementById('rb-sound');
+            if (!btn) return;
             btn.innerHTML = muted ? '<i class="fas fa-volume-mute"></i>' : '<i class="fas fa-volume-up"></i>';
+            btn.title = muted ? 'Sound Off' : 'Sound On';
             btn.classList.toggle('sound-muted', muted);
         };
+        document.addEventListener('combo-sounds:mute', e => showMuted(e.detail.muted));
+        if (typeof ComboSounds !== 'undefined' && ComboSounds.isMuted) showMuted(true);
         document.getElementById('rb-music').onclick = () => {
             const enabled = !this._musicEnabled();
             try { localStorage.setItem('rb-music', enabled ? 'on' : 'off'); } catch (e) {}

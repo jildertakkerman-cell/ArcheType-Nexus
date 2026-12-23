@@ -851,39 +851,6 @@
                 console.error("Error loading static card data:", error);
             }
 
-            // 3. LOAD COMBO DATA (Kept at bottom)
-            try {
-                // Store global reference first if needed
-                window.mermailComboData = null;
-
-                const comboData = await ComboLoader.loadCombos('mermail');
-                window.mermailComboData = comboData;
-
-                if (comboData && comboData.combos) {
-                    await ComboGuide.render('combo-guide-container', comboData, 'mermail');
-                    // Instantiate DuelSimulator
-                    Object.keys(comboData.combos).forEach(key => {
-                        new DuelSimulator(`duel-simulator-${key}`, { [key.replace('combo', '')]: comboData.combos[key] });
-                    });
-
-                    // Render Selector
-                    ComboSelector.render('combo-selector-container', comboData, (comboKey) => {
-                        // Logic from your original script
-                        Object.keys(comboData.combos).forEach(key => {
-                            const normalizedKey = key.replace('combo', '');
-                            const contentDiv = document.getElementById('combo-' + normalizedKey + '-content');
-                            if (contentDiv) contentDiv.classList.add('hidden');
-                        });
-                        const selectedContent = document.getElementById('combo-' + comboKey + '-content');
-                        if (selectedContent) selectedContent.classList.remove('hidden');
-                    });
-                }
-            } catch (error) {
-                console.error("Combo system failed to load (likely missing JSON):", error);
-                // Optional: Render a fallback message in the combo container
-                document.getElementById('combo-guide-container').innerHTML =
-                    `<div class="p-4 text-center text-gray-400">Combo data currently unavailable.</div>`;
-            }
         });
     </script>
         <!-- Community Combo Guides -->

@@ -4,10 +4,17 @@
  * gracefully when this file is absent.
  *
  * Usage:  ComboSounds.play('synchro')
- * Events: draw | to-hand | normal-summon | special-summon | tribute
+ * Events: draw | to-hand | place | attach | normal-summon | special-summon | tribute
  *         synchro | fusion | contact-fusion | xyz | link | ritual | pendulum
  *         equip | effect | negate | attack | lp-damage | lp-recover
- *         to-gy | to-banish | combo-complete | step
+ *         to-gy | to-banish | combo-complete | step | deal (another combo is picked)
+ *
+ * How the set hangs together:
+ *   - Pitched sounds share C major / A minor (the key of ComboMusic's first track), so any two can overlap.
+ *   - The sounds a combo repeats most don't repeat themselves: effects climb a scale until the next big summon,
+ *     Special Summons walk through four chords, and card noises are built from random paper grains.
+ *   - A card needs LAND_S to reach its zone, so taps and thuds wait for it.
+ *   - Low hits carry a body above 250Hz as well: phone speakers play nothing below that.
  *
  * Signal flow (per play):
  *   sound layers → voice dry bus ─┐
@@ -16,7 +23,7 @@
  */
 class ComboSounds {
     static _ctx = null;
-    static _muted = false;
+    static _muted = this._readMuted();
     static _masterVolume = 0.45;
     static _master = null;
     static _reverbIn = null;
@@ -26,38 +33,55 @@ class ComboSounds {
     static _t0 = 0;
     static _cents = 0;
     static _wet = null;
+    static _wideNoiseBuf = null;
+
+    // What was played before, so the next sound can follow on from it
+    static _lastAny = -Infinity;
+    static _streak = { event: null, n: 0 };
+    static _climb = -1;
+    static _chordAt = -1;
+    static _handAt = -1;
+    static _dealAt = -1;
 
     // Internal mix reference — every layer gain below is written relative to this
     static BASE = 0.45;
     // Voices started while a 'major' sound plays are left alone; older tails get ducked
     static MAX_VOICES = 10;
     static RETRIGGER_S = 0.035;
+    // When a moving card reaches its zone (the boards' 0.5-0.6s move overshoots, and first touches down here)
+    static LAND_S = 0.2;
+    // Effect activations this close together count as one build-up
+    static CLIMB_RESET_S = 7;
 
-    // [method, tier, trim dB, approx length incl. tail (s)]
+    // [method, tier, trim dB, approx length incl. tail (s), pitch spread (± cents)]
     // Tiers: major = extra deck / finale (ducks older tails), mid, minor = frequent (randomised a little)
+    // Spread: wide for card noises (no two cards sound alike), narrow for notes (they must stay in tune)
     static EVENTS = {
-        'draw':           ['_draw',           'minor',  -2.0, 1.2],
-        'to-hand':        ['_toHand',         'minor',   3.5, 0.9],
-        'normal-summon':  ['_normalSummon',   'minor',   4.5, 0.4],
-        'special-summon': ['_specialSummon',  'mid',     2.5, 1.5],
-        'tribute':        ['_tribute',        'mid',     4.0, 1.4],
-        'synchro':        ['_synchro',        'major',  -1.3, 2.2],
-        'fusion':         ['_fusion',         'major',  -1.5, 2.2],
-        'contact-fusion': ['_contactFusion',  'major',   0.0, 1.2],
-        'xyz':            ['_xyz',            'major',  -5.0, 1.6],
-        'link':           ['_link',           'major',   2.8, 1.4],
-        'ritual':         ['_ritual',         'major',  -2.2, 2.9],
-        'pendulum':       ['_pendulum',       'major',   5.3, 1.7],
-        'equip':          ['_equip',          'mid',     1.3, 0.8],
-        'effect':         ['_effect',         'minor',   4.0, 1.0],
-        'negate':         ['_negate',         'mid',     6.0, 0.8],
-        'attack':         ['_attack',         'mid',    -0.8, 0.6],
-        'lp-damage':      ['_lpDamage',       'mid',     4.4, 0.9],
-        'lp-recover':     ['_lpRecover',      'minor',   0.0, 1.2],
-        'to-gy':          ['_toGY',           'minor',   3.0, 1.0],
-        'to-banish':      ['_toBanish',       'minor',   6.0, 1.0],
-        'combo-complete': ['_comboComplete',  'major',   1.7, 2.6],
-        'step':           ['_step',           'minor',  12.0, 0.1],
+        'draw':           ['_draw',           'minor',   3.3, 1.2,   5],
+        'to-hand':        ['_toHand',         'minor',   4.1, 0.9,   5],
+        'place':          ['_place',          'minor',   2.0, 0.5, 140],
+        'attach':         ['_attach',         'minor',   3.8, 0.6,  60],
+        'normal-summon':  ['_normalSummon',   'minor',  -1.0, 0.7,  70],
+        'special-summon': ['_specialSummon',  'mid',   1.6, 1.5,   0],
+        'tribute':        ['_tribute',        'mid',   4.4, 1.4,   0],
+        'synchro':        ['_synchro',        'major',  -2.0, 2.2,   0],
+        'fusion':         ['_fusion',         'major',   1.6, 2.2,   0],
+        'contact-fusion': ['_contactFusion',  'major',   0.9, 1.4,   0],
+        'xyz':            ['_xyz',            'major',   0.3, 1.9,   0],
+        'link':           ['_link',           'major',   1.3, 1.5,   0],
+        'ritual':         ['_ritual',         'major',  -2.4, 2.9,   0],
+        'pendulum':       ['_pendulum',       'major',   4.6, 1.7,   0],
+        'equip':          ['_equip',          'mid',   0.8, 0.9,   0],
+        'effect':         ['_effect',         'minor',   6.1, 1.0,   4],
+        'negate':         ['_negate',         'mid',   5.7, 0.8,   0],
+        'attack':         ['_attack',         'mid',   0.0, 0.7,  60],
+        'lp-damage':      ['_lpDamage',       'mid',   3.6, 0.9,  30],
+        'lp-recover':     ['_lpRecover',      'minor',   0.6, 1.2,   5],
+        'to-gy':          ['_toGY',           'minor',   3.6, 0.9,  90],
+        'to-banish':      ['_toBanish',       'minor',   4.4, 0.9,  60],
+        'combo-complete': ['_comboComplete',  'major',   1.5, 2.6,   0],
+        'deal':           ['_deal',           'mid',     0.0, 0.4,   0],
+        'step':           ['_step',           'minor',  15.0, 0.1,  80],
     };
 
     static get ctx() {
@@ -95,6 +119,9 @@ class ComboSounds {
         this._reverbIn = null;
         this._voices = [];
         this._lastPlay = {};
+        this._lastAny = -Infinity;
+        this._streak = { event: null, n: 0 };
+        this._climb = this._chordAt = this._handAt = this._dealAt = -1;
         return master;
     }
 
@@ -115,6 +142,11 @@ class ComboSounds {
                 lp = (1 - a) * (Math.random() * 2 - 1) + a * lp;
                 d[i] = lp * Math.exp(-6.9 * x);
             }
+            // Early reflections, at other times left and right: they place the sound in a room before the tail starts
+            [[11, 0.5], [19, 0.38], [29, 0.3], [41, 0.22], [58, 0.15]].forEach(([ms, level], k) => {
+                const at = Math.floor(sr * (ms + (c ? 2.3 + k * 1.1 : 0)) / 1000);
+                for (let i = 0; i < 24; i++) d[at + i] += level * (k % 2 ? -1 : 1) * Math.exp(-i / 6);
+            });
         }
         const hp = ctx.createBiquadFilter();
         hp.type = 'highpass';
@@ -136,6 +168,27 @@ class ComboSounds {
         return buf;
     }
 
+    // The same in stereo, with unrelated sides: whooshes fill the space instead of sitting in the middle
+    static _getWideNoise(ctx) {
+        if (this._wideNoiseBuf && this._wideNoiseBuf.sampleRate === ctx.sampleRate) return this._wideNoiseBuf;
+        const buf = ctx.createBuffer(2, ctx.sampleRate * 2, ctx.sampleRate);
+        for (let c = 0; c < 2; c++) {
+            const d = buf.getChannelData(c);
+            for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        }
+        this._wideNoiseBuf = buf;
+        return buf;
+    }
+
+    // Build the audio graph ahead of the first sound: that takes a moment, which would hold up what it plays along with
+    static warmUp() {
+        const ctx = this._muted ? null : this.ctx;
+        if (!ctx) return;
+        this._getReverbIn(ctx);
+        this._getNoise(ctx);
+        this._getWideNoise(ctx);
+    }
+
     // ── Playback ───────────────────────────────────────────────────────────────
 
     static play(event) {
@@ -144,7 +197,7 @@ class ComboSounds {
         if (!entry) return;
         const ctx = this.ctx;
         if (!ctx) return;
-        const [method, tier, trimDb, length] = entry;
+        const [method, tier, trimDb, length, spread] = entry;
         const master = this._getMaster(ctx);
         const now = ctx.currentTime;
 
@@ -154,23 +207,39 @@ class ComboSounds {
 
         // Small lookahead so the first envelope segment is never clipped mid render-quantum
         const t0 = now + 0.006;
+        // Every new sound steps in front of the older tails, a big one further than a small one
         this._voices = this._voices.filter(vc => vc.end > now);
-        if (tier === 'major') {
-            this._voices.forEach(vc => this._fadeVoice(vc, vc.level * 0.4, t0, 0.05));
-        }
+        this._voices.forEach(vc => {
+            // A new combo clears the table: whatever the last one left ringing goes with it
+            const duck = event === 'deal' ? 0.05 : tier === 'major' ? 0.4 : (vc.tier === 'major' ? 1 : 0.6);
+            if (duck >= vc.duck) return;
+            vc.duck = duck;
+            this._fadeVoice(vc, vc.level * duck, t0, 0.05);
+        });
         while (this._voices.length >= this.MAX_VOICES) {
             this._fadeVoice(this._voices.shift(), 0, t0, 0.02);
         }
 
-        // Frequent sounds get slight pitch/level variation to avoid the machine-gun effect
+        // The same small sound several times in a row (three materials to the GY) moves to the background
+        const gap = now - this._lastAny;
+        this._lastAny = now;
+        this._streak = event === this._streak.event && gap < 3 ? { event, n: this._streak.n + 1 } : { event, n: 0 };
         const minor = tier === 'minor';
-        this._cents = minor ? (Math.random() * 2 - 1) * 25 : 0;
-        const level = Math.pow(10, (trimDb + (minor ? (Math.random() * 2 - 1) * 0.8 : 0)) / 20);
+        const again = minor && event !== 'effect' ? -1.2 * Math.min(this._streak.n, 3) : 0;
+
+        // Frequent sounds get a little pitch/level variation to avoid the machine-gun effect
+        this._cents = (Math.random() * 2 - 1) * spread;
+        const level = Math.pow(10, (trimDb + again + (minor ? (Math.random() * 2 - 1) * 0.8 : 0)) / 20);
+        // Fast playback leaves no time for a tail: less room, so steps don't blur into each other
+        const room = Math.max(0.45, Math.min(1, gap / 1.1));
+        if (event === 'effect') this._climb = gap < this.CLIMB_RESET_S ? this._climb + 1 : 0;
+        else if (tier === 'major' || event === 'deal') this._climb = -1;
+        if (event === 'deal') this._chordAt = this._handAt = -1;
 
         const dry = ctx.createGain();
         const wet = ctx.createGain();
         dry.gain.value = level;
-        wet.gain.value = level;
+        wet.gain.value = level * room;
         dry.connect(master);
         wet.connect(this._getReverbIn(ctx));
 
@@ -180,13 +249,13 @@ class ComboSounds {
         this._wet = wet;
         this[method](ctx, this.BASE, dry);
         this._cents = 0;
-        this._voices.push({ dry, wet, level, end: t0 + length + 0.2 });
+        this._voices.push({ dry, wet, level, room, tier, duck: 1, end: t0 + length + 0.2 });
     }
 
     static _fadeVoice(vc, target, t, tc) {
-        [vc.dry.gain, vc.wet.gain].forEach(p => {
+        [[vc.dry.gain, target], [vc.wet.gain, target * vc.room]].forEach(([p, to]) => {
             p.cancelScheduledValues(t);
-            p.setTargetAtTime(target, t, tc);
+            p.setTargetAtTime(to, t, tc);
         });
     }
 
@@ -222,11 +291,18 @@ class ComboSounds {
 
     // FM synthesis — returns carrier oscillator with modulator wired to its frequency param
     // Caller must connect carrier to a gain node and set its own amplitude envelope
-    static _fm(ctx, carrierFreq, modRatio, modIndex, t, duration, waveType = 'sine') {
+    // A struck note starts bright and mellows while it rings, as bells and strings do. Without `struck` the tone
+    // stays as it is (drones, and ComboMusic's plucks, which are mixed for that).
+    static _fm(ctx, carrierFreq, modRatio, modIndex, t, duration, waveType = 'sine', struck = true) {
         const mod = this._osc(ctx);
         const modGain = ctx.createGain();
         mod.frequency.setValueAtTime(carrierFreq * modRatio, t);
-        modGain.gain.value = carrierFreq * modIndex;
+        const depth = carrierFreq * modIndex;
+        modGain.gain.value = depth;
+        if (struck) {
+            modGain.gain.setValueAtTime(depth * 2.2, t);
+            modGain.gain.exponentialRampToValueAtTime(depth * 0.2, t + duration * 0.55);
+        }
         const carrier = this._osc(ctx, waveType);
         carrier.frequency.setValueAtTime(carrierFreq, t);
         mod.connect(modGain); modGain.connect(carrier.frequency);
@@ -265,7 +341,7 @@ class ComboSounds {
     // Noise through a band-pass whose centre sweeps f0 → f1 — whooshes, swells, materialisation
     static _noiseSweep(ctx, out, t, dur, f0, f1, Q, gainVal, attack) {
         const src = ctx.createBufferSource();
-        src.buffer = this._getNoise(ctx);
+        src.buffer = this._getWideNoise(ctx);
         src.loop = true;
         const f = this._filter(ctx, 'bandpass', f0, t, Q);
         f.frequency.exponentialRampToValueAtTime(f1, t + dur);
@@ -289,73 +365,133 @@ class ComboSounds {
         });
     }
 
+    // A card sliding: a soft hiss with a handful of tiny paper crackles in it, at random moments, pitches and sides
+    static _paper(ctx, out, t, dur, gainVal, tone = 3200, grains = 5) {
+        this._noiseSweep(ctx, out, t, dur, tone * 0.55, tone * 1.3, 0.8, gainVal * 0.55, dur * 0.55);
+        for (let i = 0; i < grains; i++) {
+            const at = t - this._t0 + dur * (i + Math.random() * 0.8) / grains;
+            const side = this._pan(ctx, Math.random() * 0.9 - 0.45);
+            side.connect(out);
+            this._noise(ctx, gainVal * (0.4 + Math.random() * 0.6), 0.001, 0.008 + Math.random() * 0.01,
+                'bandpass', tone * (0.7 + Math.random() * 0.7), at, side, 1.5);
+        }
+    }
+
+    // The body of a hit: two damped partials in the range every speaker can play
+    static _body(ctx, out, t, freq, dur, gainVal) {
+        [[1, 1], [2.32, 0.35]].forEach(([mult, lvl]) => {
+            const o = this._osc(ctx);
+            o.frequency.setValueAtTime(freq * mult * 1.25, t);
+            o.frequency.exponentialRampToValueAtTime(freq * mult, t + 0.03);
+            const g = this._env(ctx, t, gainVal * lvl, 0.002, dur / Math.sqrt(mult));
+            o.connect(g); g.connect(out);
+            this._reverbSend(ctx, g, 0.1);
+            o.start(t); o.stop(t + dur + 0.05);
+        });
+    }
+
     // ── Sounds ─────────────────────────────────────────────────────────────────
 
-    // FM electric piano arpeggio — C5 → E5 → G5, triangle carrier + sine mod for harp-like timbre
+    // Card off the top of the Deck, then an electric piano arpeggio — C5 → E5 → G5, left to right
     static _draw(ctx, v, out) {
         const now = this._t0;
-        [[523.25, 0], [659.25, 0.08], [783.99, 0.16]].forEach(([freq, delay]) => {
+        this._paper(ctx, out, now, 0.13, v * 0.3, 3600);
+        [[523.25, 0.05, -0.3], [659.25, 0.12, 0], [783.99, 0.19, 0.3]].forEach(([freq, delay, pan]) => {
             const t = now + delay;
-            const carrier = this._fm(ctx, freq, 2, 0.8, t, 0.5, 'triangle');
-            const g = this._env(ctx, t, v * 0.38, 0.008, 0.46);
-            carrier.connect(g); g.connect(out);
-            this._reverbSend(ctx, g, 0.18);
+            const carrier = this._fm(ctx, freq, 2, 0.6, t, 0.5, 'triangle');
+            const g = this._env(ctx, t, v * 0.36, 0.006, 0.48);
+            const side = this._pan(ctx, pan);
+            carrier.connect(g); g.connect(side); side.connect(out);
+            this._reverbSend(ctx, g, 0.2);
             carrier.start(t); carrier.stop(t + 0.52);
         });
     }
 
-    // Card flicked back to the hand — airy flick + quick falling two-note FM pluck (G5 → C5)
+    // Card picked out of the Deck — a flick and two plucked notes, on another step of the scale each time
     static _toHand(ctx, v, out) {
         const now = this._t0;
-        this._noiseSweep(ctx, out, now, 0.12, 4000, 1800, 1.4, v * 0.2, 0.03);
-        [[783.99, 0.03], [523.25, 0.1]].forEach(([freq, delay]) => {
-            const t = now + delay;
-            const carrier = this._fm(ctx, freq, 2, 0.6, t, 0.35, 'triangle');
-            const g = this._env(ctx, t, v * 0.34, 0.006, 0.32);
-            carrier.connect(g); g.connect(out);
-            this._reverbSend(ctx, g, 0.14);
+        const steps = [[783.99, 1046.5], [659.25, 880], [587.33, 783.99], [659.25, 987.77]];
+        this._handAt = (this._handAt + 1) % steps.length;
+        this._paper(ctx, out, now, 0.12, v * 0.34, 4000);
+        steps[this._handAt].forEach((freq, i) => {
+            const t = now + 0.05 + i * 0.075;
+            const carrier = this._fm(ctx, freq, 2, 0.5, t, 0.36, 'triangle');
+            const g = this._env(ctx, t, v * (i ? 0.32 : 0.24), 0.005, 0.34);
+            const side = this._pan(ctx, i ? 0.2 : -0.2);
+            carrier.connect(g); g.connect(side); side.connect(out);
+            this._reverbSend(ctx, g, 0.16);
             carrier.start(t); carrier.stop(t + 0.38);
         });
     }
 
-    // Card-on-table impact — impact click + paper snap + hollow wood knock + sub-sine thud
-    static _normalSummon(ctx, v, out) {
+    // Card laid or Set on the table — slide, then a light tap when it lands
+    static _place(ctx, v, out) {
         const now = this._t0;
-        // Impact click — card edge contact (ultra-short)
-        this._noise(ctx, v * 0.52, 0.001, 0.022, 'highpass', 4800, 0, out);
-        // Paper snap — card material flexing
-        this._noise(ctx, v * 0.3, 0.002, 0.055, 'bandpass', 1800, 0, out);
-        // Wood knock — high-Q resonant bandpass on noise, rings at ~460Hz like hollow wood
-        this._noise(ctx, v * 0.46, 0.002, 0.158, 'bandpass', 460, 0, out, 14);
-        // Wood surface resonance — damped sine, table surface ring
-        const wres = this._osc(ctx);
-        wres.frequency.setValueAtTime(270, now);
-        wres.frequency.exponentialRampToValueAtTime(200, now + 0.1);
-        const wrg = this._env(ctx, now, v * 0.38, 0.003, 0.14);
-        wres.connect(wrg); wrg.connect(out);
-        wres.start(now); wres.stop(now + 0.17);
-        // Thud — table mass vibrating
-        this._thump(ctx, out, now, 175, 60, 0.32, v * 0.72, false);
+        const hit = this.LAND_S;
+        this._paper(ctx, out, now, hit * 0.9, v * 0.2, 3000);
+        this._noise(ctx, v * 0.3, 0.001, 0.018, 'highpass', 3800, hit, out);
+        this._noise(ctx, v * 0.26, 0.001, 0.045, 'bandpass', 1500, hit, out, 1.2);
+        this._body(ctx, out, now + hit, 390, 0.1, v * 0.4);
+        this._thump(ctx, out, now + hit, 190, 85, 0.13, v * 0.24, false);
     }
 
-    // Energetic noise crescendo + FM chord arrival + sparkle tail
+    // Material tucked under an Xyz Monster — darker slide, then a soft magnetic lock on a low fifth
+    static _attach(ctx, v, out) {
+        const now = this._t0;
+        const hit = this.LAND_S;
+        this._paper(ctx, out, now, hit, v * 0.18, 2000, 4);
+        this._noise(ctx, v * 0.24, 0.001, 0.03, 'bandpass', 1100, hit, out, 1.5);
+        [[293.66, -0.25, 0], [440, 0.25, 0.045]].forEach(([freq, pan, delay]) => {
+            const t = now + hit + delay;
+            const o = this._fm(ctx, freq, 1, 0.5, t, 0.26);
+            const g = this._env(ctx, t, v * 0.3, 0.004, 0.26);
+            const side = this._pan(ctx, pan);
+            o.connect(g); g.connect(side); side.connect(out);
+            this._reverbSend(ctx, g, 0.14);
+            o.start(t); o.stop(t + 0.3);
+        });
+    }
+
+    // Monster played from the hand — slide, then a solid slap on the table: click, paper, wood and weight
+    static _normalSummon(ctx, v, out) {
+        const now = this._t0;
+        const hit = this.LAND_S;
+        this._paper(ctx, out, now, hit * 0.9, v * 0.22, 3000, 4);
+        // Card edge, then the card itself flexing
+        this._noise(ctx, v * 0.5, 0.001, 0.022, 'highpass', 4200, hit, out);
+        this._noise(ctx, v * 0.42, 0.002, 0.06, 'bandpass', 1700, hit, out);
+        // Hollow wood: noise ringing in a narrow band, and the table's own two notes
+        this._noise(ctx, v * 0.5, 0.002, 0.16, 'bandpass', 460, hit, out, 12);
+        this._body(ctx, out, now + hit, 330, 0.2, v * 0.55);
+        this._thump(ctx, out, now + hit, 175, 62, 0.28, v * 0.5);
+    }
+
+    // Rising rush of air into a chord. The chord moves on with every Special Summon — C, Am, F, G — so a long
+    // combo plays a progression instead of the same chord ten times
     static _specialSummon(ctx, v, out) {
         const now = this._t0;
-        // Rising bandpass noise sweep — materialization burst
-        const ng = this._noiseSweep(ctx, out, now, 0.5, 200, 3200, 2.0, v * 0.36, 0.04);
+        const chords = [
+            [523.25, 659.25, 783.99],
+            [523.25, 659.25, 880.00],
+            [523.25, 698.46, 880.00],
+            [587.33, 783.99, 987.77],
+        ];
+        this._chordAt = (this._chordAt + 1) % chords.length;
+        const ng = this._noiseSweep(ctx, out, now, 0.42, 240, 3000, 1.6, v * 0.42, 0.2);
         this._reverbSend(ctx, ng, 0.2);
-        // High sparkle tail
-        this._noise(ctx, v * 0.14, 0.01, 0.28, 'highpass', 6000, 0.32, out);
-        // 3-voice FM chord with stereo spread
-        [[523.25, -0.45], [659.25, 0], [783.99, 0.45]].forEach(([freq, pan], i) => {
-            const t = now + 0.32 + i * 0.022;
-            const carrier = this._fm(ctx, freq, 2, 0.5, t, 0.72, 'sine');
-            const g = this._env(ctx, t, v * (0.34 - i * 0.05), 0.014, 0.68);
-            const panner = this._pan(ctx, pan);
-            carrier.connect(g); g.connect(panner); panner.connect(out);
-            this._reverbSend(ctx, g, 0.24);
-            carrier.start(t); carrier.stop(t + 0.78);
+        const hit = 0.24;
+        this._body(ctx, out, now + hit, 261.63, 0.22, v * 0.22);
+        chords[this._chordAt].forEach((freq, i) => {
+            const t = now + hit + i * 0.028;
+            const carrier = this._fm(ctx, freq, 2, 0.42, t, 0.75);
+            const g = this._env(ctx, t, v * (0.34 - i * 0.05), 0.01, 0.74);
+            const side = this._pan(ctx, (i - 1) * 0.5);
+            carrier.connect(g); g.connect(side); side.connect(out);
+            this._reverbSend(ctx, g, 0.26);
+            carrier.start(t); carrier.stop(t + 0.8);
         });
+        // Glitter on top, an octave above the chord's highest note
+        this._noise(ctx, v * 0.07, 0.01, 0.24, 'highpass', 6500, hit + 0.04, out);
     }
 
     // Triangle sweep + noise burst + FM metallic bell — sci-fi tuner synchronization
@@ -383,12 +519,19 @@ class ComboSounds {
         bell.connect(bg); bg.connect(out);
         this._reverbSend(ctx, bg, 0.28);
         bell.start(t); bell.stop(t + 1.95);
-        // Fifth harmonic shimmer
-        const shimmer = this._osc(ctx);
-        shimmer.frequency.setValueAtTime(1976.5, t + 0.01);
-        const sg = this._env(ctx, t + 0.01, v * 0.14, 0.015, 1.09);
-        shimmer.connect(sg); sg.connect(out);
-        shimmer.start(t + 0.01); shimmer.stop(t + 1.15);
+        // Two rings of light around it — fifth and octave, one to each side
+        [[1976.5, -0.6, 0.13], [2637, 0.6, 0.08]].forEach(([freq, pan, lvl], i) => {
+            const ts = t + 0.02 + i * 0.07;
+            const shimmer = this._osc(ctx);
+            shimmer.frequency.setValueAtTime(freq, ts);
+            const sg = this._env(ctx, ts, v * lvl, 0.015, 1.05);
+            const side = this._pan(ctx, pan);
+            shimmer.connect(sg); sg.connect(side); side.connect(out);
+            this._reverbSend(ctx, sg, 0.3);
+            shimmer.start(ts); shimmer.stop(ts + 1.1);
+        });
+        // Body under the bell, so it lands instead of only ringing
+        this._body(ctx, out, t, 329.63, 0.35, v * 0.3);
     }
 
     // Converging tones + noise swirl + FM chord explosion — powerful magical synthesis
@@ -399,24 +542,27 @@ class ComboSounds {
             const o = this._osc(ctx);
             o.frequency.setValueAtTime(freq, now);
             o.frequency.exponentialRampToValueAtTime(330, now + 0.68);
-            const g = this._env(ctx, now, v * lvl, 0.1, 0.9);
+            // Swelling toward the point where they meet
+            const g = this._env(ctx, now, v * lvl * 0.8, 0.5, 0.95);
             o.connect(g); g.connect(out);
-            o.start(now); o.stop(now + 0.95);
+            o.start(now); o.stop(now + 1.0);
         });
-        // Warm noise swirl — materials dissolving
-        this._noise(ctx, v * 0.22, 0.1, 0.55, 'bandpass', 700, 0, out);
-        // Sustained FM chord — E major, 4 voices for rich harmonics
-        [329.63, 415.3, 493.88, 659.25].forEach((freq, i) => {
+        // Swirl — the materials dissolving, all around
+        const swirl = this._noiseSweep(ctx, out, now, 0.7, 300, 1500, 1.1, v * 0.34, 0.5);
+        this._reverbSend(ctx, swirl, 0.2);
+        // Sustained FM chord — C, E, A and D stacked in open steps: rich, but still in the key of the rest
+        [[261.63, -0.15], [329.63, 0.45], [440, -0.45], [587.33, 0.15]].forEach(([freq, pan], i) => {
             const t = now + 0.62 + i * 0.025;
             const carrier = this._fm(ctx, freq, 2, 0.4, t, 1.5, 'sine');
-            const g = this._env(ctx, t, v * 0.27, 0.06, 1.4);
-            carrier.connect(g); g.connect(out);
+            const g = this._env(ctx, t, v * 0.33, 0.02, 1.4);
+            const side = this._pan(ctx, pan);
+            carrier.connect(g); g.connect(side); side.connect(out);
             this._reverbSend(ctx, g, 0.22);
             carrier.start(t); carrier.stop(t + 1.45);
         });
         // FM sparkle cap
         const t2 = now + 0.65;
-        const sparkle = this._fm(ctx, 1980, 3, 0.25, t2, 0.9, 'sine');
+        const sparkle = this._fm(ctx, 1760, 3, 0.25, t2, 0.9, 'sine');
         const sg = this._env(ctx, t2, v * 0.22, 0.015, 1.4);
         sparkle.connect(sg); sg.connect(out);
         this._reverbSend(ctx, sg, 0.3);
@@ -427,26 +573,29 @@ class ComboSounds {
     static _contactFusion(ctx, v, out) {
         const now = this._t0;
         // High sawtooth rushing down from the left, low one rushing up from the right → center
-        [[1600, -0.55, 0.32, 0.004], [70, 0.55, 0.38, 0.04]].forEach(([freq, pan, lvl, attack]) => {
+        [[1600, -0.75, 0.26, 0.05], [70, 0.75, 0.34, 0.1]].forEach(([freq, pan, lvl, attack]) => {
             const o = this._osc(ctx, 'sawtooth');
             o.frequency.setValueAtTime(freq, now);
-            o.frequency.exponentialRampToValueAtTime(380, now + 0.2);
+            o.frequency.exponentialRampToValueAtTime(392, now + 0.3);
             const p = ctx.createStereoPanner();
             p.pan.setValueAtTime(pan, now);
-            p.pan.linearRampToValueAtTime(0, now + 0.2);
-            const g = this._env(ctx, now, v * lvl, attack, 0.25);
-            o.connect(p); p.connect(g); g.connect(out);
-            o.start(now); o.stop(now + 0.3);
+            p.pan.linearRampToValueAtTime(0, now + 0.3);
+            const soft = this._filter(ctx, 'lowpass', 2400, now, 0.5);
+            const g = this._env(ctx, now, v * lvl, attack, 0.36);
+            o.connect(soft); soft.connect(p); p.connect(g); g.connect(out);
+            o.start(now); o.stop(now + 0.4);
         });
         // Triple-layer collision impact
-        this._noise(ctx, v * 0.5, 0.004, 0.22, 'bandpass', 650, 0.17, out);
-        this._noise(ctx, v * 0.32, 0.003, 0.14, 'lowpass', 280, 0.17, out);
-        this._noise(ctx, v * 0.22, 0.003, 0.07, 'highpass', 3200, 0.17, out);
+        const hit = 0.3;
+        this._noise(ctx, v * 0.5, 0.004, 0.22, 'bandpass', 650, hit, out);
+        this._noise(ctx, v * 0.32, 0.003, 0.14, 'lowpass', 280, hit, out);
+        this._noise(ctx, v * 0.2, 0.003, 0.07, 'highpass', 3200, hit, out);
         // Collision thud
-        this._thump(ctx, out, now + 0.17, 80, 36, 0.3, v * 0.62);
+        this._body(ctx, out, now + hit, 294, 0.24, v * 0.4);
+        this._thump(ctx, out, now + hit, 80, 36, 0.3, v * 0.6);
         // Two slightly detuned FM tones — stereo metallic resonance
-        const t = now + 0.22;
-        [[392, -0.22], [396, 0.22]].forEach(([freq, pan]) => {
+        const t = now + hit + 0.05;
+        [[392, -0.5], [396, 0.5]].forEach(([freq, pan]) => {
             const merged = this._fm(ctx, freq, 2.8, 1.2, t, 0.78, 'sine');
             merged.frequency.linearRampToValueAtTime(freq * 0.84, t + 0.38);
             const mg = this._env(ctx, t, v * 0.38, 0.024, 0.86);
@@ -457,33 +606,39 @@ class ComboSounds {
         });
     }
 
-    // Tight descending blips pulled into gravity + earth-shaking slam
+    // Three falling blips pulled into the overlay, then a slam that opens into a deep gong
     static _xyz(ctx, v, out) {
         const now = this._t0;
-        // Three tight descending blips — sucked into the gravity well
-        [660, 440, 293].forEach((freq, i) => {
+        // Materials pulled in, circling: left, right, centre
+        [[659.25, -0.6], [440, 0.6], [293.66, 0]].forEach(([freq, pan], i) => {
             const t = now + i * 0.13;
-            const osc = this._osc(ctx);
+            const osc = this._osc(ctx, 'triangle');
             osc.frequency.setValueAtTime(freq, t);
-            osc.frequency.exponentialRampToValueAtTime(freq * 0.15, t + 0.2);
-            const g = this._env(ctx, t, v * 0.3, 0.015, 0.26);
-            osc.connect(g); g.connect(out);
-            osc.start(t); osc.stop(t + 0.3);
+            osc.frequency.exponentialRampToValueAtTime(freq * 0.2, t + 0.2);
+            const g = this._env(ctx, t, v * 0.3, 0.012, 0.24);
+            const side = this._pan(ctx, pan);
+            osc.connect(g); g.connect(side); side.connect(out);
+            this._reverbSend(ctx, g, 0.12);
+            osc.start(t); osc.stop(t + 0.28);
         });
-        const ts = now + 0.38;
-        // Impact crack — gives the slam a front edge on small speakers
-        this._noise(ctx, v * 0.3, 0.002, 0.05, 'bandpass', 1400, 0.38, out, 1.2);
-        // Slam — XYZ monster erupts from the abyss
-        this._thump(ctx, out, ts, 64, 34, 1.25, v * 0.8);
-        // Low harmonic rumble
-        const rumble = this._osc(ctx, 'triangle');
-        rumble.frequency.setValueAtTime(110, ts);
-        const rg = this._env(ctx, ts, v * 0.24, 0.12, 0.72);
-        rumble.connect(rg); rg.connect(out);
-        this._reverbSend(ctx, rg, 0.15);
-        rumble.start(ts); rumble.stop(ts + 0.77);
-        // Low-pass noise impact thud
-        this._noise(ctx, v * 0.36, 0.005, 0.26, 'lowpass', 200, 0.38, out);
+        // Air rushing in behind them
+        this._noiseSweep(ctx, out, now, 0.4, 1800, 260, 1.4, v * 0.26, 0.3);
+        const hit = 0.4;
+        const ts = now + hit;
+        // Slam: crack, body and weight
+        this._noise(ctx, v * 0.4, 0.002, 0.06, 'bandpass', 1300, hit, out, 1.0);
+        this._noise(ctx, v * 0.34, 0.005, 0.26, 'lowpass', 260, hit, out);
+        this._body(ctx, out, ts, 220, 0.4, v * 0.6);
+        this._thump(ctx, out, ts, 72, 36, 0.8, v * 0.5);
+        // Gong — the part of an Xyz Summon every speaker can play
+        [[220, -0.35, 0.34, 1.25], [329.63, 0.35, 0.26, 1.0], [659.25, 0, 0.1, 0.7]].forEach(([freq, pan, lvl, dur]) => {
+            const gong = this._fm(ctx, freq, 1.41, 0.7, ts, dur);
+            const g = this._env(ctx, ts, v * lvl, 0.008, dur);
+            const side = this._pan(ctx, pan);
+            gong.connect(g); g.connect(side); side.connect(out);
+            this._reverbSend(ctx, g, 0.26);
+            gong.start(ts); gong.stop(ts + dur + 0.05);
+        });
     }
 
     // Circuit nodes activating + FM crystalline ping + highpass digital noise
@@ -496,8 +651,10 @@ class ComboSounds {
             const t = now + i * 0.055;
             const osc = this._osc(ctx, 'square');
             osc.frequency.setValueAtTime(freq, t);
-            const g = this._env(ctx, t, v * 0.12, 0.007, 0.12);
-            osc.connect(g); g.connect(tickLp);
+            const g = this._env(ctx, t, v * 0.12, 0.005, 0.12);
+            const side = this._pan(ctx, (i % 2 ? 1 : -1) * (0.75 - i * 0.13));
+            osc.connect(g); g.connect(side); side.connect(tickLp);
+            this._reverbSend(ctx, side, 0.05);
             osc.start(t); osc.stop(t + 0.15);
         });
         // FM crystalline ping — link established, ratio 3 for bright bell
@@ -505,10 +662,13 @@ class ComboSounds {
         const ping = this._fm(ctx, 1568, 3, 0.4, t, 0.82, 'sine');
         const pg = this._env(ctx, t, v * 0.4, 0.012, 1.0);
         ping.connect(pg); pg.connect(out);
-        this._reverbSend(ctx, pg, 0.16);
+        this._reverbSend(ctx, pg, 0.22);
         ping.start(t); ping.stop(t + 1.05);
-        // High digital noise — data flowing
-        this._noise(ctx, v * 0.15, 0.01, 0.28, 'highpass', 5500, 0.34, out);
+        // The arrows lock in: a low fifth under the ping
+        this._body(ctx, out, t, 261.63, 0.3, v * 0.34);
+        this._body(ctx, out, t + 0.03, 392, 0.26, v * 0.22);
+        // Data flowing
+        this._noise(ctx, v * 0.09, 0.01, 0.24, 'highpass', 5500, 0.34, out);
     }
 
     // Ascending slide + FM metallic click — futuristic armor/weapon equip
@@ -526,8 +686,10 @@ class ComboSounds {
         const bell = this._fm(ctx, 1046.5, 4, 0.5, t, 0.72, 'triangle');
         const bg = this._env(ctx, t, v * 0.48, 0.008, 0.72);
         bell.connect(bg); bg.connect(out);
-        this._reverbSend(ctx, bg, 0.12);
+        this._reverbSend(ctx, bg, 0.16);
         bell.start(t); bell.stop(t + 0.77);
+        // The clasp: a short knock right on the clank
+        this._body(ctx, out, t, 523.25, 0.12, v * 0.3);
         // High shimmer
         const shimmer = this._osc(ctx);
         shimmer.frequency.setValueAtTime(2093, t + 0.02);
@@ -536,30 +698,29 @@ class ComboSounds {
         shimmer.start(t + 0.02); shimmer.stop(t + 0.55);
     }
 
-    // FM crystal bell with delayed vibrato — pristine magical activation
+    // Crystal bell. Activations that follow each other climb a pentatonic scale (G5 → G6), so a combo is heard
+    // building up; the next big summon starts it over from the bottom
     static _effect(ctx, v, out) {
         const now = this._t0;
-        // FM crystal bell — ratio 3.5 for bright inharmonic shimmer
-        const carrier = this._fm(ctx, 1047, 3.5, 0.4, now, 0.62, 'sine');
-        // Gentle vibrato that fades in after the strike (a wide, instant wobble sounds cheap)
-        const lfo = this._osc(ctx);
-        const lfoG = ctx.createGain();
-        lfo.frequency.setValueAtTime(6, now);
-        lfoG.gain.value = 0;
-        lfoG.gain.setValueAtTime(0, now);
-        lfoG.gain.linearRampToValueAtTime(7, now + 0.18);
-        lfo.connect(lfoG); lfoG.connect(carrier.frequency);
-        const g = this._env(ctx, now, v * 0.32, 0.008, 0.58);
-        carrier.connect(g); g.connect(out);
-        this._reverbSend(ctx, g, 0.2);
-        lfo.start(now); lfo.stop(now + 0.64);
-        carrier.start(now); carrier.stop(now + 0.64);
-        // Octave shadow — body under the sparkle
-        const shadow = this._osc(ctx);
-        shadow.frequency.setValueAtTime(523.5, now);
-        const shg = this._env(ctx, now, v * 0.16, 0.012, 0.42);
-        shadow.connect(shg); shg.connect(out);
-        shadow.start(now); shadow.stop(now + 0.47);
+        const scale = [783.99, 880, 1046.5, 1174.66, 1318.5, 1567.98];
+        // Once at the top, keep turning around the last few notes instead of repeating one
+        const top = scale.length - 1;
+        const over = Math.max(0, this._climb - top);
+        const at = Math.max(0, this._climb <= top ? this._climb : top - [0, 1, 2, 1][over % 4]);
+        const freq = scale[at];
+        const pan = (at % 2 ? 1 : -1) * 0.22;
+        const carrier = this._fm(ctx, freq, 3.5, 0.24, now, 0.62);
+        const g = this._env(ctx, now, v * 0.32, 0.006, 0.62);
+        const side = this._pan(ctx, pan);
+        carrier.connect(g); g.connect(side); side.connect(out);
+        this._reverbSend(ctx, g, 0.24);
+        carrier.start(now); carrier.stop(now + 0.66);
+        // Octave below — body under the sparkle
+        const low = this._fm(ctx, freq / 2, 1, 0.3, now, 0.46);
+        const lg = this._env(ctx, now, v * 0.24, 0.008, 0.46);
+        const lowSide = this._pan(ctx, -pan);
+        low.connect(lg); lg.connect(lowSide); lowSide.connect(out);
+        low.start(now); low.stop(now + 0.5);
     }
 
     // Glass crack + resonant power-down buzz + weighty thump — aggressive spell cancellation
@@ -602,10 +763,11 @@ class ComboSounds {
         osc.connect(lp); lp.connect(g); g.connect(out);
         osc.start(now); osc.stop(now + 0.2);
         // Impact
-        const ti = now + 0.1;
-        this._noise(ctx, v * 0.28, 0.001, 0.035, 'bandpass', 1600, 0.1, out, 1.0);
-        this._thump(ctx, out, ti, 160, 42, 0.36, v * 0.65);
-        this._noise(ctx, v * 0.26, 0.005, 0.13, 'lowpass', 400, 0.1, out);
+        const hit = 0.14; // the lunge connects
+        this._noise(ctx, v * 0.4, 0.001, 0.045, 'bandpass', 1700, hit, out, 0.9);
+        this._noise(ctx, v * 0.6, 0.002, 0.13, 'bandpass', 620, hit, out, 1.2);
+        this._body(ctx, out, now + hit, 294, 0.24, v * 0.66);
+        this._thump(ctx, out, now + hit, 160, 44, 0.34, v * 0.4);
     }
 
     // Heavy descending sine + thud + lowpass noise — health loss penalty
@@ -621,8 +783,17 @@ class ComboSounds {
         osc.start(now); osc.stop(now + 0.48);
         // Thud — weight of the hit
         this._thump(ctx, out, now, 90, 38, 0.28, v * 0.44);
-        // Crunch on the hit so it reads on small speakers
-        this._noise(ctx, v * 0.16, 0.002, 0.06, 'bandpass', 1100, 0, out, 1.4);
+        // The same fall two octaves up, through a closing filter: this is the part small speakers play
+        const growl = this._osc(ctx, 'sawtooth');
+        growl.frequency.setValueAtTime(466, now);
+        growl.frequency.exponentialRampToValueAtTime(175, now + 0.34);
+        const gl = this._filter(ctx, 'lowpass', 1900, now, 1.5);
+        gl.frequency.exponentialRampToValueAtTime(380, now + 0.36);
+        const gg = this._env(ctx, now, v * 0.44, 0.006, 0.42);
+        growl.connect(gl); gl.connect(gg); gg.connect(out);
+        growl.start(now); growl.stop(now + 0.46);
+        // Crunch on the hit
+        this._noise(ctx, v * 0.34, 0.002, 0.07, 'bandpass', 1100, 0, out, 1.2);
         // Low-pass noise punch
         this._noise(ctx, v * 0.18, 0.003, 0.1, 'lowpass', 320, 0, out);
     }
@@ -642,68 +813,77 @@ class ComboSounds {
         this._noise(ctx, v * 0.1, 0.008, 0.2, 'highpass', 5000, 0.1, out);
     }
 
-    // Muffled descending whomp + falling hollow swoosh — dropping into the dark pit
+    // Card dropping into the pit — flutter, a hollow breath falling away and a muted low note where it lands
     static _toGY(ctx, v, out) {
         const now = this._t0;
-        const osc = this._osc(ctx);
-        osc.frequency.setValueAtTime(280, now);
-        osc.frequency.exponentialRampToValueAtTime(55, now + 0.42);
-        const g = this._env(ctx, now, v * 0.44, 0.004, 0.54);
-        osc.connect(g); g.connect(out);
-        this._reverbSend(ctx, g, 0.18);
-        osc.start(now); osc.stop(now + 0.58);
-        // Hollow swoosh falling with the tone
-        const sw = this._noiseSweep(ctx, out, now, 0.4, 900, 260, 2.2, v * 0.24, 0.03);
-        this._reverbSend(ctx, sw, 0.12);
+        this._paper(ctx, out, now, 0.2, v * 0.2, 2300);
+        const sw = this._noiseSweep(ctx, out, now, 0.42, 1300, 300, 1.8, v * 0.36, 0.05);
+        this._reverbSend(ctx, sw, 0.18);
+        // Falling tone, with an octave on top that phones can follow
+        [['sine', 300, 70, 0.32], ['triangle', 620, 190, 0.2]].forEach(([type, f0, f1, lvl]) => {
+            const osc = this._osc(ctx, type);
+            osc.frequency.setValueAtTime(f0, now);
+            osc.frequency.exponentialRampToValueAtTime(f1, now + 0.36);
+            const g = this._env(ctx, now, v * lvl, 0.01, 0.46);
+            osc.connect(g); g.connect(out);
+            this._reverbSend(ctx, g, 0.18);
+            osc.start(now); osc.stop(now + 0.5);
+        });
     }
 
-    // Reverse air swell sucked upward + rising tone + vanishing glint — dimensional vanish
+    // Card pulled through a rift — air sucked away, a tone slipping upward and a glint left behind
     static _toBanish(ctx, v, out) {
         const now = this._t0;
-        // Reverse swell — slow attack, abrupt end, like air rushing into a rift
-        const sw = this._noiseSweep(ctx, out, now, 0.2, 1400, 7000, 1.6, v * 0.34, 0.15);
-        this._reverbSend(ctx, sw, 0.22);
-        // Rising tone
-        const osc = this._osc(ctx);
-        osc.frequency.setValueAtTime(600, now);
-        osc.frequency.exponentialRampToValueAtTime(3200, now + 0.18);
-        const g = this._env(ctx, now, v * 0.28, 0.02, 0.22);
+        this._paper(ctx, out, now, 0.12, v * 0.16, 2800, 4);
+        // Reverse swell — slow attack, abrupt end
+        const sw = this._noiseSweep(ctx, out, now, 0.26, 700, 3600, 1.4, v * 0.36, 0.2);
+        this._reverbSend(ctx, sw, 0.24);
+        const osc = this._osc(ctx, 'triangle');
+        osc.frequency.setValueAtTime(330, now);
+        osc.frequency.exponentialRampToValueAtTime(1320, now + 0.22);
+        const g = this._env(ctx, now, v * 0.26, 0.06, 0.26);
         osc.connect(g); g.connect(out);
-        osc.start(now); osc.stop(now + 0.26);
-        // Glint left behind in the void
-        const t = now + 0.17;
-        const glint = this._fm(ctx, 2637, 3, 0.3, t, 0.4, 'sine');
-        const gg = this._env(ctx, t, v * 0.14, 0.004, 0.36);
-        glint.connect(gg); gg.connect(out);
+        this._reverbSend(ctx, g, 0.2);
+        osc.start(now); osc.stop(now + 0.3);
+        // Glint, off to the side
+        const t = now + 0.21;
+        const glint = this._fm(ctx, 1975.53, 3, 0.2, t, 0.42);
+        const gg = this._env(ctx, t, v * 0.12, 0.004, 0.42);
+        const side = this._pan(ctx, 0.5);
+        glint.connect(gg); gg.connect(side); side.connect(out);
         this._reverbSend(ctx, gg, 0.4);
-        glint.start(t); glint.stop(t + 0.42);
+        glint.start(t); glint.stop(t + 0.46);
     }
 
     // Deep sacrifice thud + dark filtered sawtooth rise — ominous power
     static _tribute(ctx, v, out) {
         const now = this._t0;
         // Kick — deep sacrifice impact
-        this._thump(ctx, out, now, 90, 36, 0.28, v * 0.78);
+        this._body(ctx, out, now, 233, 0.26, v * 0.5);
+        this._thump(ctx, out, now, 90, 40, 0.28, v * 0.6);
         // Bandpass impact noise burst
         this._noise(ctx, v * 0.32, 0.004, 0.12, 'bandpass', 700, 0, out);
-        // Rising filtered sawtooth — tribute monster emerging from darkness
+        // Two sawtooths a fifth apart rising through an opening filter — the monster coming up out of the dark
         const tr = now + 0.16;
-        const rise = this._osc(ctx, 'sawtooth');
-        rise.frequency.setValueAtTime(130, tr);
-        rise.frequency.exponentialRampToValueAtTime(520, now + 0.75);
-        const filter = this._filter(ctx, 'lowpass', 300, tr);
-        filter.frequency.exponentialRampToValueAtTime(3500, now + 0.75);
-        const rg = this._env(ctx, tr, v * 0.34, 0.08, 0.76);
-        rise.connect(filter); filter.connect(rg); rg.connect(out);
-        this._reverbSend(ctx, rg, 0.15);
-        rise.start(tr); rise.stop(tr + 0.81);
+        [[130.81, 0.3, -0.45], [196, 0.2, 0.45]].forEach(([freq, lvl, pan]) => {
+            const rise = this._osc(ctx, 'sawtooth');
+            rise.frequency.setValueAtTime(freq, tr);
+            rise.frequency.exponentialRampToValueAtTime(freq * 4, now + 0.75);
+            const filter = this._filter(ctx, 'lowpass', 500, tr);
+            filter.frequency.exponentialRampToValueAtTime(3200, now + 0.75);
+            const rg = this._env(ctx, tr, v * lvl, 0.12, 0.8);
+            const side = this._pan(ctx, pan);
+            rise.connect(filter); filter.connect(rg); rg.connect(side); side.connect(out);
+            this._reverbSend(ctx, rg, 0.18);
+            rise.start(tr); rise.stop(tr + 0.85);
+        });
     }
 
     // FM drone + inharmonic FM ceremonial bells + long reverb — dark ancient invocation
     static _ritual(ctx, v, out) {
         const now = this._t0;
         // FM drone — warm atmospheric undertone
-        const drone = this._fm(ctx, 110, 0.5, 0.2, now, 1.1, 'sine');
+        const drone = this._fm(ctx, 110, 0.5, 0.2, now, 1.1, 'sine', false);
         const dg = this._env(ctx, now, v * 0.3, 0.18, 1.1);
         drone.connect(dg); dg.connect(out);
         this._reverbSend(ctx, dg, 0.3);
@@ -712,8 +892,9 @@ class ComboSounds {
         [329.63, 493.88, 659.25].forEach((freq, i) => {
             const t = now + 0.1 + i * 0.22;
             const bell = this._fm(ctx, freq, 2.76, 0.45, t, 0.88, 'sine');
-            const g = this._env(ctx, t, v * 0.42, 0.012, 0.88);
-            bell.connect(g); g.connect(out);
+            const g = this._env(ctx, t, v * 0.42, 0.008, 0.9);
+            const side = this._pan(ctx, [-0.5, 0.5, -0.2][i]);
+            bell.connect(g); g.connect(side); side.connect(out);
             this._reverbSend(ctx, g, 0.32);
             bell.start(t); bell.stop(t + 0.93);
         });
@@ -741,11 +922,11 @@ class ComboSounds {
             o.connect(p); p.connect(g); g.connect(out);
             o.start(now); o.stop(now + 0.57);
         });
-        // Burst chord at convergence — A major with stereo spread
-        [[440, -0.3], [554.37, 0.3], [659.25, -0.15], [880, 0.15]].forEach(([freq, pan], i) => {
-            const t = now + 0.38 + i * 0.045;
-            const osc = this._osc(ctx);
-            osc.frequency.setValueAtTime(freq, t);
+        // Burst chord at convergence — F major around the A they met on, swinging side to side
+        this._body(ctx, out, now + 0.38, 349.23, 0.3, v * 0.24);
+        [[440, -0.7], [523.25, 0.7], [698.46, -0.45], [880, 0.45]].forEach(([freq, pan], i) => {
+            const t = now + 0.38 + i * 0.06;
+            const osc = this._fm(ctx, freq, 2, 0.35, t, 0.75);
             const g = this._env(ctx, t, v * 0.25, 0.01, 0.75);
             const panner = this._pan(ctx, pan);
             osc.connect(g); g.connect(panner); panner.connect(out);
@@ -754,15 +935,41 @@ class ComboSounds {
         });
     }
 
-    // Soft muted tick — unobtrusive UI step indicator
+    // Another combo picked — a quick flick of cards running together into one crisp snap, with a short round note
+    // in it. Over in a quarter of a second: it answers a click, and the next sound is the combo itself.
+    // The snap falls where DuelSimulator.dealCards() has the hand in place; change the timing of both together.
+    static _deal(ctx, v, out) {
+        const now = this._t0;
+        const hit = 0.085;
+        const t = now + hit;
+        // Flick: each card sooner after the last, louder and brighter, left to right
+        [0, 0.034, 0.058, 0.074].forEach((at, i) => {
+            const side = this._pan(ctx, -0.5 + i * 0.3);
+            side.connect(out);
+            this._noise(ctx, v * (0.2 + i * 0.07), 0.001, 0.011, 'bandpass', 2300 + i * 450, at, side, 1.3);
+        });
+        // Snap: edge, card, table
+        this._noise(ctx, v * 0.55, 0.001, 0.012, 'highpass', 3600, hit, out);
+        this._noise(ctx, v * 0.5, 0.001, 0.032, 'bandpass', 1500, hit, out, 1.0);
+        this._body(ctx, out, t, 330, 0.1, v * 0.62);
+        this._thump(ctx, out, t, 215, 85, 0.11, v * 0.5);
+        // The note in it, one step up the scale each time (C D E G)
+        const notes = [523.25, 587.33, 659.25, 783.99];
+        this._dealAt = (this._dealAt + 1) % notes.length;
+        [[1, 0.34, 0.17], [2, 0.1, 0.1]].forEach(([mult, lvl, dur]) => {
+            const note = this._fm(ctx, notes[this._dealAt] * mult, 1, 0.4, t, dur);
+            const g = this._env(ctx, t, v * lvl, 0.002, dur);
+            note.connect(g); g.connect(out);
+            this._reverbSend(ctx, g, 0.08);
+            note.start(t); note.stop(t + dur + 0.03);
+        });
+    }
+
+    // Soft wooden tick — the quiet step in between (a reveal, a phase, a position change)
     static _step(ctx, v, out) {
         const now = this._t0;
-        this._noise(ctx, v * 0.22, 0.001, 0.03, 'bandpass', 2600, 0, out, 1.5);
-        const osc = this._osc(ctx);
-        osc.frequency.setValueAtTime(1400, now);
-        const g = this._env(ctx, now, v * 0.14, 0.002, 0.03);
-        osc.connect(g); g.connect(out);
-        osc.start(now); osc.stop(now + 0.04);
+        this._noise(ctx, v * 0.2, 0.001, 0.02, 'bandpass', 2400, 0, out, 1.5);
+        this._body(ctx, out, now, 880, 0.05, v * 0.2);
     }
 
     // FM arpeggio + sparkle pair + wide stereo sustained chord — ultimate fanfare
@@ -810,10 +1017,21 @@ class ComboSounds {
         p.setTargetAtTime(this._muted ? 0 : this._masterVolume / this.BASE, t, 0.02);
     }
 
+    // Muting holds for every board on the page and for the next visit. Boards repaint their button on the event.
     static toggleMute() {
         this._muted = !this._muted;
+        try { localStorage.setItem('combo-sounds', this._muted ? 'off' : 'on'); } catch (e) { /* storage unavailable */ }
         this._applyMaster();
+        this._announceMute();
         return this._muted;
+    }
+
+    static _readMuted() {
+        try { return localStorage.getItem('combo-sounds') === 'off'; } catch (e) { return false; }
+    }
+
+    static _announceMute() {
+        document.dispatchEvent(new CustomEvent('combo-sounds:mute', { detail: { muted: this._muted } }));
     }
 
     static setVolume(v) {
@@ -827,6 +1045,8 @@ class ComboSounds {
 }
 
 window.ComboSounds = ComboSounds;
+// Boards drawn before this file arrived show "Sound On": tell them if the reader had muted it
+if (ComboSounds.isMuted) ComboSounds._announceMute();
 
 /**
  * ComboMusic — generative ambient background loops, synthesized on ComboSounds' audio graph.
@@ -1032,7 +1252,7 @@ class ComboMusic {
 
     // Single struck note — FM carrier under a fast attack, mostly heard through the reverb
     static _pluck(ctx, t, freq, out, { level, decay, ratio, index, attack, wet }) {
-        const carrier = ComboSounds._fm(ctx, freq, ratio, index, t, decay, 'sine');
+        const carrier = ComboSounds._fm(ctx, freq, ratio, index, t, decay, 'sine', false);
         const g = ComboSounds._env(ctx, t, level, attack, decay);
         carrier.connect(g); g.connect(out);
         this._send(ctx, g, wet);
