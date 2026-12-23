@@ -468,8 +468,8 @@ are steps too. `causedBy` marks the ones a chain link made happen. For exports w
   opponent's. The file keeps the replay's own player order for the verifier's recorded duel.
   Exports don't say which player's line it is, and name only player 0, so the importer can't set
   this or the credit: both are set by hand (Darklord combo3 and combo4).
-- `Replay-Analyzer.html?duel=<source>&combo=<key>` plays the whole duel in the Replay Browser
-  through `toMoveLog()`. `<source>` is a site combo file (`assets/data/combos/…`) or a GCS path
+- `Replay-Analyzer.html?duel=<source>&combo=<key>` shows the whole duel as a report, with
+  the Replay Browser to play it, through `toMoveLog()`. `<source>` is a site combo file (`assets/data/combos/…`) or a GCS path
   (`combo-json/…`, `replays_json/…`). A trimmed curated combo can name its full replay in
   `source` (plus `sourceKey`), and the button uses that.
 - `node scripts/check-replay-v2.mjs` checks local exports (yrp-private's `synced_by_archetype` by

@@ -1,8 +1,14 @@
 /* ==========================================================================
-   ReplayBrowser — Interactive dual-player board viewer
-   Consumes analysis.moveLog — each entry is one discrete game action.
+   ReplayBrowser — plays a duel move by move on one field with both players.
+   In the Match report (pages/Replay-Analyzer.html) it's a compact panel; full
+   screen lays the same player out as the Board studio, with both hands, life
+   points, a timeline and tabs. Styles: assets/css/replay-board.css.
 
-   Expected moveLog entry shape:
+   It takes a move log in the board's terms: rbBoardLog(analysis.moveLog) for an
+   analysis, ReplayV2.toMoveLog(combo) for a v2 replay combo. Each entry is one
+   discrete game action.
+
+   moveLog entry shape:
    {
      type: string,     // maps to ComboSounds event (see SOUND_MAP below)
      turn: number,
@@ -83,6 +89,35 @@ const REPLAY_PHASES = [
     { id: 'end',     short: 'EP', name: 'End Phase' },
 ];
 
+const RB_NEGATIONS = new Set(['effect-negate', 'effect-disabled']);
+
+const RB_CARD_BACK = 'https://images.ygoprodeck.com/images/cards/back_high.jpg';
+
+const RB_ICONS = {
+    left: '<path d="M20 12H5M11 5l-7 7 7 7"/>',
+    right: '<path d="M4 12h15M13 5l7 7-7 7"/>',
+    play: '<path d="M7 4l13 8-13 8z" fill="currentColor"/>',
+    pause: '<path d="M8 5v14M16 5v14"/>',
+    prev: '<path d="M18 5l-9 7 9 7z" fill="currentColor"/><path d="M6 5v14"/>',
+    next: '<path d="M6 5l9 7-9 7z" fill="currentColor"/><path d="M18 5v14"/>',
+    first: '<path d="M20 5l-7 7 7 7M11 5l-7 7 7 7"/>',
+    last: '<path d="M4 5l7 7-7 7M13 5l7 7-7 7"/>',
+    full: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
+    small: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
+    down: '<path d="M12 4v11M7 11l5 5 5-5M4 20h16"/>',
+    up: '<path d="M12 16V5M7 9l5-5 5 5M4 20h16"/>',
+    ban: '<circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/>',
+    sword: '<path d="M20 4L8.5 15.5M5 12l7 7M7.5 16.5L4 20"/>',
+    heart: '<path d="M12 20s-7.500-4.600-7.500-10A4.300 4.300 0 0112 7.200 4.300 4.300 0 0119.500 10c0 5.400-7.500 10-7.500 10z"/>',
+    sound: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9a4 4 0 010 6"/>',
+    muted: '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M17 9.500l5 5M22 9.500l-5 5"/>',
+    music: '<path d="M9 18V6l11-2v12"/><circle cx="6.500" cy="18" r="2.500"/><circle cx="17.500" cy="16" r="2.500"/>',
+};
+const rbIcon = (name, size = 18) => `<svg class="rb-icon" aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24">${RB_ICONS[name]}</svg>`;
+
+const rbEscape = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const rbUnescape = s => s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&amp;/g, '&');
+
 // The transition a token sits at while it's just moving between zones. Any code
 // that swaps this out for a transient effect has to put it back afterwards,
 // otherwise the card stops animating its zone-to-zone travel for good.
@@ -143,6 +178,51 @@ const ZONE_MAP = {
     // _attachMaterial. Mapping it to a zone is what used to dump them in the GY.
 };
 
+// An analysis log (the back end's buildMoveLog) in the terms the board works in.
+// ReplayV2.toMoveLog already hands its logs over this way.
+//   - `player` on a move is the half the card was on before it, and `controller` the
+//     half it's on after, left out when that is the owner's (the id's p1-/p2- prefix).
+//     Logs from before `controller` existed never have it: those keep `player`.
+//   - Xyz Materials are in 'xyz-overlay', under `attachedTo` when it isn't this
+//     entry's own Xyz Monster.
+//   - Tokens come from 'unknown'. They appear where they land.
+//   - A negation isn't a move (`still`). Its card is the one that was activated, but when
+//     that card has left its zone by then, the entry has a made-up id for it.
+function rbBoardLog(moveLog) {
+    const saysWho = moveLog.some(s => (s.actions || []).some(a => a.controller !== undefined));
+    const zone = z => (z === 'xyz-overlay' ? 'overlay' : z);
+    const sides = new Map();   // id → the half the card is on
+    let chain = [];            // the activations of the chain so far
+    return moveLog.map(step => {
+        const negation = RB_NEGATIONS.has(step.type);
+        const actions = (step.actions || []).map(a => {
+            const out = Object.assign({}, a, { from: zone(a.from), to: zone(a.to), isToken: a.isToken ?? a.name === 'Token' });
+            if (a.attachedTo) out.overlayHost = a.attachedTo;
+            if (saysWho) {
+                out.owner = String(a.id).startsWith('p2-') ? 1 : 0;
+                out.player = a.controller ?? out.owner;
+                out.fromPlayer = sides.get(a.id) ?? out.owner;
+                sides.set(a.id, out.player);
+            }
+            if (a.from === 'unknown') {
+                out.from = out.to;
+                out.fromPlayer = out.player;
+            }
+            if (negation) {
+                const activated = chain.find(c => c.link === step.chainLink && c.code === a.code);
+                if (activated) out.id = activated.id;
+                out.still = true;
+            }
+            return out;
+        });
+        if (step.type === 'effect-activate' && step.chainLink && actions[0]) {
+            chain = chain.filter(c => c.link < step.chainLink);
+            chain.push({ link: step.chainLink, id: actions[0].id, code: actions[0].code });
+        }
+        return Object.assign({}, step, { actions });
+    });
+}
+
 class ReplayBrowser {
     /**
      * @param {object} [options]
@@ -154,6 +234,12 @@ class ReplayBrowser {
      * @param {boolean} [options.stableIds] every id is one physical copy for the
      *                                     whole duel (v2 replay combos), so never
      *                                     re-pair a "new" id with a lookalike token.
+     * @param {number[]} [options.startLP]  what each player starts on; 8000 when absent.
+     * @param {object} [options.report]    ReplayReport.build() of this log, for the timeline.
+     * @param {string} [options.result]    how the duel ended, for the full-screen header.
+     * @param {Array}  [options.panels]    more full-screen tabs: { id, label, render(element) }.
+     * @param {Array}  [options.actions]   more full-screen buttons: { icon, label, primary, run() }.
+     * @param {function(number)} [options.onStep]  the board is at another move.
      *
      * cardMeta/fetchMeta are injected rather than reached for as globals so this
      * stays a standalone component — it degrades to per-card CardLoader lookups
@@ -167,23 +253,28 @@ class ReplayBrowser {
         this.cardMeta = options.cardMeta || null;
         this.fetchMeta = options.fetchMeta || null;
         this.stableIds = !!options.stableIds;
+        this.startLP = options.startLP || [8000, 8000];
+        this.report = options.report || null;
+        this.result = options.result || '';
+        this.art = options.art || [];   // per player, a card picture to colour the backdrop with
+        this.panels = options.panels || [];
+        this.actions = options.actions || [];
+        this.onStep = options.onStep || null;
         this.currentIndex = -1;
         this.tokens = new Map();    // id → { el, player, zone }
         this.isPlaying = false;
         this.playInterval = null;
         this.speed = 1200;
-        this.p1Board = null;
-        this.p2Board = null;
-        this.p1TokenLayer = null;
-        this.p2TokenLayer = null;
+        this.isFullscreen = false;
+        this.el = null;              // the whole player; it moves to the overlay for full screen
+        this.mat = null;             // the field and both hands: what tokens are placed on
+        this.tokenLayer = null;
+        this.chart = null;
         this.resizeObserver = null;
-        this._lastEffectName = null;
-        this._lastEffectDesc = null;
-        this._mobileActivePlayer = 0;
-        this._showMobilePlayer = null;
+        this._listeners = new AbortController();   // for what's on document or window
         this._turnPlayer = null;    // 0|1, taken from the latest turn-change step
         this._lastSummonedId = null; // fallback host for late-attaching Xyz materials
-        this._openZoneView = null;   // zone element id whose card list is open, if any
+        this._openZoneView = null;   // { player, short } of the pile that's open, if any
         this._geom = null;           // cached board geometry, see _measureGeometry
         // How much of a zone a card fills. Tunable in one place now that every
         // layout derives its card size from the measured zone.
@@ -196,82 +287,47 @@ class ReplayBrowser {
 
     // Positioning used to call getBoundingClientRect twice per token on every
     // step, interleaved with style writes — a forced reflow per card. The board
-    // only actually changes shape on resize, fullscreen and the mobile board
-    // toggle, so measure it there and let positioning read from this cache.
-    _invalidateGeometry() {
-        this._geom = null;
-    }
-
+    // only actually changes shape on resize and going full screen, so measure it
+    // there and let positioning read from this cache.
     _measureGeometry() {
-        const geom = [null, null];
+        const mat = this.mat.getBoundingClientRect();
+        // Not laid out (the page is still hidden): leave it unmeasured so we retry
+        // rather than caching garbage.
+        if (!mat.width || !mat.height) return null;
 
-        [0, 1].forEach(player => {
-            const board = this._board(player);
-            if (!board) return;
-            const boardRect = board.getBoundingClientRect();
-            // A hidden board (the mobile toggle hides one half) measures zero —
-            // leave it unmeasured so we retry rather than caching garbage.
-            if (!boardRect.width || !boardRect.height) return;
-
-            const prefix = player === 0 ? 'p1' : 'p2';
-            const zones = {};
+        const zones = {};
+        ['p1', 'p2'].forEach(prefix => {
             for (const short of RB_ZONE_SHORTS) {
                 const id = `rb-${prefix}-${short}`;
                 const el = document.getElementById(id);
                 if (!el) continue;
                 const r = el.getBoundingClientRect();
-                if (!r.width || !r.height) continue;
-                // Banished cards are laid on their side, so they have to be fitted
-                // against the zone's swapped dimensions or the rotated card sticks
-                // out past the zone it is supposed to be sitting in.
-                const card = this._fitCard(r, short === 'hand', short === 'banish');
-                zones[id] = {
-                    left: r.left - boardRect.left,
-                    top: r.top - boardRect.top,
-                    width: r.width,
-                    height: r.height,
-                    cw: card.w,
-                    ch: card.h,
-                };
+                zones[id] = { left: r.left - mat.left, top: r.top - mat.top, width: r.width, height: r.height };
             }
-            geom[player] = zones;
         });
-
-        this._geom = geom;
-        return geom;
+        // Every zone is the same size, so there's one size for an upright card and one
+        // for a card on its side: a banished one, or a monster in Defense Position.
+        const cell = zones['rb-p1-m1'];
+        const card = { up: this._fitCard(cell), side: this._fitCard({ width: cell.height, height: cell.width }) };
+        this._geom = { zones, card, width: mat.width, height: mat.height };
+        this.mat.style.setProperty('--cw', `${card.up.w}px`);
+        this.mat.style.setProperty('--ch', `${card.up.h}px`);
+        this.mat.classList.toggle('is-small', card.up.w < 52);
+        return this._geom;
     }
 
-    _zoneGeom(player, zoneElId) {
+    _zoneGeom(zoneElId) {
         const geom = this._geom || this._measureGeometry();
-        const zones = geom[player];
-        return zones ? (zones[zoneElId] || null) : null;
+        return geom && geom.zones[zoneElId] || null;
     }
 
-    // One card-sizing rule for every layout, replacing the magic 90x100 /
-    // 58x84 / fullscreen-only-aspect-fit split. Cards keep true 59:86
-    // proportions at every breakpoint instead of being squashed.
-    _fitCard(rect, isHand, rotated = false) {
-        let w, h;
-        if (isHand) {
-            h = Math.floor(rect.height * 0.9);
-            w = Math.round(h * CARD_ASPECT);
-        } else {
-            // A card rotated 90deg occupies the zone's height along x and vice versa.
-            const boxW = rotated ? rect.height : rect.width;
-            const boxH = rotated ? rect.width : rect.height;
-            const maxW = Math.floor(boxW * this.zoneFill);
-            const maxH = Math.floor(boxH * this.zoneFill);
-            if (maxW / CARD_ASPECT <= maxH) {
-                w = maxW;
-                h = Math.round(w / CARD_ASPECT);
-            } else {
-                h = maxH;
-                w = Math.round(h * CARD_ASPECT);
-            }
-        }
-        // Zone hasn't laid out yet — fall back to something sane rather than 0.
-        if (w < 20 || h < 30) { w = 64; h = 93; }
-        return { w, h };
+    // Cards keep true 59:86 proportions in every layout
+    _fitCard({ width, height }) {
+        const maxW = Math.floor(width * this.zoneFill);
+        const maxH = Math.floor(height * this.zoneFill);
+        return maxW / CARD_ASPECT <= maxH
+            ? { w: maxW, h: Math.round(maxW / CARD_ASPECT) }
+            : { w: Math.round(maxH * CARD_ASPECT), h: maxH };
     }
 
     /* ------------------------------------------------------------------
@@ -303,182 +359,162 @@ class ReplayBrowser {
     buildUI() {
         const container = document.getElementById(this.containerId);
         if (!container) return;
+        const [p1, p2] = this.playerNames.map(rbEscape);
+        const tool = (id, icon, label, extra = '') =>
+            `<button type="button" class="rb-tool${extra}" id="${id}" aria-label="${label}" title="${label}">${rbIcon(icon)}</button>`;
+        const player = (p, name) => `
+            <div class="rb-player" id="rb-p${p}-player">
+                <span class="rb-dot is-p${p}" aria-hidden="true"></span>
+                <b class="rb-name">${name}</b>
+                <span class="rb-has"><button type="button" class="rb-inhand" id="rb-p${p}-inhand"></button><span class="rb-onfield rb-studio" id="rb-p${p}-onfield"></span></span>
+                <span class="rb-lp" id="rb-p${p}-lpline"><b id="rb-p${p}-lp"></b> <span class="rb-lp-unit">LP</span></span>
+                <span class="rb-badge rb-studio" id="rb-p${p}-badge" hidden></span>
+            </div>`;
+
         container.innerHTML = `
-            <div class="replay-dashboard">
-                <!-- Left Column: The Board -->
-                <div class="replay-board-column">
-                    <div class="replay-mobile-toggle">
-                        <button class="replay-mobile-toggle-btn p1 active" id="rb-toggle-p1">${this.playerNames[0]}</button>
-                        <button class="replay-mobile-toggle-btn p2" id="rb-toggle-p2">${this.playerNames[1]}</button>
+            <section class="rb" data-view="panel" aria-label="The duel, move by move">
+                <header class="rb-head">
+                    ${tool('rb-exit', 'left', 'Back to the report', ' rb-studio')}
+                    <div class="rb-heading">
+                        <h2 id="rb-turn-label"></h2>
+                        <p class="rb-versus rb-studio"><b>${p1} against ${p2}</b> <span>${rbEscape(this.result)}</span></p>
+                        <span class="rb-counter" id="rb-step-counter"></span>
                     </div>
-                    <!-- Contents of a clicked GY / Banished / Deck / Extra pile -->
-                    <div class="rb-zoneview" id="rb-zoneview">
-                        <div class="rb-zoneview-header">
-                            <span id="rb-zoneview-title"></span>
-                            <button class="rb-zoneview-close" id="rb-zoneview-close" title="Close">&times;</button>
-                        </div>
-                        <ul class="rb-zoneview-list" id="rb-zoneview-list"></ul>
+                    <div class="rb-tools">
+                        ${tool('rb-music', 'music', 'Music')}
+                        ${tool('rb-sound', 'sound', 'Sound')}
+                        ${this.actions.map((a, i) => `<button type="button" class="rb-tool rb-studio${a.primary ? ' is-primary' : ''}" data-action="${i}" title="${rbEscape(a.label)}" aria-label="${rbEscape(a.label)}">${rbIcon(a.icon)}${a.primary ? `<span>${rbEscape(a.label)}</span>` : ''}</button>`).join('')}
+                        ${tool('rb-fullscreen-toggle', 'full', 'Full screen')}
                     </div>
-                    <div class="replay-board-outer">
-                        <div class="replay-player-strip p2-strip">
-                            <span>${this.playerNames[1]}</span>
-                            <span class="rb-turn-chip">Turn</span>
-                            <span id="rb-p2-lp" style="margin-left:auto;opacity:0.7;">8000 LP</span>
-                        </div>
-                        <div class="replay-board-half p2-half" id="rb-p2-half">
-                            ${this._boardHTML('p2')}
-                        </div>
-                        <div class="replay-phase-bar">
-                            <div class="rb-turn-owner" id="rb-turn-owner">Pre-game</div>
-                            <ol class="rb-phase-track" id="rb-phase-track">
-                                ${REPLAY_PHASES.map(p => `<li class="rb-phase" title="${p.name}">${p.short}</li>`).join('')}
-                            </ol>
-                        </div>
-                        <div class="replay-board-half p1-half" id="rb-p1-half">
-                            ${this._boardHTML('p1')}
-                        </div>
-                        <div class="replay-player-strip p1-strip">
-                            <span>${this.playerNames[0]}</span>
-                            <span class="rb-turn-chip">Turn</span>
-                            <span id="rb-p1-lp" style="margin-left:auto;opacity:0.7;">8000 LP</span>
-                        </div>
-                    </div>
+                </header>
+
+                <div class="rb-backdrop" aria-hidden="true">
+                    ${[0, 1].map(p => (this.art[p] ? `<img class="is-p${p + 1}" src="${rbEscape(this.art[p])}" alt="" onerror="this.remove()">` : '')).join('')}
                 </div>
-                
-                <!-- Right Column: Controls & Log -->
-                <div class="replay-sidebar">
-                    <!-- Dashboard Header -->
-                    <div class="replay-sidebar-header">
-                        <h3 style="margin:0; font-size: 1.1rem; color: #fff;">Match Timeline</h3>
-                        <div style="display:flex; gap:0.5rem; align-items:center;">
-                            <div class="replay-turn-badge" id="rb-turn-label">Turn —</div>
-                            <div class="replay-step-counter" id="rb-step-counter">0 / ${this.moveLog.length}</div>
-                        </div>
-                    </div>
 
-                    <!-- Action Log (Scrollable) -->
-                    <div class="replay-log-container">
-                        <ul id="rb-log-list" class="replay-action-list">
-                            <!-- Javascript will populate this -->
-                        </ul>
-                    </div>
-
-                    <!-- Sticky Last Effect Panel -->
-                    <div class="rb-last-effect-panel" id="rb-last-effect" style="display:none;">
-                        <div class="rb-last-effect-header">
-                            <span><i class="fas fa-bolt" style="font-size:0.65rem;margin-right:0.35rem;color:#38bdf8;"></i>Last Effect</span>
-                            <button class="rb-last-effect-close" onclick="document.getElementById('rb-last-effect').style.display='none'" title="Dismiss">×</button>
-                        </div>
-                        <div class="rb-last-effect-cardname" id="rb-last-effect-name"></div>
-                        <div class="rb-last-effect-text" id="rb-last-effect-text"></div>
-                    </div>
-
-                    <!-- Active Action Details / Quick Info -->
-                    <div class="replay-action-detail" id="rb-log">
-                        Press Play to begin.
-                    </div>
-
-                    <!-- Controls -->
-                    <div class="replay-controls-grid">
-                        <button class="sim-btn sim-btn-nav" id="rb-prev-turn" title="Previous Turn">&#9198;</button>
-                        <button class="sim-btn sim-btn-nav" id="rb-prev-step" title="Previous Step"><i class="fas fa-step-backward"></i></button>
-                        <button class="sim-btn sim-btn-play" id="rb-play"><i class="fas fa-play"></i></button>
-                        <button class="sim-btn sim-btn-nav" id="rb-next-step" title="Next Step"><i class="fas fa-step-forward"></i></button>
-                        <button class="sim-btn sim-btn-nav" id="rb-next-turn" title="Next Turn">&#9197;</button>
-                    </div>
-
-                    <!-- Settings / Speed -->
-                    <div class="replay-settings">
-                        <div style="display:flex; align-items:center; gap:0.5rem; flex:1;">
-                            <i class="fas fa-tachometer-alt" style="color:var(--text-muted); font-size: 0.8rem;"></i>
-                            <input type="range" id="rb-speed" min="400" max="2400" step="200" value="1600" style="flex:1;">
-                        </div>
-                        <button class="sim-btn sim-btn-sound${this._musicEnabled() ? '' : ' sound-muted'}" id="rb-music" title="Background music"><i class="fas fa-music"></i></button>
-                        <button class="sim-btn sim-btn-sound" id="rb-sound" title="Sound On"><i class="fas fa-volume-up"></i></button>
-                    </div>
+                <div class="rb-main">
+                    ${player(2, p2)}
+                    ${this._matHTML()}
+                    <div class="rb-chain-side rb-studio" id="rb-chain-side"></div>
+                    ${player(1, p1)}
                 </div>
-            </div>
+
+                <div class="rb-now" id="rb-now">
+                    <span class="rb-now-art rb-studio" id="rb-now-art" aria-hidden="true"></span>
+                    <p id="rb-log" aria-live="polite"></p>
+                    <div class="rb-chain-now" id="rb-chain-now"></div>
+                </div>
+
+                <aside class="rb-side rb-studio" id="rb-side">
+                    <div class="rb-tabs" role="group" aria-label="About this duel">
+                        ${[{ id: 'moves', label: 'Moves' }, ...this.panels].map(t => `<button type="button" data-tab="${t.id}" aria-pressed="false" aria-controls="rb-panel-${t.id}">${t.label}</button>`).join('')}
+                    </div>
+                    <div class="rb-panels" id="rb-panels">
+                        <div class="rb-panel" id="rb-panel-moves" hidden><ol class="rb-moves" id="rb-log-list"></ol></div>
+                        ${this.panels.map(t => `<div class="rb-panel" id="rb-panel-${t.id}" hidden></div>`).join('')}
+                    </div>
+                </aside>
+
+                <footer class="rb-foot">
+                    <div class="rb-transport">
+                        ${tool('rb-prev-turn', 'first', 'Previous turn')}
+                        ${tool('rb-prev-step', 'prev', 'Previous move')}
+                        ${tool('rb-play', 'play', 'Play', ' rb-play')}
+                        ${tool('rb-next-step', 'next', 'Next move')}
+                        ${tool('rb-next-turn', 'last', 'Next turn')}
+                    </div>
+                    <div class="rb-settings rb-studio">
+                        <label for="rb-speed">Speed</label>
+                        <input type="range" id="rb-speed" min="400" max="2400" step="200" value="${2800 - this.speed}">
+                        <span id="rb-count"></span>
+                    </div>
+                    <div class="rb-scrub rb-studio">
+                        <p class="rb-legend">
+                            <span>Cards in hand and on the field</span>
+                            <span class="rb-key"><i class="rb-dot is-p1"></i>${p1} <b id="rb-p1-total"></b></span>
+                            <span class="rb-key"><i class="rb-dot is-p2"></i>${p2} <b id="rb-p2-total"></b></span>
+                            <span class="rb-key is-stop">${rbIcon('ban', 14)}effect stopped</span>
+                        </p>
+                        <div id="rb-timeline"></div>
+                    </div>
+                </footer>
+            </section>
         `;
 
-        this.p1Board = document.querySelector('#rb-p1-half .duel-board');
-        this.p2Board = document.querySelector('#rb-p2-half .duel-board');
-        this.p1TokenLayer = document.querySelector('#rb-p1-half .token-layer');
-        this.p2TokenLayer = document.querySelector('#rb-p2-half .token-layer');
+        this.el = container.querySelector('.rb');
+        this.mat = container.querySelector('.rb-mat');
+        this.tokenLayer = container.querySelector('.rb-tokens');
 
         this._setupChain();
+        this._markChains();
         this._populateLogList();
         this._wireControls();
-        this._wireMobileToggle();
+        this._wireTabs();
         this._wireZoneClicks();
         this._setupResizeObserver();
         this._syncMusic();
         this._prefetchCardData();
-        this._updateZoneCounts();
         this._hideUntrackedLifePoints();
-        setTimeout(() => this._repositionAll(), 100);
+        if (this.report && typeof DuelChart !== 'undefined') {
+            this.chart = new DuelChart(document.getElementById('rb-timeline'), this.report, { stopMarks: true, seek: i => this.goTo(i) });
+        }
+
+        // Like a video, it opens on a still from the middle, and plays from the start
+        this._rebuildTo(this._stillIndex());
+        this._isStill = true;
+        this._log('Press Play to watch from the start, or pick a turn.');
     }
 
-    // LP only moves through lp-* steps. A log without any (v2 replay combos)
-    // would show 8000 all duel, which reads as a fact; show nothing instead.
+    // The opening hands are dealt before the first turn
+    _firstIndex() {
+        return Math.max(-1, this.moveLog.findIndex(s => s.type === 'turn-change') - 1);
+    }
+
+    // The main moment of the turn with the fullest field
+    _stillIndex() {
+        const { turns = [], cards } = this.report || {};
+        const onField = t => cards[t.key].field[0] + cards[t.key].field[1];
+        const fullest = turns.reduce((best, t) => (best && onField(best) >= onField(t) ? best : t), null);
+        return fullest ? fullest.key : this._firstIndex();
+    }
+
+    // A log that doesn't track life points (v2 replay combos) would show the
+    // starting LP all duel, which reads as a fact; show nothing instead.
     _hideUntrackedLifePoints() {
-        if (this.moveLog.some(s => String(s.type || '').startsWith('lp-'))) return;
-        ['rb-p1-lp', 'rb-p2-lp'].forEach(id => {
-            const el = document.getElementById(id);
-            if (el) el.style.display = 'none';
-        });
+        if (!this.stableIds || this.moveLog.some(s => String(s.type || '').startsWith('lp-'))) return;
+        ['rb-p1-lpline', 'rb-p2-lpline'].forEach(id => { document.getElementById(id).hidden = true; });
     }
 
-    _wireMobileToggle() {
-        const outer = document.querySelector('.replay-board-outer');
-        const btnP1 = document.getElementById('rb-toggle-p1');
-        const btnP2 = document.getElementById('rb-toggle-p2');
-        if (!outer || !btnP1 || !btnP2) return;
-        const show = (showP2) => {
-            outer.classList.toggle('showing-p2', showP2);
-            btnP1.classList.toggle('active', !showP2);
-            btnP2.classList.toggle('active', showP2);
-            // The board that was hidden measured zero while it was display:none.
-            this._repositionAll();
-        };
-        // Manual taps override the auto-follow until the active player changes again.
-        btnP1.onclick = () => { this._mobileActivePlayer = 0; show(false); };
-        btnP2.onclick = () => { this._mobileActivePlayer = 1; show(true); };
-        this._showMobilePlayer = show;
-    }
-
-    _boardHTML(prefix) {
+    // One field for both players, seen from player 1's side: player 2's zones run
+    // the other way, and the Extra Monster Zones are the same two for both.
+    _matHTML() {
+        const zone = (id, kind = '', inner = '') => `<div class="rb-zone${kind && ` is-${kind}`}" id="rb-${id}">${inner}</div>`;
+        const pile = (id, kind, label) => zone(id, kind, `<i class="rb-back"></i><span class="rb-pile"><span>${label}</span> <b></b></span>`);
+        const row = (p, kind) => [1, 2, 3, 4, 5].map(n => zone(`p${p}-${kind}${n}`));
+        const extra = (own, theirs) => zone(`p1-em-${own}`, 'extra-zone', `<i class="rb-same" id="rb-p2-em-${theirs}"></i>`);
+        const none = '<div></div>';
         return `
-            <div class="duel-board">
-                <div class="field-grid">
-                    <div class="empty-corner"></div>
-                    <div class="extra-monster-zones">
-                        <div class="zone extra-monster-zone" id="rb-${prefix}-em-left" data-label="EM"></div>
-                        <div class="zone extra-monster-zone" id="rb-${prefix}-em-right" data-label="EM"></div>
-                    </div>
-                    <div class="zone field-zone" id="rb-${prefix}-field" data-label="Field"></div>
-                    <div class="main-monster-zones">
-                        <div class="zone main-monster-zone" id="rb-${prefix}-m1" data-label="M1"></div>
-                        <div class="zone main-monster-zone" id="rb-${prefix}-m2" data-label="M2"></div>
-                        <div class="zone main-monster-zone" id="rb-${prefix}-m3" data-label="M3"></div>
-                        <div class="zone main-monster-zone" id="rb-${prefix}-m4" data-label="M4"></div>
-                        <div class="zone main-monster-zone" id="rb-${prefix}-m5" data-label="M5"></div>
-                    </div>
-                    <div class="zone banished-zone" id="rb-${prefix}-banish" data-label="Banished"></div>
-                    <div class="zone gy-zone" id="rb-${prefix}-gy" data-label="GY"></div>
-                    <div class="zone extra-deck-zone" id="rb-${prefix}-extra" data-label="Extra"></div>
-                    <div class="spell-trap-zones">
-                        <div class="zone spell-trap-zone" id="rb-${prefix}-s1" data-label="S1"><div class="pendulum-icon blue">&#9670;</div></div>
-                        <div class="zone spell-trap-zone" id="rb-${prefix}-s2" data-label="S2"></div>
-                        <div class="zone spell-trap-zone" id="rb-${prefix}-s3" data-label="S3"></div>
-                        <div class="zone spell-trap-zone" id="rb-${prefix}-s4" data-label="S4"></div>
-                        <div class="zone spell-trap-zone" id="rb-${prefix}-s5" data-label="S5"><div class="pendulum-icon red">&#9670;</div></div>
-                    </div>
-                    <div class="zone deck-zone" id="rb-${prefix}-deck" data-label="Deck"></div>
+            <div class="rb-mat" id="rb-mat">
+                <div class="rb-hand is-p2" id="rb-p2-hand"></div>
+                <div class="rb-field">
+                    ${pile('p2-deck', 'pile', 'Deck')}${row(2, 's').reverse().join('')}${pile('p2-extra', 'pile', 'Extra')}
+                    ${pile('p2-gy', 'pile', 'GY')}${row(2, 'm').reverse().join('')}${zone('p2-field', 'field-zone')}
+                    ${pile('p2-banish', 'pile', 'Banished')}${none}${extra('left', 'right')}${none}${extra('right', 'left')}${none}${pile('p1-banish', 'pile', 'Banished')}
+                    ${zone('p1-field', 'field-zone')}${row(1, 'm').join('')}${pile('p1-gy', 'pile', 'GY')}
+                    ${pile('p1-extra', 'pile', 'Extra')}${row(1, 's').join('')}${pile('p1-deck', 'pile', 'Deck')}
                 </div>
-                <div class="hand-area" id="rb-${prefix}-hand"></div>
-                <div class="token-layer" style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none;"></div>
-            </div>
-        `;
+                <div class="rb-hand is-p1" id="rb-p1-hand"></div>
+                <div class="rb-tokens"></div>
+                <svg class="rb-arrow" id="rb-arrow" aria-hidden="true"></svg>
+                <!-- What's in a clicked pile or hand -->
+                <div class="rb-zoneview" id="rb-zoneview" role="dialog" aria-labelledby="rb-zoneview-title" hidden>
+                    <div class="rb-zoneview-header">
+                        <span id="rb-zoneview-title"></span>
+                        <button type="button" class="rb-zoneview-close" id="rb-zoneview-close" aria-label="Close" title="Close">&times;</button>
+                    </div>
+                    <ul class="rb-zoneview-list" id="rb-zoneview-list"></ul>
+                </div>
+            </div>`;
     }
 
     /* ------------------------------------------------------------------
@@ -509,131 +545,133 @@ class ReplayBrowser {
         this.moveLog.forEach(step => (step.actions || []).forEach(a => {
             if (step.type === 'effect-activate' && !cards.has(a.id)) cards.set(a.id, a);
         }));
-        this.chain = new ChainDisplay(this.p1Board, {
+        this.chain = new ChainDisplay(document.getElementById('rb-chain-now'), {
             token: id => this.tokens.get(id)?.el || null,
             card: id => {
                 const { name, isToken, code } = cards.get(id) || {};
                 return { name: name || 'Card', art: name ? this._resolveImageUrl(name, isToken, code) : null };
             },
             open: (e, name, id) => this._onTokenClick(e, id, name),
-            log: text => this._log(text.replace(/&/g, '&amp;').replace(/</g, '&lt;')),
+            log: text => this._log(text),
             sound: (event, detail) => {
                 if (typeof ComboSounds !== 'undefined') ComboSounds.play(event, detail);
             },
             negated: id => this._applyEffectAnimation({ id }, 'effect-negate'),
         });
-        this.chain.reserve(true);
+        this.el.classList.add('has-chains');   // keeps room for the stack
         this._placeChain();
     }
 
-    // In the free corner of player 1's board. On a phone one board is hidden at a
-    // time, so there the stack is a row under both.
+    // Beside the move's own line under the board, or on a wide full screen between
+    // the two players' life points.
     _placeChain() {
         if (!this.chain) return;
-        const phone = window.matchMedia('(max-width: 768px)').matches;
-        this.chain.place(phone ? this.p1Board.closest('.replay-board-outer') : this.p1Board);
+        const wide = this.isFullscreen && window.matchMedia('(min-width: 1181px)').matches;
+        this.chain.place(document.getElementById(wide ? 'rb-chain-side' : 'rb-chain-now'));
+    }
+
+    _isPhone() {
+        return window.matchMedia('(max-width: 760px)').matches;
     }
 
     _showChain(options) {
         if (this.chain) this.chain.show(this.chainFrames[this.currentIndex], options);
     }
 
-    // What an entry is to its chain, in the timeline
+    // What an entry is to its chain, in the move list. A chain of one link says nothing.
     _chainChip(i) {
         const frame = this.chainFrames[i];
-        if (!frame || !frame.link || !frame.as) return '';
-        if (/^\(CL/.test(this.moveLog[i].label || '')) return '';   // an analysis log's label has it
-        const what = { activate: '', cost: ' cost', effect: ' resolves' }[frame.as];
-        return `<span class="log-chain-chip is-${frame.as}">CL${frame.link}${what}</span>`;
+        if (frame && frame.link && frame.as) {
+            const what = { activate: '', cost: ' cost', effect: ' resolves' }[frame.as];
+            return `<span class="rb-chip">Link ${frame.link}${what}</span>`;
+        }
+        const step = this.moveLog[i];
+        return step.type === 'effect-activate' && step._inChain ? `<span class="rb-chip">Link ${step.chainLink}</span>` : '';
+    }
+
+    // Which activations were negated, and which are in a chain of two links or more
+    _markChains() {
+        let chain = [];
+        this.moveLog.forEach(step => {
+            if (!step.chainLink) return;
+            if (step.type === 'effect-activate') {
+                chain = chain.filter(s => s.chainLink < step.chainLink);
+                chain.push(step);
+                if (chain.length > 1) chain.forEach(s => { s._inChain = true; });
+            } else if (RB_NEGATIONS.has(step.type)) {
+                const hit = chain.find(s => s.chainLink === step.chainLink);
+                if (hit) hit._isNegated = true;
+            }
+        });
     }
 
     _populateLogList() {
         const list = document.getElementById('rb-log-list');
-        if (!list) return;
-
-        // Pre-process moveLog to flag negated chain links
-        this.moveLog.forEach((step, i) => {
-            if (step.chainLink) {
-                if (step.type === 'effect-negate' || step.type === 'effect-disabled') {
-                    // Find the activation with the same chainLink going backwards
-                    for (let j = i - 1; j >= 0; j--) {
-                        if (this.moveLog[j].chainLink === step.chainLink && this.moveLog[j].type === 'effect-activate') {
-                            this.moveLog[j]._isNegated = true;
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-
-        const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const isMarker = s => s.type === 'turn-change' || s.type === 'phase-change';
         let html = '';
         this.moveLog.forEach((step, i) => {
-            const turnStr = step.turn ? `T${step.turn}` : '';
-            
-            // Determine icon
-            let icon = '';
-            if (step.type === 'effect-negate' || step.type === 'effect-disabled') {
-                icon = '<i class="fas fa-ban" style="color: #ef4444;"></i>';
-            } else if (step.type === 'lp-damage' || step.type === 'lp-cost') {
-                icon = '<i class="fas fa-heart-broken" style="color: #ef4444;"></i>';
-            } else if (step.type === 'lp-recover') {
-                icon = '<i class="fas fa-heart" style="color: #22c55e;"></i>';
-            } else if (step.type === 'lp-update') {
-                icon = '<i class="fas fa-heartbeat" style="color: #38bdf8;"></i>';
-            } else if (step.type === 'attack') {
-                icon = '<i class="fas fa-khanda" style="color: #f97316;"></i>';
-            } else if (step.type === 'set' || step.type === 'set-monster') {
-                icon = '<i class="fas fa-moon" style="color: #7dd3fc;"></i>';
-            } else if (step.type === 'return-to-hand') {
-                icon = '<i class="fas fa-hand-paper" style="color: #67e8f9;"></i>';
-            } else if (step.type === 'position-change') {
-                icon = '<i class="fas fa-sync-alt" style="color: #a78bfa;"></i>';
-            } else if (step.type === 'stat-change') {
-                icon = '<i class="fas fa-chart-bar" style="color: #fbbf24;"></i>';
-            } else if (step.type.includes('summon')) {
-                icon = '<i class="fas fa-magic"></i>';
-            } else if (step.type.includes('draw')) {
-                icon = '<i class="fas fa-layer-group"></i>';
-            } else if (step.type.includes('phase')) {
-                icon = '<i class="fas fa-hourglass-half"></i>';
-            } else if (step.type.includes('effect')) {
-                icon = '<i class="fas fa-bolt"></i>';
-            } else {
-                icon = '<i class="fas fa-play"></i>';
+            if (step.type === 'turn-change') {
+                html += `<li class="rb-moves-turn"><b>Turn ${step.turn}</b> ${rbEscape(this.playerNames[step.player] ?? '')}</li>`;
+                return;
             }
-
-            // Styling for nested chain links
-            let extraStyle = '';
-            if (step.chainLink && step.chainLink > 1) {
-                extraStyle = `margin-left: ${(step.chainLink - 1) * 1.5}rem; border-radius: 0.25rem;`;
+            if (step.type === 'phase-change') {
+                // Most phases go by without a move
+                const next = this.moveLog[i + 1];
+                if (next && !isMarker(next)) html += `<li class="rb-moves-phase">${rbEscape(this._phaseName(step.phase))}</li>`;
+                return;
             }
-
-            // Styling for negated actions
-            let textStyle = '';
-            if (step._isNegated) {
-                textStyle = 'text-decoration: line-through; opacity: 0.5;';
-            } else if (step.type === 'effect-negate' || step.type === 'effect-disabled') {
-                textStyle = 'color: #ef4444; font-weight: 600;';
-            }
-
-            html += `<li id="rb-log-item-${i}" class="log-item" style="display:none;${extraStyle}" onclick="if(currentReplayBrowser) { if(currentReplayBrowser.isPlaying) currentReplayBrowser.togglePlay(); currentReplayBrowser._rebuildTo(${i}); currentReplayBrowser.currentIndex=${i}; }">
-                <span class="log-turn">${turnStr}</span>
-                <span class="log-icon">${icon}</span>
-                ${this._chainChip(i)}
-                <span class="log-text" style="${textStyle}">${step.label || 'Action'}</span>
-                ${step.effectText ? `<div class="log-effect-preview">${esc(step.effectText)}</div>` : ''}
-            </li>`;
+            const card = (step.actions || [])[0];
+            const link = step.chainLink > 1 ? ' is-answer' : '';
+            const stopped = step._isNegated || step.negated ? ' is-stopped' : '';
+            const icon = { 'effect-negate': 'ban', 'effect-disabled': 'ban', attack: 'sword' }[step.type];
+            const art = card && card.code
+                ? `<img src="${this._smallArt(card.code)}" alt="" loading="lazy" class="is-p${card.player === 1 ? 2 : 1}">`
+                : `<span class="rb-move-icon">${rbIcon(String(step.type).startsWith('lp-') ? 'heart' : 'right', 16)}</span>`;
+            html += `<li><button type="button" class="rb-move${link}${stopped}" data-step="${i}">
+                ${art}
+                <span class="rb-move-text">${icon ? rbIcon(icon, 14) : ''}${this._chainChip(i)}${rbEscape(this._moveText(step))}${step.effectText ? `<span class="rb-move-effect">${rbEscape(step.effectText)}</span>` : ''}</span>
+                <span class="rb-move-number">${i + 1}</span>
+            </button></li>`;
         });
         list.innerHTML = html;
+        list.addEventListener('click', e => {
+            const row = e.target.closest('.rb-move');
+            if (row) this.goTo(Number(row.dataset.step));
+        });
+        list.querySelectorAll('img').forEach(img => img.addEventListener('error', () => { img.src = RB_CARD_BACK; }, { once: true }));
+    }
+
+    // A card's picture at list size
+    _smallArt(code) {
+        const url = this._meta(code)?.ygoImageUrl || `https://images.ygoprodeck.com/images/cards/${code}.jpg`;
+        return url.replace('/images/cards/', '/images/cards_small/');
+    }
+
+    _phaseName(phase) {
+        return REPLAY_PHASES.find(p => p.id === phase)?.name || '';
+    }
+
+    // What a step says. v2 logs come with their labels escaped for HTML.
+    _moveText(step) {
+        if (step.type === 'turn-change') {
+            const name = this.playerNames[step.player];
+            return name ? `Turn ${step.turn} begins: ${name}` : `Turn ${step.turn} begins`;
+        }
+        if (step.type === 'phase-change') return this._phaseName(step.phase);
+        const label = String(step.label || 'Move')
+            .replace(/^\(CL \d+\)\s*/, '')
+            .replace(/ changes to DEF position$/, ' changes to Defense Position')
+            .replace(/ changes to ATK position$/, ' changes to Attack Position');
+        return this.stableIds ? rbUnescape(label) : label;
     }
 
     _wireControls() {
-        document.getElementById('rb-prev-turn').onclick = () => this._prevTurn();
-        document.getElementById('rb-prev-step').onclick = () => this.prevStep();
-        document.getElementById('rb-play').onclick    = () => this.togglePlay();
-        document.getElementById('rb-next-step').onclick = () => this.nextStep();
-        document.getElementById('rb-next-turn').onclick = () => this._nextTurn();
+        const on = (id, run) => { document.getElementById(id).onclick = run; };
+        on('rb-prev-turn', () => this._prevTurn());
+        on('rb-prev-step', () => this.prevStep());
+        on('rb-play', () => this.togglePlay());
+        on('rb-next-step', () => this.nextStep());
+        on('rb-next-turn', () => this._nextTurn());
         document.getElementById('rb-speed').oninput = (e) => {
             this.speed = 2800 - parseInt(e.target.value); // fuller bar = faster (shorter delay)
             if (this.isPlaying) {
@@ -641,25 +679,70 @@ class ReplayBrowser {
                 this.playInterval = setInterval(() => this._autoStep(), this.speed);
             }
         };
-        document.getElementById('rb-sound').onclick = () => {
-            if (typeof ComboSounds === 'undefined') return;
-            ComboSounds.toggleMute();
+        this.el.querySelectorAll('[data-action]').forEach(button => {
+            button.onclick = () => this.actions[Number(button.dataset.action)].run();
+        });
+
+        const showOn = (id, enabled, icon, name) => {
+            const button = document.getElementById(id);
+            if (!button) return;
+            button.innerHTML = rbIcon(icon);
+            button.classList.toggle('is-off', !enabled);
+            button.setAttribute('aria-pressed', String(enabled));
+            button.title = `${name} ${enabled ? 'on' : 'off'}`;
         };
-        const showMuted = muted => {
-            const btn = document.getElementById('rb-sound');
-            if (!btn) return;
-            btn.innerHTML = muted ? '<i class="fas fa-volume-mute"></i>' : '<i class="fas fa-volume-up"></i>';
-            btn.title = muted ? 'Sound Off' : 'Sound On';
-            btn.classList.toggle('sound-muted', muted);
-        };
-        document.addEventListener('combo-sounds:mute', e => showMuted(e.detail.muted));
-        if (typeof ComboSounds !== 'undefined' && ComboSounds.isMuted) showMuted(true);
-        document.getElementById('rb-music').onclick = () => {
+        const showMuted = muted => showOn('rb-sound', !muted, muted ? 'muted' : 'sound', 'Sound');
+        on('rb-sound', () => { if (typeof ComboSounds !== 'undefined') ComboSounds.toggleMute(); });
+        document.addEventListener('combo-sounds:mute', e => showMuted(e.detail.muted), { signal: this._listeners.signal });
+        showMuted(typeof ComboSounds !== 'undefined' && !!ComboSounds.isMuted);
+
+        showOn('rb-music', this._musicEnabled(), 'music', 'Music');
+        on('rb-music', () => {
             const enabled = !this._musicEnabled();
             try { localStorage.setItem('rb-music', enabled ? 'on' : 'off'); } catch (e) {}
-            document.getElementById('rb-music').classList.toggle('sound-muted', !enabled);
+            showOn('rb-music', enabled, 'music', 'Music');
             this._syncMusic();
-        };
+        });
+    }
+
+    /* ------------------------------------------------------------------
+       The tabs beside the full-screen board. On a phone they're along the
+       bottom, and an open one covers the board until it's pressed again.
+       ------------------------------------------------------------------ */
+
+    _wireTabs() {
+        this.el.querySelector('.rb-tabs').addEventListener('click', e => {
+            const id = e.target.closest('button')?.dataset.tab;
+            if (id) this._openTab(this._isPhone() && id === this._tab ? null : id);
+        });
+        this._openTab('moves');
+    }
+
+    _openTab(id) {
+        this._tab = id;
+        document.getElementById('rb-side').classList.toggle('is-open', !!id);
+        this.el.querySelectorAll('.rb-tabs button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tab === id)));
+        this.el.querySelectorAll('.rb-panel').forEach(p => { p.hidden = p.id !== `rb-panel-${id}`; });
+        const panel = this.panels.find(p => p.id === id);
+        if (panel && !panel.drawn) {
+            panel.drawn = true;
+            panel.render(document.getElementById(`rb-panel-${id}`));
+        }
+        if (id === 'moves') this._followMove(true);
+    }
+
+    // Keep the current move in view, without scrolling the page. A move that's far off
+    // comes to the middle at once, one that's near scrolls into view.
+    _followMove(centre = false) {
+        const box = document.getElementById('rb-panels');
+        const row = box && box.querySelector('.rb-move.is-now');
+        if (!row || !box.clientHeight || this._tab !== 'moves') return;
+        const top = row.getBoundingClientRect().top - box.getBoundingClientRect().top;
+        const below = top + row.offsetHeight - box.clientHeight;
+        const isFar = Math.max(-top, below) > box.clientHeight / 2;
+        if (centre || isFar) box.scrollTop += top - box.clientHeight / 2 + row.offsetHeight / 2;
+        else if (top < 60) box.scrollBy({ top: top - 60, behavior: 'smooth' });
+        else if (below > -60) box.scrollBy({ top: below + 60, behavior: 'smooth' });
     }
 
     // Background music preference — on by default, remembered per browser
@@ -677,13 +760,19 @@ class ReplayBrowser {
 
     _setupResizeObserver() {
         if (!window.ResizeObserver) return;
-        let t;
-        this.resizeObserver = new ResizeObserver(() => {
-            clearTimeout(t);
-            t = setTimeout(() => { this._placeChain(); this._repositionAll(); }, 150);   // re-measures
-        });
-        if (this.p1Board) this.resizeObserver.observe(this.p1Board);
-        if (this.p2Board) this.resizeObserver.observe(this.p2Board);
+        this.resizeObserver = new ResizeObserver(() => requestAnimationFrame(() => { if (!this._destroyed) this._relayout(); }));
+        this.resizeObserver.observe(this.mat);
+    }
+
+    // The board has another size or place: put every card where it belongs now, without
+    // it travelling there
+    _relayout() {
+        this._placeChain();
+        this.mat.classList.add('is-resizing');
+        this._repositionAll();
+        this._drawArrow();
+        void this.mat.offsetWidth;
+        this.mat.classList.remove('is-resizing');
     }
 
     _zoneElId(player, zoneName) {
@@ -691,14 +780,6 @@ class ReplayBrowser {
         const short = ZONE_MAP[zoneName];
         if (!short) return null;
         return `rb-${p}-${short}`;
-    }
-
-    _tokenLayer(player) {
-        return player === 0 ? this.p1TokenLayer : this.p2TokenLayer;
-    }
-
-    _board(player) {
-        return player === 0 ? this.p1Board : this.p2Board;
     }
 
     // Tokens are never in the public card database (their name is always the generic
@@ -802,7 +883,7 @@ class ReplayBrowser {
     }
 
     // Link arrows belong to the card, so they live inside the token and rotate
-    // with it — on P2's mirrored half they correctly point the other way.
+    // with it — on P2's side of the field they correctly point the other way.
     _renderLinkArrows(t) {
         const meta = this._meta(t.code);
         const markers = meta && meta.linkmarkers;
@@ -875,6 +956,7 @@ class ReplayBrowser {
     _refreshAllStats() {
         this.tokens.forEach(t => {
             this._applyCardType(t.el, t.code);
+            this._turnInPile(t);   // which cards are Pendulum Monsters is only known now
             this._updateStats(t);
         });
         // Card names in an open pile viewer resolve from the same metadata.
@@ -905,7 +987,7 @@ class ReplayBrowser {
     _zoneContents(player, short) {
         const zoneElId = `rb-${player === 0 ? 'p1' : 'p2'}-${short}`;
 
-        if (short === 'gy' || short === 'banish') {
+        if (short === 'gy' || short === 'banish' || short === 'hand') {
             const out = [];
             this.tokens.forEach(t => {
                 // Materials sit on top of their host, not in the pile.
@@ -949,20 +1031,24 @@ class ReplayBrowser {
                 const zone = document.getElementById(`rb-${p}-${short}`);
                 if (!zone) return;
 
-                const contents = this._zoneContents(player, short);
-                if (contents === null) {
-                    // No decklist supplied — better to show nothing than a wrong number.
-                    zone.removeAttribute('data-count');
-                    zone.classList.remove('rb-stacked', 'rb-browsable');
-                    return;
-                }
-
-                const n = contents.length;
-                if (n > 0) zone.setAttribute('data-count', n);
-                else zone.removeAttribute('data-count');
-                zone.classList.toggle('rb-stacked', n > 0);
-                zone.classList.toggle('rb-browsable', n > 0);
+                // Without a decklist it's better to show no number than a wrong one
+                const n = this._zoneContents(player, short)?.length ?? null;
+                zone.querySelector('b').textContent = n || '';
+                zone.classList.toggle('has-cards', n !== 0);
             });
+
+            let hand = [], onField = 0;
+            this.tokens.forEach(t => {
+                if (t.player !== player || !t.zone || t.overlayOf) return;
+                if (t.zone.endsWith('-hand')) hand.push(t.name || this._nameForCode(t.code));
+                else if (/-(m[1-5]|s[1-5]|field|em-left|em-right)$/.test(t.zone)) onField++;
+            });
+            // The compact panel doesn't draw the hands, so it names a last card
+            const inHand = document.getElementById(`rb-${p}-inhand`);
+            inHand.textContent = hand.length === 1 && hand[0] && !this.isFullscreen ? `${hand[0]} in hand` : `${hand.length} in hand`;
+            inHand.disabled = !hand.length;
+            document.getElementById(`rb-${p}-onfield`).textContent = `, ${onField} on the field`;
+            document.getElementById(`rb-${p}-total`).textContent = hand.length + onField;
         });
 
         if (this._openZoneView) this._renderZoneView(this._openZoneView.player, this._openZoneView.short);
@@ -974,12 +1060,9 @@ class ReplayBrowser {
             ['gy', 'banish', 'deck', 'extra'].forEach(short => {
                 const zone = document.getElementById(`rb-${p}-${short}`);
                 if (!zone) return;
-                zone.addEventListener('click', (e) => {
-                    // Clicks that land on a card token are the token's business.
-                    if (e.target.closest('.card-token')) return;
-                    this._toggleZoneView(player, short);
-                });
+                zone.addEventListener('click', () => this._toggleZoneView(player, short));
             });
+            document.getElementById(`rb-${p}-inhand`).onclick = () => this._toggleZoneView(player, 'hand');
         });
 
         const closeBtn = document.getElementById('rb-zoneview-close');
@@ -999,7 +1082,7 @@ class ReplayBrowser {
     _closeZoneView() {
         this._openZoneView = null;
         const panel = document.getElementById('rb-zoneview');
-        if (panel) panel.classList.remove('open');
+        if (panel) panel.hidden = true;
     }
 
     _renderZoneView(player, short) {
@@ -1011,8 +1094,8 @@ class ReplayBrowser {
         const contents = this._zoneContents(player, short);
         if (contents === null) { this._closeZoneView(); return; }
 
-        const LABELS = { gy: 'Graveyard', banish: 'Banished', deck: 'Deck', extra: 'Extra Deck' };
-        titleEl.textContent = `${this.playerNames[player]} · ${LABELS[short]} (${contents.length})`;
+        const LABELS = { gy: 'Graveyard', banish: 'Banished', deck: 'Deck', extra: 'Extra Deck', hand: 'Hand' };
+        titleEl.textContent = `${this.playerNames[player]}: ${LABELS[short]}, ${contents.length} ${contents.length === 1 ? 'card' : 'cards'}`;
 
         if (!contents.length) {
             listEl.innerHTML = '<li class="rb-zoneview-empty">Empty</li>';
@@ -1024,10 +1107,10 @@ class ReplayBrowser {
                 : [...contents].reverse();   // GY/banish: most recent on top
 
             listEl.innerHTML = rows.map(c => `
-                <li class="rb-zoneview-item" data-name="${(c.name || '').replace(/"/g, '&quot;')}">
-                    <img src="https://images.ygoprodeck.com/images/cards_small/${c.code}.jpg" alt="" loading="lazy">
-                    <span>${c.name || `#${c.code}`}</span>
-                </li>`).join('');
+                <li><button type="button" class="rb-zoneview-item" data-name="${rbEscape(c.name || '')}">
+                    <img src="${this._smallArt(c.code)}" alt="" loading="lazy" onerror="this.onerror=null;this.src='${RB_CARD_BACK}'">
+                    <span>${rbEscape(c.name || `#${c.code}`)}</span>
+                </button></li>`).join('');
 
             listEl.querySelectorAll('.rb-zoneview-item').forEach(li => {
                 li.addEventListener('click', (e) => {
@@ -1037,7 +1120,7 @@ class ReplayBrowser {
             });
         }
 
-        panel.classList.add('open');
+        panel.hidden = false;
     }
 
     // Face-down <-> face-up used to be a hard background-image swap. Turning the
@@ -1091,6 +1174,36 @@ class ReplayBrowser {
         }, 130);
     }
 
+    _turnFaceDown(t) {
+        if (t.faceDown) return;
+        t.faceDown = t.el._faceDown = true;
+        this._flip(t, () => {
+            // It can be face-up again by the time the flip is halfway
+            if (t.faceDown) t.el.style.backgroundImage = `url('${RB_CARD_BACK}')`;
+        });
+        this._updateStats(t);   // face-down cards show no stats
+    }
+
+    _turnFaceUp(t, name = t.name) {
+        if (!t.faceDown) return;
+        t.faceDown = t.el._faceDown = false;
+        t.el.classList.remove('card-facedown-defense');
+        const wasSilent = this._silent;
+        this._resolveImageUrl(name, t.isToken, t.code).then(url => {
+            if (url) this._flip(t, () => this._applyArt(t.el.getAttribute('data-rb-id'), url), wasSilent);
+        });
+        this._updateStats(t);
+    }
+
+    // A card put back in the Deck or the Extra Deck shows its back, like the rest of the
+    // pile. Only Pendulum Monsters lie face-up in the Extra Deck.
+    _turnInPile(t) {
+        if (!/-(deck|extra)$/.test(t.zone || '')) return;
+        const type = (this._meta(t.code) || {}).type || '';
+        if (t.zone.endsWith('-extra') && /Pendulum/i.test(type)) this._turnFaceUp(t);
+        else this._turnFaceDown(t);
+    }
+
     _ensureToken(action) {
         const { id, code, name, from, isToken } = action;
         // A new token starts where the card was, which is on another board than
@@ -1101,26 +1214,10 @@ class ReplayBrowser {
         if (this.tokens.has(id)) {
             const t = this.tokens.get(id);
             const isSetAction = action._stepType === 'set' || action._stepType === 'set-monster';
-            if (t.faceDown && !isSetAction) {
-                // Card was face-down and is now being revealed — load the real image
-                t.faceDown = false;
-                t.el._faceDown = false;
-                t.el.classList.remove('card-facedown-defense');
-                const wasSilent = this._silent;
-                this._resolveImageUrl(name, t.isToken, t.code).then(url => {
-                    if (url) this._flip(t, () => this._applyArt(id, url), wasSilent);
-                });
-                this._updateStats(t);   // face-down cards show no stats
-            } else if (!t.faceDown && isSetAction) {
-                // Card is being set face-down — revert to card back
-                t.faceDown = true;
-                t.el._faceDown = true;
-                this._flip(t, () => {
-                    t.el.style.backgroundImage = "url('https://images.ygoprodeck.com/images/cards/back_high.jpg')";
-                });
-                if (action._stepType === 'set-monster') t.el.classList.add('card-facedown-defense');
-                this._updateStats(t);   // hides the readout while it's face-down
-            }
+            if (isSetAction) this._turnFaceDown(t);
+            else this._turnFaceUp(t, name);
+            // Also when it was face-down already, as a card coming from the Deck is
+            if (action._stepType === 'set-monster') t.el.classList.add('card-facedown-defense');
             if (code && t.code !== code) {
                 // Backend reused this ID for a different card.
                 // Remove any hand ghost that was separately tracking the new card code —
@@ -1166,6 +1263,7 @@ class ReplayBrowser {
                         t.isToken = !!isToken;
                         this._applyCardType(t.el, t.code);
                         this._resolveImageUrl(name, t.isToken, t.code).then(url => this._applyArt(id, url));
+                        this._ensureToken(action);   // known by this id now: turns it over if need be
                         return;
                     }
                 }
@@ -1174,9 +1272,6 @@ class ReplayBrowser {
 
         const zoneElId = this._zoneElId(player, from);
         if (!zoneElId) return;
-
-        const layer = this._tokenLayer(player);
-        if (!layer) return;
 
         const el = document.createElement('div');
         el.className = 'card-token ctype-monster';   // corrected by _applyCardType below
@@ -1192,7 +1287,7 @@ class ReplayBrowser {
         el._faceDown = isFaceDown;
         if (action._stepType === 'set-monster') el.classList.add('card-facedown-defense');
 
-        layer.appendChild(el);
+        this.tokenLayer.appendChild(el);
         this.tokens.set(id, {
             el, player, zone: zoneElId,
             owner: action.owner ?? player,
@@ -1209,7 +1304,7 @@ class ReplayBrowser {
             def: null,
         });
 
-        this._positionToken(el, player, zoneElId);
+        this._positionToken(el, zoneElId);
 
         requestAnimationFrame(() => requestAnimationFrame(() => {
             el.style.transition = TOKEN_TRANSITION;
@@ -1252,6 +1347,7 @@ class ReplayBrowser {
     }
 
     _applyAction(action) {
+        if (action.still) return;
         const { id, player, to } = action;
         this._ensureToken(action);
 
@@ -1271,12 +1367,17 @@ class ReplayBrowser {
 
         const toElId = this._zoneElId(player, to);
         if (!toElId) {
-            // Genuinely unknown zone — hide the token rather than leaving a ghost
+            // Genuinely unknown zone — hide the token rather than leaving a ghost. It's no
+            // longer in its old zone either, or a new Token there would be taken for it.
             t.el.style.opacity = '0';
             t.el.style.pointerEvents = 'none';
+            t.zone = null;
+            t.el.removeAttribute('data-zone');
             return;
         }
 
+        t.el.style.opacity = '';
+        t.el.style.pointerEvents = 'auto';
         t.zone = toElId;
         t.el.setAttribute('data-zone', toElId);
         // Orientation is entirely CSS's job (--tk-rot), so all this has to do is
@@ -1285,16 +1386,20 @@ class ReplayBrowser {
 
         // Cards leaving the field return to vertical — strip any defense rotation classes.
         const isOffField = toElId.includes('-gy') || toElId.includes('-banish') ||
-                           toElId.includes('-deck') || toElId.includes('-hand');
+                           toElId.includes('-deck') || toElId.includes('-extra') ||
+                           toElId.includes('-hand');
         if (isOffField) {
             t.el.classList.remove('card-defense-pos');
             t.el.classList.remove('card-facedown-defense');
         }
+        this._turnInPile(t);
 
         // Apply defense position class if action carries position info.
         // 'def' = face-up defense, 'set' = face-down defense (already handled by card-facedown-defense).
         // Removing the class for 'atk' covers position-change DEF→ATK.
-        if (action.position === 'def') {
+        if (isOffField) {
+            // Only cards on the field have a battle position
+        } else if (action.position === 'def') {
             t.el.classList.add('card-defense-pos');
             t.el.classList.remove('card-facedown-defense');
         } else if (action.position === 'atk') {
@@ -1303,7 +1408,7 @@ class ReplayBrowser {
         }
         // 'set' and undefined leave rotation to the facedown/CSS rules already in place
 
-        this._positionToken(t.el, player, toElId);
+        this._positionToken(t.el, toElId);
         this._updateStats(t);
 
         // Materials ride along with their host. If the host just left the field,
@@ -1318,16 +1423,10 @@ class ReplayBrowser {
         if (/-(m[1-5]|em-(left|right))$/.test(toElId)) this._lastSummonedId = id;
     }
 
-    // A control change: each board half has its own token layer, so the card's
-    // element moves over, and its Xyz Materials with it.
+    // A control change: the card's Xyz Materials go over with it.
     _changeSide(t, player) {
-        const layer = this._tokenLayer(player);
-        if (!layer) return;
         const id = t.el.getAttribute('data-rb-id');
-        [t, ...(id ? this._materialsOf(id) : [])].forEach(card => {
-            layer.appendChild(card.el);
-            card.player = player;
-        });
+        [t, ...(id ? this._materialsOf(id) : [])].forEach(card => { card.player = player; });
     }
 
     /* ------------------------------------------------------------------
@@ -1349,9 +1448,12 @@ class ReplayBrowser {
             t.el.style.pointerEvents = 'none';
             return;
         }
+        const before = t.overlayOf;
         t.overlayOf = resolved;
         t.el.classList.add('rb-material');
         this._reflowMaterials(resolved);
+        // Ranked up: the old host gave this material away, so its count drops
+        if (before && before !== resolved) this._reflowMaterials(before);
     }
 
     _detachMaterial(t) {
@@ -1372,7 +1474,7 @@ class ReplayBrowser {
             t.el._overlayIndex = i;
             t.zone = host.zone;
             t.el.setAttribute('data-zone', host.zone);
-            this._positionToken(t.el, t.player, host.zone);
+            this._positionToken(t.el, host.zone);
             this._updateStats(t);   // drops the stat bar now that it's a material
         });
 
@@ -1386,23 +1488,22 @@ class ReplayBrowser {
             const gy = `rb-${t.player === 0 ? 'p1' : 'p2'}-gy`;
             t.zone = gy;
             t.el.setAttribute('data-zone', gy);
-            this._positionToken(t.el, t.player, gy);
+            this._positionToken(t.el, gy);
             this._updateStats(t);
         });
     }
 
-    _positionToken(el, player, zoneElId) {
-        const g = this._zoneGeom(player, zoneElId);
+    _positionToken(el, zoneElId) {
+        const g = this._zoneGeom(zoneElId);
         if (!g) return;
 
-        const w = g.cw;
-        const h = g.ch;
+        const onSide = zoneElId.endsWith('-banish') || el.classList.contains('card-defense-pos') || el.classList.contains('card-facedown-defense');
+        const { w, h } = this._geom.card[onSide ? 'side' : 'up'];
         el.style.width  = `${w}px`;
         el.style.height = `${h}px`;
 
         if (zoneElId.endsWith('-hand')) {
-            const layer = this._tokenLayer(player);
-            const handTokens = layer ? Array.from(layer.children).filter(c => c.getAttribute('data-zone') === zoneElId) : [];
+            const handTokens = Array.from(this.tokenLayer.children).filter(c => c.getAttribute('data-zone') === zoneElId);
             const idx = handTokens.indexOf(el);
             const total = handTokens.length;
             const gap = 5;
@@ -1420,8 +1521,11 @@ class ReplayBrowser {
 
             const spread = total > 0 ? (total - 1) * step + w : 0;
             const startX = (g.width - spread) / 2;
+            // A hand can be lower than a card: it then shows the part nearest the field
+            const spare = g.height - h;
+            const top = spare >= 0 ? spare / 2 : zoneElId.startsWith('rb-p2-') ? spare : 0;
             el.style.left = (g.left + startX + idx * step) + 'px';
-            el.style.top  = (g.top + (g.height - h) / 2) + 'px';
+            el.style.top  = (g.top + top) + 'px';
             // Overlapping cards need a defined stacking order or they interleave
             // unpredictably; later cards sit on top of earlier ones.
             el.style.zIndex = String(10 + idx);
@@ -1456,9 +1560,8 @@ class ReplayBrowser {
     }
 
     _repositionAll() {
-        this._invalidateGeometry();
-        this._measureGeometry();
-        this.tokens.forEach(({ el, player, zone }) => this._positionToken(el, player, zone));
+        this._geom = null;
+        this.tokens.forEach(({ el, zone }) => { if (zone) this._positionToken(el, zone); });
     }
 
     // After a step only the zones it touched need re-laying out — the hand has to
@@ -1466,8 +1569,8 @@ class ReplayBrowser {
     // where it belongs, so don't walk the whole board.
     _repositionZones(zoneIds) {
         if (!zoneIds || !zoneIds.size) return;
-        this.tokens.forEach(({ el, player, zone }) => {
-            if (zoneIds.has(zone)) this._positionToken(el, player, zone);
+        this.tokens.forEach(({ el, zone }) => {
+            if (zoneIds.has(zone)) this._positionToken(el, zone);
         });
     }
 
@@ -1475,6 +1578,7 @@ class ReplayBrowser {
     _zonesTouchedBy(step) {
         const out = new Set();
         (step?.actions || []).forEach(a => {
+            if (a.still) return;
             const from = this._zoneElId(a.fromPlayer ?? a.player, a.from);
             const to = this._zoneElId(a.player, a.to);
             if (from) out.add(from);
@@ -1552,17 +1656,22 @@ class ReplayBrowser {
         setTimeout(() => floatEl.remove(), 1500);
     }
 
+    // The amount in an lp-* entry's label: "pays 800 LP", "takes 800 damage",
+    // "'s LP becomes 7700". It's always the last number; a player's name can hold others.
+    _lpAmount(step) {
+        const m = /(\d+)\D*$/.exec(step.label || '');
+        return m ? parseInt(m[1], 10) : null;
+    }
+
     _updateLifePoints() {
-        let p1LP = 8000;
-        let p2LP = 8000;
-        
+        let [p1LP, p2LP] = this.startLP;
+
         for (let i = 0; i <= this.currentIndex; i++) {
             const step = this.moveLog[i];
             if (!step) continue;
             if (step.type && step.type.startsWith('lp-')) {
-                const amountMatch = step.label.match(/(\d+)\s*LP/i);
-                const amount = amountMatch ? parseInt(amountMatch[1], 10) : 0;
-                if (isNaN(amount)) continue; // Skip malformed labels
+                const amount = this._lpAmount(step);
+                if (amount === null) continue; // Skip malformed labels
                 if (step.type === 'lp-damage' || step.type === 'lp-cost') {
                     if (step.player === 0) p1LP = Math.max(0, p1LP - amount);
                     else p2LP = Math.max(0, p2LP - amount);
@@ -1570,29 +1679,19 @@ class ReplayBrowser {
                     if (step.player === 0) p1LP += amount;
                     else p2LP += amount;
                 } else if (step.type === 'lp-update') {
-                    if (amount > 0) { // Only apply if we got a real number
-                        if (step.player === 0) p1LP = amount;
-                        else p2LP = amount;
-                    }
+                    if (step.player === 0) p1LP = amount;
+                    else p2LP = amount;
                 }
             }
         }
         
-        const p1El = document.getElementById('rb-p1-lp');
-        const p2El = document.getElementById('rb-p2-lp');
-        if (p1El) p1El.textContent = `${p1LP} LP`;
-        if (p2El) p2El.textContent = `${p2LP} LP`;
+        document.getElementById('rb-p1-lp').textContent = p1LP.toLocaleString('en-US');
+        document.getElementById('rb-p2-lp').textContent = p2LP.toLocaleString('en-US');
     }
 
     _showFloatingText(player, text, type) {
-        const stripId = player === 0 ? '.p1-strip' : '.p2-strip';
-        const strip = document.querySelector(stripId);
+        const strip = document.getElementById(`rb-p${player + 1}-lpline`);
         if (!strip) return;
-        
-        // Ensure strip is positioned relative for the floating text
-        if (getComputedStyle(strip).position === 'static') {
-            strip.style.position = 'relative';
-        }
 
         const floatEl = document.createElement('div');
         floatEl.className = `floating-lp ${type}`;
@@ -1605,8 +1704,18 @@ class ReplayBrowser {
     // Lunge the attacker toward its target. The motion goes through --tk-fx so it
     // composes with the card's rotation instead of replacing it — writing
     // el.style.transform here would snap a P2 monster (or a defense-position one)
-    // upright for the duration of the attack.
-    _lunge(token, fx, holdMs) {
+    // upright for the duration of the attack. dx/dy are screen pixels: --tk-fx applies
+    // inside the card's rotation, so they are turned back by it first. Without that a
+    // P2 card, drawn upside-down, lunges away from its target.
+    _lunge(token, dx, dy, holdMs) {
+        // A summon or activation animation still playing drives --tk-fx too, and would win
+        token.el.classList.remove(...[...token.el.classList].filter(c => /-(summoning|activating|negating)$/.test(c)));
+
+        const rot = (parseFloat(getComputedStyle(token.el).getPropertyValue('--tk-rot')) || 0) * Math.PI / 180;
+        const x = dx * Math.cos(rot) + dy * Math.sin(rot);
+        const y = dy * Math.cos(rot) - dx * Math.sin(rot);
+        const fx = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) scale(1.15)`;
+
         token.el.style.transition = '--tk-fx 0.15s ease-in';
         token.el.style.setProperty('--tk-fx', fx);
         token.el.style.zIndex = '50';
@@ -1628,23 +1737,22 @@ class ReplayBrowser {
         const attacker = this.tokens.get(actions[0].id);
         if (!attacker) return;
 
-        if (actions.length === 1) {
-            // Direct attack - bump forward towards opponent side
+        const defender = actions[1] && this.tokens.get(actions[1].id);
+        if (!defender) {   // a direct attack
+            // Bump forward towards opponent side
             const bumpDir = actions[0].player === 0 ? -30 : 30; // p1 attacks up (-), p2 attacks down (+)
-            this._lunge(attacker, `translateY(${bumpDir}px) scale(1.15)`, 300);
-        } else if (actions.length === 2) {
+            this._lunge(attacker, 0, bumpDir, 300);
+        } else {
             // Attack on monster
-            const defender = this.tokens.get(actions[1].id);
-            if (!defender) return;
-
             // Calculate vector between attacker and defender
             const aRect = attacker.el.getBoundingClientRect();
             const dRect = defender.el.getBoundingClientRect();
 
-            const dX = (dRect.left - aRect.left) * 0.4;
-            const dY = (dRect.top - aRect.top) * 0.4;
+            // Centre to centre: a defense-position card's box is wider than it is tall
+            const dX = (dRect.left + dRect.width / 2 - aRect.left - aRect.width / 2) * 0.4;
+            const dY = (dRect.top + dRect.height / 2 - aRect.top - aRect.height / 2) * 0.4;
 
-            this._lunge(attacker, `translate(${dX}px, ${dY}px) scale(1.15)`, 150);
+            this._lunge(attacker, dX, dY, 150);
 
             setTimeout(() => {
                 defender.el.classList.add('impact-shake');
@@ -1653,22 +1761,42 @@ class ReplayBrowser {
         }
     }
 
+    // Who attacks what, for as long as the board is at the attack. A direct attack
+    // points at the other player's edge of the field.
+    _drawArrow() {
+        const svg = document.getElementById('rb-arrow');
+        svg.innerHTML = '';
+        const step = this.moveLog[this.currentIndex];
+        if (!step || step.type !== 'attack') return;
+        const [by, target] = step.actions || [];
+        const attacker = by && this.tokens.get(by.id);
+        const from = attacker && attacker.zone && this._zoneGeom(attacker.zone);
+        if (!from) return;
+        const defender = target && this.tokens.get(target.id);
+        const to = defender && defender.zone && this._zoneGeom(defender.zone);
+
+        const centre = g => ({ x: g.left + g.width / 2, y: g.top + g.height / 2 });
+        const a = centre(from);
+        const edge = this._zoneGeom(`rb-p${attacker.player === 0 ? 2 : 1}-s3`);
+        const b = to ? centre(to) : { x: a.x, y: attacker.player === 0 ? edge.top + 4 : edge.top + edge.height - 4 };
+        const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        const [ux, uy] = [(b.x - a.x) / length, (b.y - a.y) / length];
+        const half = this._geom.card.up.h / 2;
+        const at = (p, d) => ({ x: p.x + ux * d, y: p.y + uy * d });
+        const start = at(a, half * 0.7);
+        const tip = at(b, to ? -half * 0.55 : 0);
+        const neck = at(tip, -14);
+        const side = d => `${(neck.x - uy * d).toFixed(1)} ${(neck.y + ux * d).toFixed(1)}`;
+        svg.innerHTML = `<path class="rb-arrow-line" d="M${start.x.toFixed(1)} ${start.y.toFixed(1)}L${neck.x.toFixed(1)} ${neck.y.toFixed(1)}"/>`
+            + `<path class="rb-arrow-head" d="M${side(11)}L${tip.x.toFixed(1)} ${tip.y.toFixed(1)}L${side(-11)}Z"/>`;
+    }
+
     _applyStep(step, silent = false) {
-        const { type, turn, phase, label, effectText, actions } = step;
+        const { type, turn, phase, actions } = step;
         const chained = !silent && !!this.chain && !!this.chainFrames[this.currentIndex];
         // _ensureToken sits several frames deep and needs to know not to play a
         // flip animation per card while the user is scrubbing the timeline.
         this._silent = silent;
-
-        // Auto-follow the board of whichever player this step belongs to,
-        // so the mobile single-board view doesn't need a manual tap to see
-        // what's actually happening. Skipped once the user has manually
-        // picked a side and this step doesn't say otherwise.
-        const stepPlayer = step.player ?? actions?.[0]?.player;
-        if ((stepPlayer === 0 || stepPlayer === 1) && stepPlayer !== this._mobileActivePlayer) {
-            this._mobileActivePlayer = stepPlayer;
-            if (this._showMobilePlayer) this._showMobilePlayer(stepPlayer === 1);
-        }
 
         // Only turn-change steps say whose turn it is; other steps' player is
         // the card's controller, which can be the non-turn player.
@@ -1676,28 +1804,18 @@ class ReplayBrowser {
             this._turnPlayer = step.player;
         }
 
-        if (turn !== undefined) {
-            this._updateTurnIndicator(turn, phase);
+        if (turn !== undefined) this._updateTurnIndicator(turn, phase);
 
-            if (typeof updateChartHighlight === 'function') {
-                updateChartHighlight(turn, phase);
-            }
-        }
-
-        if (!silent && label) this._log(label);
-        if (!silent && type === 'effect-activate' && effectText) {
-            const cardName = actions?.[0]?.name ?? '';
-            this._showLastEffect(cardName, effectText);
-        }
+        if (!silent) this._log(this._moveText(step));
 
         // Update Life Points based on the timeline position
         this._updateLifePoints();
         
         if (!silent && type.startsWith('lp-')) {
-            const amountMatch = label.match(/(\d+)\s*LP/i);
-            const amount = amountMatch ? parseInt(amountMatch[1], 10) : 0;
+            const amount = this._lpAmount(step);
             let floatText = '';
-            if (type === 'lp-damage' || type === 'lp-cost') floatText = `-${amount}`;
+            if (amount === null) floatText = '';
+            else if (type === 'lp-damage' || type === 'lp-cost') floatText = `-${amount}`;
             else if (type === 'lp-recover') floatText = `+${amount}`;
             else if (type === 'lp-update') floatText = `${amount}`;
             
@@ -1760,96 +1878,48 @@ class ReplayBrowser {
     _updateTurnIndicator(turn, phase) {
         const started = turn > 0;
         const player = started ? this._turnPlayer : null;
-        const current = started ? REPLAY_PHASES.findIndex(p => p.id === phase) : -1;
+        const phaseName = this._phaseName(phase);
 
-        // Player colors on the strips, toggle buttons and phase bar key off this attribute.
-        const dashboard = document.querySelector('.replay-dashboard');
-        if (dashboard) {
-            if (player === 0 || player === 1) dashboard.dataset.turnPlayer = player;
-            else delete dashboard.dataset.turnPlayer;
-        }
-
-        const owner = document.getElementById('rb-turn-owner');
-        if (owner) {
-            owner.textContent = !started ? 'Pre-game'
-                : (player === 0 || player === 1) ? `Turn ${turn} · ${this.playerNames[player]}`
-                : `Turn ${turn}`;
-        }
-
-        document.querySelectorAll('#rb-phase-track .rb-phase').forEach((el, i) => {
-            el.classList.toggle('done', i < current);
-            el.classList.toggle('current', i === current);
+        document.getElementById('rb-turn-label').textContent = !started ? 'Opening hands'
+            : phaseName ? `Turn ${turn}, ${phaseName}` : `Turn ${turn}`;
+        [0, 1].forEach(p => {
+            const badge = document.getElementById(`rb-p${p + 1}-badge`);
+            badge.hidden = p !== player;
+            badge.textContent = phaseName || 'Their turn';
         });
-
-        const turnEl = document.getElementById('rb-turn-label');
-        if (turnEl) {
-            turnEl.textContent = started
-                ? `Turn ${turn} · ${REPLAY_PHASES[current]?.short ?? phase ?? ''}`
-                : 'Turn —';
-        }
     }
 
     _log(text) {
-        const el = document.getElementById('rb-log');
-        if (el) el.innerHTML = `<span class="rb-log-label">${text}</span>`;
+        document.getElementById('rb-log').textContent = text;
     }
 
-    _showLastEffect(cardName, effectText) {
-        this._lastEffectName = cardName;
-        this._lastEffectDesc = effectText;
-        const panel = document.getElementById('rb-last-effect');
-        const nameEl = document.getElementById('rb-last-effect-name');
-        const textEl = document.getElementById('rb-last-effect-text');
-        if (!panel || !nameEl || !textEl) return;
-        const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        nameEl.textContent = cardName;
-        textEl.innerHTML = esc(effectText);
-        panel.style.display = '';
-    }
-
-    _clearLastEffect() {
-        this._lastEffectName = null;
-        this._lastEffectDesc = null;
-        const panel = document.getElementById('rb-last-effect');
-        if (panel) panel.style.display = 'none';
-    }
-
+    // Everything that says where in the duel the board is
     _updateCounter() {
-        const el = document.getElementById('rb-step-counter');
-        if (el) el.textContent = `${this.currentIndex + 1} / ${this.moveLog.length}`;
-
+        const at = this.currentIndex, total = this.moveLog.length;
+        document.getElementById('rb-step-counter').textContent = `Move ${at + 1} of ${total}`;
+        document.getElementById('rb-count').textContent = `${at + 1} / ${total}`;
         this._updateZoneCounts();
-        
-        // Highlight active log item and hide future items
-        const items = document.querySelectorAll('#rb-log-list .log-item');
-        items.forEach((item, index) => {
-            item.classList.remove('active');
-            if (index > this.currentIndex) {
-                item.style.display = 'none';
-            } else {
-                item.style.display = 'flex';
-            }
+        this._drawArrow();
+
+        const card = (this.moveLog[at]?.actions || [])[0];
+        document.getElementById('rb-now-art').innerHTML = card && card.code
+            ? `<img src="${this._smallArt(card.code)}" alt="" class="is-p${card.player === 1 ? 2 : 1}" onerror="this.remove()">` : '';
+
+        this.el.querySelectorAll('.rb-move.is-now').forEach(row => {
+            row.classList.remove('is-now');
+            row.removeAttribute('aria-current');
         });
-        
-        if (this.currentIndex >= 0 && this.currentIndex < this.moveLog.length) {
-            const activeItem = document.getElementById(`rb-log-item-${this.currentIndex}`);
-            if (activeItem) {
-                activeItem.classList.add('active');
-                // Scroll the sidebar list if needed without scrolling the entire page
-                const container = activeItem.closest('.replay-log-container');
-                if (container) {
-                    const containerRect = container.getBoundingClientRect();
-                    const activeRect = activeItem.getBoundingClientRect();
-                    const relativeTop = activeRect.top - containerRect.top;
-                    
-                    if (relativeTop < 0) {
-                        container.scrollBy({ top: relativeTop, behavior: 'smooth' });
-                    } else if (relativeTop + activeRect.height > containerRect.height) {
-                        container.scrollBy({ top: relativeTop + activeRect.height - containerRect.height, behavior: 'smooth' });
-                    }
-                }
-            }
+        // A phase or a turn has no row of its own: the last move before it stays marked
+        let row = null;
+        for (let i = at; i >= 0 && !row; i--) row = this.el.querySelector(`.rb-move[data-step="${i}"]`);
+        if (row) {
+            row.classList.add('is-now');
+            row.setAttribute('aria-current', 'step');
+            this._followMove();
         }
+
+        if (this.chart) this.chart.setStep(at);
+        if (this.onStep) this.onStep(at);
     }
 
     nextStep() {
@@ -1858,6 +1928,7 @@ class ReplayBrowser {
             return;
         }
         this.currentIndex++;
+        this._isStill = false;
         const step = this.moveLog[this.currentIndex];
         this._applyStep(step);
         this._showChain({ speed: this.isPlaying ? this.speed : undefined });
@@ -1873,75 +1944,72 @@ class ReplayBrowser {
 
     prevStep() {
         if (this.currentIndex < 0) return;
-        this.currentIndex--;
-        this._rebuildTo(this.currentIndex);
+        this._rebuildTo(this.currentIndex - 1);
+    }
+
+    /** Go to a move, and stop playing: someone picked it. */
+    goTo(index) {
+        this._stopPlay();
+        this._rebuildTo(Math.min(this.moveLog.length - 1, Math.max(-1, index)));
     }
 
     _rebuildTo(targetIndex) {
+        this.currentIndex = targetIndex;   // the life points and the counter are read off it
+        this._isStill = false;
         this.tokens.forEach(({ el }) => el.remove());
         this.tokens.clear();
-        ['p1', 'p2'].forEach(p => {
-            const lp = document.getElementById(`rb-${p}-lp`);
-            if (lp) lp.textContent = '8000 LP';
-        });
         this._turnPlayer = null;
         this._lastSummonedId = null;
         this._updateTurnIndicator(0);
+        this._updateLifePoints();
 
         for (let i = 0; i <= targetIndex; i++) {
             this._applyStep(this.moveLog[i], true);
         }
         if (this.chain) this.chain.show(this.chainFrames[targetIndex], { instant: true });
+        this._repositionAll();
         this._updateCounter();
-        setTimeout(() => this._repositionAll(), 30);
-        if (targetIndex >= 0) this._log(this.moveLog[targetIndex].label || '');
-
-        // Restore last-effect panel to match state at targetIndex
-        let foundEffect = false;
-        for (let i = targetIndex; i >= 0; i--) {
-            const s = this.moveLog[i];
-            if (s.type === 'effect-activate' && s.effectText) {
-                this._showLastEffect(s.actions?.[0]?.name ?? '', s.effectText);
-                foundEffect = true;
-                break;
-            }
-        }
-        if (!foundEffect) this._clearLastEffect();
+        this._log(targetIndex >= 0 ? this._moveText(this.moveLog[targetIndex]) : 'The duel is about to begin.');
     }
 
     _nextTurn() {
         let i = this.currentIndex + 1;
         while (i < this.moveLog.length && this.moveLog[i].type !== 'turn-change') i++;
-        if (i >= this.moveLog.length) i = this.moveLog.length - 1;
-        this._rebuildTo(i);
-        this.currentIndex = i;
+        this._rebuildTo(Math.min(i, this.moveLog.length - 1));
     }
 
     _prevTurn() {
         let i = this.currentIndex - 1;
         while (i >= 0 && this.moveLog[i].type !== 'turn-change') i--;
-        if (i < 0) i = -1;
-        this._rebuildTo(i);
-        this.currentIndex = i;
+        this._rebuildTo(Math.max(i, -1));
     }
 
     togglePlay() {
-        if (this.isPlaying) {
-            this._stopPlay();
-        } else {
-            this.isPlaying = true;
-            const btn = document.getElementById('rb-play');
-            if (btn) { btn.innerHTML = '<i class="fas fa-pause"></i> Pause'; btn.classList.add('paused'); }
-            this.playInterval = setInterval(() => this._autoStep(), this.speed);
-        }
+        if (this.isPlaying) this._stopPlay();
+        else this.play();
+    }
+
+    play() {
+        if (this.isPlaying) return;
+        if (this._isStill || this.currentIndex >= this.moveLog.length - 1) this._rebuildTo(this._firstIndex());
+        this.isPlaying = true;
+        this._showPlaying();
+        this.playInterval = setInterval(() => this._autoStep(), this.speed);
     }
 
     _stopPlay() {
         clearInterval(this.playInterval);
         this.playInterval = null;
         this.isPlaying = false;
+        this._showPlaying();
+    }
+
+    _showPlaying() {
         const btn = document.getElementById('rb-play');
-        if (btn) { btn.innerHTML = '<i class="fas fa-play"></i> Play'; btn.classList.remove('paused'); }
+        if (!btn) return;
+        btn.innerHTML = rbIcon(this.isPlaying ? 'pause' : 'play');
+        btn.title = this.isPlaying ? 'Pause' : 'Play';
+        btn.setAttribute('aria-label', btn.title);
     }
 
     destroy() {
@@ -1949,91 +2017,89 @@ class ReplayBrowser {
         this._syncMusic();
         this._stopPlay();
         this.exitFullscreen();
-        if (this._escHandler) {
-            document.removeEventListener('keydown', this._escHandler);
-        }
+        this._listeners.abort();
         if (this.resizeObserver) this.resizeObserver.disconnect();
         if (this.chain) this.chain.clear();
-        this.tokens.forEach(({ el }) => el.remove());
         this.tokens.clear();
         const container = document.getElementById(this.containerId);
         if (container) container.innerHTML = '';
     }
 
     /* ------------------------------------------------------------------
-       Fullscreen Mode — reparent the dashboard DOM into the overlay
+       Full screen — the same player in the overlay, laid out as the Board
+       studio: `data-view` picks the layout in replay-board.css. Moving it
+       keeps the board, the move and whatever is playing as they are.
        ------------------------------------------------------------------ */
     enterFullscreen() {
         const overlay = document.getElementById('replayFullscreenOverlay');
-        const fsContainer = document.getElementById('replayBrowserFullscreen');
-        const dashboard = document.querySelector(`#${this.containerId} .replay-dashboard`);
-        if (!overlay || !fsContainer || !dashboard) return;
+        if (!overlay || this.isFullscreen) return;
 
-        this._inlineParent = dashboard.parentNode;
-        fsContainer.appendChild(dashboard);
-        overlay.classList.add('active');
-        document.body.style.overflow = 'hidden';
-
-        // Move close button into sidebar header so it doesn't overlap the step counter
-        const closeBtn = document.getElementById('rb-fullscreen-close');
-        const sidebarHeader = dashboard.querySelector('.replay-sidebar-header');
-        if (closeBtn && sidebarHeader) {
-            this._closeBtnParent = closeBtn.parentNode;
-            sidebarHeader.appendChild(closeBtn);
-        }
-
-        const toggleBtn = document.getElementById('rb-fullscreen-toggle');
-        if (toggleBtn) toggleBtn.innerHTML = '<i class="fas fa-compress"></i> Exit';
-
-        this.isFullscreen = true;
-        setTimeout(() => this._repositionAll(), 100);
+        this._home = this.el.parentNode;
+        this._home.style.minHeight = `${this._home.offsetHeight}px`;   // or the page behind it jumps
+        overlay.hidden = false;
+        overlay.appendChild(this.el);
+        document.documentElement.classList.add('rb-locked');
+        this._setView(true);
+        document.getElementById('rb-play').focus();   // so Space plays and pauses
+        // The phone's Back button closes the board instead of leaving the page,
+        // which would lose the uploaded replay
+        history.pushState({ replayStudio: true }, '');
     }
 
-    exitFullscreen() {
+    exitFullscreen(byHistory = false) {
         const overlay = document.getElementById('replayFullscreenOverlay');
-        const dashboard = document.querySelector('.replay-dashboard');
-        if (!overlay || !dashboard) return;
+        if (!overlay || !this.isFullscreen) return;
 
-        // Return close button to the overlay root
-        const closeBtn = document.getElementById('rb-fullscreen-close');
-        if (closeBtn && this._closeBtnParent) {
-            this._closeBtnParent.appendChild(closeBtn);
-        }
+        this._home.appendChild(this.el);
+        this._home.style.minHeight = '';
+        overlay.hidden = true;
+        document.documentElement.classList.remove('rb-locked');
+        this._setView(false);
+        document.getElementById('rb-fullscreen-toggle').focus({ preventScroll: true });
+        if (!byHistory && history.state && history.state.replayStudio) history.back();
+    }
 
-        if (this._inlineParent) {
-            this._inlineParent.appendChild(dashboard);
-        }
-        overlay.classList.remove('active');
-        document.body.style.overflow = '';
-
-        const toggleBtn = document.getElementById('rb-fullscreen-toggle');
-        if (toggleBtn) toggleBtn.innerHTML = '<i class="fas fa-expand"></i> Fullscreen';
-
-        this.isFullscreen = false;
-        setTimeout(() => this._repositionAll(), 100);
+    _setView(full) {
+        this.isFullscreen = full;
+        this.el.dataset.view = full ? 'studio' : 'panel';
+        const toggle = document.getElementById('rb-fullscreen-toggle');
+        toggle.innerHTML = rbIcon(full ? 'small' : 'full');
+        toggle.title = full ? 'Exit full screen' : 'Full screen';
+        toggle.setAttribute('aria-label', toggle.title);
+        this._closeZoneView();
+        this._openTab(full && this._isPhone() ? null : this._tab || 'moves');
+        this._relayout();
+        this._updateZoneCounts();
     }
 
     toggleFullscreen() {
-        if (this.isFullscreen) {
-            this.exitFullscreen();
-        } else {
-            this.enterFullscreen();
-        }
+        if (this.isFullscreen) this.exitFullscreen();
+        else this.enterFullscreen();
     }
 
     wireFullscreenButtons() {
-        const toggleBtn = document.getElementById('rb-fullscreen-toggle');
-        const closeBtn = document.getElementById('rb-fullscreen-close');
+        const { signal } = this._listeners;
+        document.getElementById('rb-fullscreen-toggle').onclick = () => this.toggleFullscreen();
+        document.getElementById('rb-exit').onclick = () => this.exitFullscreen();
+        window.addEventListener('popstate', () => {
+            if (this.isFullscreen && !(history.state && history.state.replayStudio)) this.exitFullscreen(true);
+        }, { signal });
 
-        if (toggleBtn) toggleBtn.onclick = () => this.toggleFullscreen();
-        if (closeBtn) closeBtn.onclick = () => this.exitFullscreen();
-
-        // Escape key to exit fullscreen
-        this._escHandler = (e) => {
-            if (e.key === 'Escape' && this.isFullscreen) {
-                this.exitFullscreen();
-            }
-        };
-        document.addEventListener('keydown', this._escHandler);
+        document.addEventListener('keydown', (e) => {
+            if (!this.isFullscreen || e.ctrlKey || e.metaKey || e.altKey) return;
+            // A card's own pop-up is on top: the keys are for that
+            const popup = document.getElementById('shared-card-popup');
+            if (popup && popup.style.display !== 'none' && popup.style.opacity === '1') return;
+            if (e.target.closest('input, textarea, select')) return;
+            const onButton = e.target.closest('button, a');
+            if (e.key === 'Escape') {
+                if (this._openZoneView) this._closeZoneView();
+                else this.exitFullscreen();
+            } else if (e.key === 'ArrowRight') this.nextStep();
+            else if (e.key === 'ArrowLeft') this.prevStep();
+            else if (e.key === ' ' && !onButton) this.togglePlay();
+            else return;
+            e.preventDefault();
+        }, { signal, capture: true });   // before the pop-up closes itself on Escape
     }
 }

@@ -130,9 +130,9 @@ window.CardLoader = (function () {
     // Categories: Combat, Consistency, Disruption, Mechanics, Protection, Removal
     //
     // `fg` is the same colour as `text` but as a literal hex. The card popup needs
-    // it because thirteen pages load card-loader.js without output.css, where a
+    // it because twelve pages load card-loader.js without output.css, where a
     // Tailwind class resolves to nothing. Do not remove `bg`/`text`/`border` —
-    // card-browser.js and replay-analyzer.js read them through _getUtils().
+    // card-browser.js reads them through _getUtils().
     const TAG_CATEGORY_COLORS = {
         // Combat (Red/Orange)
         combat: { bg: 'bg-red-500/10', text: 'text-red-400', border: 'border-red-500/20', fg: '#f87171' },
@@ -162,7 +162,7 @@ window.CardLoader = (function () {
      * Category of every gameplay tag: a copy of the Supabase `tags` table
      * (all 67 tags, see docs/supabase-tags.md). Wherever the database category
      * comes with the tag, that wins; this map is the fallback for callers that
-     * only have a tag name (the replay analyzer's hand breakdown). A tag that is
+     * only have a tag name. A tag that is
      * missing here lands under "Default" in those places, so add new tags too.
      */
     const KNOWN_TAG_CATEGORIES = {
@@ -5331,26 +5331,18 @@ window.CardLoader = (function () {
     }
 
     function _positionPreviewPanel(panel) {
-        // Replay browser: sidebar occupies the right — anchor to the left of the board instead
-        const sidebar = document.querySelector('.replay-sidebar');
-        if (sidebar) {
-            const board = document.querySelector('.duel-board');
-            if (board) {
-                const rect = board.getBoundingClientRect();
-                if (rect.left >= 272) {
-                    panel.style.right = (window.innerWidth - rect.left + 12) + 'px';
-                    panel.style.top = rect.top + 'px';
-                    panel.style.left = '';
-                    panel.style.bottom = '';
-                    return;
-                }
+        // Replay Analyzer: the board in the report and the tabs of the full-screen replay
+        // are where the preview usually goes, so for a card in those it goes to their left
+        const replay = document.querySelector('.rb[data-view="panel"]:hover, .rb-side:hover');
+        if (replay) {
+            const rect = replay.getBoundingClientRect();
+            if (rect.left >= 272) {
+                panel.style.right = (window.innerWidth - rect.left + 12) + 'px';
+                panel.style.bottom = '20px';
+                panel.style.left = '';
+                panel.style.top = '';
+                return;
             }
-            // Not enough left space — bottom-left corner clear of sidebar
-            panel.style.bottom = '20px';
-            panel.style.left = '20px';
-            panel.style.right = '';
-            panel.style.top = '';
-            return;
         }
 
         // Combo system: anchor flush to the right of the duel board

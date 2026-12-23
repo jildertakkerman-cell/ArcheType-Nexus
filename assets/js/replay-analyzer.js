@@ -1,21 +1,23 @@
 /* ==========================================================================
-   Replay Analyzer — Page Logic
-   Extracted from pages/Replay-Analyzer.html
+   Replay Analyzer — page logic (pages/Replay-Analyzer.html)
+
+   A replay goes to the back end, and what comes back is shown as the Match
+   report: who won and how, the turns in words, a board that plays the duel,
+   both opening hands and both decks. The counting and the wording are in
+   replay-report.js, the board in replay-browser.js, the chart in duel-chart.js.
+   Styles: assets/css/replay-report.css.
    ========================================================================== */
 
 const dropZone = document.getElementById('dropZone');
 const fileInput = document.getElementById('fileInput');
-const loadingState = document.getElementById('loadingState');
 const errorMessage = document.getElementById('errorMessage');
 const analysisContainer = document.getElementById('analysisContainer');
 
-let chartInstance = null;
-let tempoChartInstance = null;
 let currentAnalysisData = null;
 let currentReplayBrowser = null;
+let currentChart = null;
 
 function esc(str) {
-    if (typeof window.escapeHtml === 'function') return window.escapeHtml(str);
     if (str === null || str === undefined) return '';
     return String(str)
         .replace(/&/g, '&amp;')
@@ -25,45 +27,48 @@ function esc(str) {
         .replace(/'/g, '&#39;');
 }
 
+// The page is one of three things at a time: 'upload', 'loading' or 'report'
+function showState(state) {
+    document.body.dataset.state = state;
+    if (state !== 'upload') errorMessage.hidden = true;
+}
+
+function showError(message) {
+    showState('upload');
+    errorMessage.innerHTML = message;
+    errorMessage.hidden = false;
+}
+
 // Initialize CardLoader + check for pre-loaded replay JSON from My Replays page
 document.addEventListener('DOMContentLoaded', async () => {
-    if (window.CardLoader) {
-        window.CardLoader.init();
-    }
+    if (window.CardLoader) window.CardLoader.init();
 
     const preload = sessionStorage.getItem('replayPreload');
     if (preload) {
         sessionStorage.removeItem('replayPreload');
         try {
-            const data = JSON.parse(preload);
-            dropZone.style.display = 'none';
-            loadingState.style.display = 'block';
-            currentAnalysisData = data;
-            await displayAnalysis(data);
+            showState('loading');
+            await displayAnalysis(JSON.parse(preload));
         } catch (e) {
-            console.error('[replayPreload] Failed to parse preloaded data', e);
-        } finally {
-            loadingState.style.display = 'none';
+            console.error('[replayPreload] Failed to show preloaded data', e);
+            showError('That saved analysis can’t be opened. Upload the replay again to analyze it.');
         }
     }
 
-    // Check for combo guide upload mode via query params
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('duel')) {
         await openDuelView(urlParams.get('duel'), urlParams.get('combo'));
         return;
     }
+    // Combo guide upload mode, from the "Submit a combo" link of a deck guide
     const archetypeParam = urlParams.get('archetype');
-    const isComboMode = urlParams.get('action') === 'combo' || !!archetypeParam;
-    if (isComboMode && archetypeParam) {
-        initComboUploadMode(archetypeParam);
-    }
+    if (archetypeParam) initComboUploadMode(archetypeParam);
 });
 
-// ?duel=<source>&combo=<key>: play the whole duel of a v2 replay combo
-// (docs/replay-combo-format.md) in the Replay Browser. There's no analysis for
-// these, only moves and decklists. <source> is a site combo file or a GCS object
-// path; nothing else is fetched.
+// ?duel=<source>&combo=<key>: the whole duel of a v2 replay combo
+// (docs/replay-combo-format.md). There's no analysis for these, only moves and
+// decklists, so the report leaves out the life points and the opening hands' scores.
+// <source> is a site combo file or a GCS object path; nothing else is fetched.
 const DUEL_SOURCE_SITE = /^assets\/data\/combos\/[\w.-]+\.json$/;
 const DUEL_SOURCE_GCS = /^(?:combo-json|replays_json)\/[^?#]+\.json$/;
 const DUEL_GCS_BASE = 'https://storage.googleapis.com/yugioh-card-images-archetype-nexus/';
@@ -82,9 +87,7 @@ async function openDuelView(src, key) {
         return;
     }
 
-    dropZone.style.display = 'none';
-    loadingState.style.display = 'block';
-    errorMessage.style.display = 'none';
+    showState('loading');
     try {
         const res = await fetch(url);
         if (!res.ok) throw new Error(`Could not load the duel (HTTP ${res.status}).`);
@@ -94,88 +97,73 @@ async function openDuelView(src, key) {
         if (!window.ReplayV2 || !ReplayV2.isV2(combo)) {
             throw new Error('This combo was recorded before full duels were kept, so there is no duel to replay.');
         }
-        showDuel(combo, data);
+        await showDuel(combo, data);
     } catch (e) {
         console.error('[duel view]', e);
         showError(esc(e.message));
-        dropZone.style.display = 'block';
-    } finally {
-        loadingState.style.display = 'none';
     }
 }
 
-function showDuel(combo, data) {
+async function showDuel(combo, data) {
+    combo = ReplayV2.fromViewpoint(combo);
     // v2 only names player 0, the uploader.
     const names = [data.playerName || 'Player 1', 'Opponent'];
-    const isPlaceholderTitle = !combo.title || combo.title === 'Imported Combo';
-
-    analysisContainer.dataset.mode = 'duel';
-    analysisContainer.classList.add('visible');
-    document.getElementById('replayBrowserSection').style.display = '';
-    const note = document.getElementById('rb-section-note');
-    if (note) note.textContent = isPlaceholderTitle ? names[0] : `${combo.title} · ${names[0]}`;
-
-    if (currentReplayBrowser) currentReplayBrowser.destroy();
-    currentReplayBrowser = new ReplayBrowser('replayBrowserContainer', ReplayV2.toMoveLog(combo), names, {
-        decks: combo.decks || null,
-        cardMeta: cardMetadataCache,
-        fetchMeta: fetchCardMetadata,
-        stableIds: true,
+    const hasTitle = combo.title && combo.title !== 'Imported Combo';
+    await showReport({
+        log: ReplayV2.toMoveLog(combo),
+        names,
+        decks: combo.decks || [],
+        title: hasTitle ? combo.title : '',
+        isDuel: true,
     });
-    currentReplayBrowser.buildUI();
-    currentReplayBrowser.wireFullscreenButtons();
 }
 
-// Drag and drop handlers
-dropZone.addEventListener('dragover', (e) => {
+/* ==========================================================================
+   Upload
+   ========================================================================== */
+
+['dragenter', 'dragover'].forEach(type => dropZone.addEventListener(type, (e) => {
     e.preventDefault();
     dropZone.classList.add('drag-over');
-});
+}));
 
-dropZone.addEventListener('dragleave', () => {
-    dropZone.classList.remove('drag-over');
+dropZone.addEventListener('dragleave', (e) => {
+    if (!dropZone.contains(e.relatedTarget)) dropZone.classList.remove('drag-over');
 });
 
 dropZone.addEventListener('drop', (e) => {
     e.preventDefault();
     dropZone.classList.remove('drag-over');
-    const files = e.dataTransfer.files;
-    if (files.length > 0) {
-        handleFile(files[0]);
-    }
+    if (e.dataTransfer.files.length > 0) handleFile(e.dataTransfer.files[0]);
 });
 
-dropZone.addEventListener('click', () => fileInput.click());
 fileInput.addEventListener('change', () => {
-    if (fileInput.files.length > 0) {
-        handleFile(fileInput.files[0]);
-    }
+    if (fileInput.files.length > 0) handleFile(fileInput.files[0]);
 });
 
-// Reset button
-document.getElementById('resetBtn').addEventListener('click', () => {
-    analysisContainer.classList.remove('visible');
-    delete analysisContainer.dataset.mode;
-    dropZone.style.display = 'block';
-    errorMessage.style.display = 'none';
-    if (chartInstance) {
-        chartInstance.destroy();
-        chartInstance = null;
+document.getElementById('copyPath').addEventListener('click', async (e) => {
+    const button = e.currentTarget;
+    const label = button.querySelector('span');
+    try {
+        await navigator.clipboard.writeText(document.getElementById('replayPath').textContent);
+        label.textContent = 'Copied';
+    } catch {
+        label.textContent = 'Can’t copy here';
     }
-    if (tempoChartInstance) {
-        tempoChartInstance.destroy();
-        tempoChartInstance = null;
-    }
-    if (currentReplayBrowser) {
-        currentReplayBrowser.destroy();
-        currentReplayBrowser = null;
-    }
-    document.getElementById('replayBrowserSection').style.display = 'none';
+    setTimeout(() => { label.textContent = 'Copy path'; }, 2000);
+});
+
+function resetPage() {
+    if (currentReplayBrowser) currentReplayBrowser.destroy();
+    currentReplayBrowser = null;
+    currentChart = null;
+    currentAnalysisData = null;
     fileInput.value = '';
-});
+    showState('upload');
+    window.scrollTo(0, 0);
+}
 
-// Download button
-document.getElementById('downloadBtn').addEventListener('click', () => {
+function downloadData() {
     if (!currentAnalysisData) return;
     const blob = new Blob([JSON.stringify(currentAnalysisData, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -186,20 +174,19 @@ document.getElementById('downloadBtn').addEventListener('click', () => {
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-});
+}
+
+document.getElementById('resetBtn').addEventListener('click', resetPage);
+document.getElementById('downloadBtn').addEventListener('click', downloadData);
 
 async function handleFile(file) {
     const lowerName = file.name.toLowerCase();
     if (!lowerName.endsWith('.yrpx')) {
-        showError('Please upload a valid .yrpx or .yrpX replay file');
+        showError('That isn’t a .yrpX file. EDOPro saves its replays with that ending.');
         return;
     }
 
-    // Show loading state
-    dropZone.style.display = 'none';
-    loadingState.style.display = 'block';
-    errorMessage.style.display = 'none';
-    analysisContainer.classList.remove('visible');
+    showState('loading');
 
     try {
         // Prepare headers based on contribution opt-in
@@ -229,13 +216,13 @@ async function handleFile(file) {
         });
 
         if (!response.ok) {
-            const errorText = await response.text().catch(() => 'Analysis failed');
-            throw new Error(errorText || 'Analysis failed');
+            const errorText = await response.text().catch(() => '');
+            let reason = errorText;
+            try { reason = JSON.parse(errorText).error; } catch { /* not JSON */ }
+            throw new Error(reason || 'The analyzer couldn’t read this replay.');
         }
 
         const data = await response.json();
-        console.log('Analysis data:', data);
-        currentAnalysisData = data;
         await displayAnalysis(data);
 
         if (data.replayid) {
@@ -248,22 +235,12 @@ async function handleFile(file) {
         // "Failed to fetch" is the generic browser error for network/CORS issues
         // This happens if the backend doesn't whitelist x-save-replay header
         if (error.message === 'Failed to fetch' || String(error.message).includes('NetworkError')) {
-            msg = 'Network or Server Error.<br><br>' +
-                '<span style="font-size:0.9em; color:var(--text-muted)">' +
-                'If "Share with community" is checked, unchecking it might fix CORS/Permission issues.<br>' +
-                'Your backend may not allow the custom headers yet.</span>';
+            msg = 'The analyzer can’t be reached right now. Check your connection and try again. ' +
+                'If it keeps failing, untick “Share this replay with the community” and try once more.';
         }
 
         showError(msg);
-        dropZone.style.display = 'block';
-    } finally {
-        loadingState.style.display = 'none';
     }
-}
-
-function showError(message) {
-    errorMessage.innerHTML = `<i class="fas fa-exclamation-circle"></i> ${message}`;
-    errorMessage.style.display = 'block';
 }
 
 function showSavedToast() {
@@ -282,479 +259,11 @@ function showSavedToast() {
     setTimeout(() => toast.remove(), 3500);
 }
 
-async function displayAnalysis(data) {
-    const { resourceAnalysis, chainAnalysis, playerNames } = data;
-    delete analysisContainer.dataset.mode;   // leaving the ?duel= view, if it was open
-
-    // Safety check for resourceAnalysis
-    if (!resourceAnalysis || !resourceAnalysis.summary) {
-        showError("Invalid analysis data returned from server (missing resource analysis).");
-        return;
-    }
-
-    const { snapshots, summary } = resourceAnalysis;
-
-    // Update player names
-    const p1Name = playerNames?.[0] || 'Player 1';
-    const p2Name = playerNames?.[1] || 'Player 2';
-
-    if (playerNames && playerNames.length >= 2) {
-        document.getElementById('player1Name').textContent = p1Name;
-        document.getElementById('player2Name').textContent = p2Name;
-    }
-
-    // Update resource stats
-    const peakAdvEl = document.getElementById('peakAdvantage');
-    const peakValue = summary.peakAdvantagePlayer === 1 ? summary.maxDelta : summary.minDelta;
-    peakAdvEl.textContent = peakValue >= 0 ? `+${peakValue}` : peakValue;
-    peakAdvEl.className = `stat-value ${peakValue > 0 ? 'positive' : peakValue < 0 ? 'negative' : 'neutral'}`;
-
-    const finalDeltaEl = document.getElementById('finalDelta');
-    finalDeltaEl.textContent = summary.finalDelta >= 0 ? `+${summary.finalDelta}` : summary.finalDelta;
-    finalDeltaEl.className = `stat-value ${summary.finalDelta > 0 ? 'positive' : summary.finalDelta < 0 ? 'negative' : 'neutral'}`;
-
-    document.getElementById('totalTurns').textContent = snapshots ? snapshots.length : 0;
-
-    // Update Chain Analysis
-    updateChainAnalysis(chainAnalysis);
-
-    // Update hand analysis (Brick Meter)
-    if (data.handAnalysis) {
-        const handCard = document.getElementById('handAnalysisCard');
-        const { player1Hand, player2Hand } = data.handAnalysis;
-
-        if (player1Hand || player2Hand) {
-            handCard.style.display = 'block';
-
-            // Helper to get verdict styling
-            const getVerdictClass = (verdict) => {
-                switch (verdict) {
-                    case 'god_hand': return 'positive';
-                    case 'good': return 'positive';
-                    case 'average': return 'neutral';
-                    case 'brick': return 'negative';
-                    case 'unplayable': return 'negative';
-                    default: return 'neutral';
-                }
-            };
-
-            const getVerdictHTML = (verdict) => {
-                const iconBase = '../assets/icons/replay-icons.svg';
-                switch (verdict) {
-                    case 'god_hand': return `<svg class="icon-verdict"><use href="${iconBase}#icon-godhand"></use></svg> GOD HAND`;
-                    case 'good': return `<svg class="icon-verdict"><use href="${iconBase}#icon-good"></use></svg> Good`;
-                    case 'average': return `<svg class="icon-verdict"><use href="${iconBase}#icon-average"></use></svg> Average`;
-                    case 'brick': return `<svg class="icon-verdict"><use href="${iconBase}#icon-brick"></use></svg> BRICK`;
-                    case 'unplayable': return `<svg class="icon-verdict"><use href="${iconBase}#icon-unplayable"></use></svg> Unplayable`;
-                    default: return verdict;
-                }
-            };
-
-            // Player 1 hand
-            document.getElementById('p1HandName').textContent = p1Name;
-            if (player1Hand) {
-                const p1VerdictEl = document.getElementById('p1Verdict');
-                p1VerdictEl.innerHTML = getVerdictHTML(player1Hand.verdict);
-                p1VerdictEl.className = `stat-value ${getVerdictClass(player1Hand.verdict)}`;
-                document.getElementById('p1VerdictText').textContent = player1Hand.verdictExplanation || 'No explanation';
-                document.getElementById('p1QualityScore').textContent = `${player1Hand.handQualityScore}/100`;
-                document.getElementById('p1HandTraps').textContent = player1Hand.handTrapsInHand;
-                document.getElementById('p1Percentile').textContent = `${player1Hand.percentile}%`;
-
-                // New Fields
-                document.getElementById('p1Garnets').textContent = player1Hand.garnetsInHand || 0;
-                document.getElementById('p1ArchetypeCards').textContent = player1Hand.archetypeCardsInHand ?? '-';
-                document.getElementById('p1ArchetypeDensity').textContent = player1Hand.archetypeDensity !== undefined ? `${player1Hand.archetypeDensity}%` : '-';
-
-                // Turn Order Label
-                const p1TurnEl = document.getElementById('p1TurnLabel');
-                p1TurnEl.textContent = player1Hand.isGoingFirst ? '1st' : '2nd';
-                p1TurnEl.style.display = 'inline-block';
-
-                // Archetypes List
-                const p1Archetypes = player1Hand.archetypesIdentified;
-                document.getElementById('p1Archetypes').textContent = p1Archetypes?.length > 0 ? `Deck: ${p1Archetypes.join(', ')}` : '';
-
-                // Tag Statistics
-                if (player1Hand.tagsAvailable !== false) {
-                    document.getElementById('p1TagsContainer').style.display = 'flex';
-                    document.getElementById('p1TagsUnavailable').style.display = 'none';
-                    document.getElementById('p1Starters').textContent = player1Hand.startersInHand ?? 0;
-                    document.getElementById('p1Extenders').textContent = player1Hand.extendersInHand ?? 0;
-                    document.getElementById('p1Searchers').textContent = player1Hand.searchersInHand ?? 0;
-                    document.getElementById('p1BoardBreakers').textContent = player1Hand.boardBreakersInHand ?? 0;
-
-                    // Define cardsByTag first
-                    const p1CardsByTag = player1Hand.cardsByTag || {};
-
-                    // Bind events to main stats
-                    bindTagHighlight('p1StarterStat', 'p1HandCards', getCardsForCategory('Starter', p1CardsByTag));
-                    bindTagHighlight('p1ExtenderStat', 'p1HandCards', getCardsForCategory('Extender', p1CardsByTag));
-                    bindTagHighlight('p1SearcherStat', 'p1HandCards', getCardsForCategory('Searcher', p1CardsByTag));
-                    bindTagHighlight('p1BreakerStat', 'p1HandCards', getCardsForCategory('Board Breaker', p1CardsByTag));
-
-                    // Render tag breakdown with CATEGORIES
-                    const p1TagBreakdown = player1Hand.tagBreakdown || {};
-                    renderCategorizedTags('p1TagBreakdown', p1TagBreakdown, p1CardsByTag, 'p1', player1Hand.tagCategories);
-                } else {
-                    document.getElementById('p1TagsContainer').style.display = 'none';
-                    document.getElementById('p1TagsUnavailable').style.display = 'block';
-                    document.getElementById('p1TagBreakdown').innerHTML = '';
-                }
-
-                // Render opening hand card images
-                await renderHandCards('p1HandCards', player1Hand.openingHand);
-            } else {
-                // Clear if no data but card is shown
-                document.getElementById('p1Verdict').textContent = '-';
-                document.getElementById('p1HandCards').innerHTML = '';
-            }
-
-            // Player 2 hand
-            document.getElementById('p2HandName').textContent = p2Name;
-            if (player2Hand) {
-                const p2VerdictEl = document.getElementById('p2Verdict');
-                p2VerdictEl.innerHTML = getVerdictHTML(player2Hand.verdict);
-                p2VerdictEl.className = `stat-value ${getVerdictClass(player2Hand.verdict)}`;
-                document.getElementById('p2VerdictText').textContent = player2Hand.verdictExplanation || 'No explanation';
-                document.getElementById('p2QualityScore').textContent = `${player2Hand.handQualityScore}/100`;
-                document.getElementById('p2HandTraps').textContent = player2Hand.handTrapsInHand;
-                document.getElementById('p2Percentile').textContent = `${player2Hand.percentile}%`;
-
-                // New Fields
-                document.getElementById('p2Garnets').textContent = player2Hand.garnetsInHand || 0;
-                document.getElementById('p2ArchetypeCards').textContent = player2Hand.archetypeCardsInHand ?? '-';
-                document.getElementById('p2ArchetypeDensity').textContent = player2Hand.archetypeDensity !== undefined ? `${player2Hand.archetypeDensity}%` : '-';
-
-                // Turn Order Label
-                const p2TurnEl = document.getElementById('p2TurnLabel');
-                p2TurnEl.textContent = player2Hand.isGoingFirst ? '1st' : '2nd';
-                p2TurnEl.style.display = 'inline-block';
-
-                // Archetypes List
-                const p2Archetypes = player2Hand.archetypesIdentified;
-                document.getElementById('p2Archetypes').textContent = p2Archetypes?.length > 0 ? `Deck: ${p2Archetypes.join(', ')}` : '';
-
-                // Tag Statistics
-                if (player2Hand.tagsAvailable !== false) {
-                    document.getElementById('p2TagsContainer').style.display = 'flex';
-                    document.getElementById('p2TagsUnavailable').style.display = 'none';
-                    document.getElementById('p2Starters').textContent = player2Hand.startersInHand ?? 0;
-                    document.getElementById('p2Extenders').textContent = player2Hand.extendersInHand ?? 0;
-                    document.getElementById('p2Searchers').textContent = player2Hand.searchersInHand ?? 0;
-                    document.getElementById('p2BoardBreakers').textContent = player2Hand.boardBreakersInHand ?? 0;
-
-                    // Define cardsByTag first
-                    const p2CardsByTag = player2Hand.cardsByTag || {};
-
-                    // Bind events to main stats
-                    bindTagHighlight('p2StarterStat', 'p2HandCards', getCardsForCategory('Starter', p2CardsByTag));
-                    bindTagHighlight('p2ExtenderStat', 'p2HandCards', getCardsForCategory('Extender', p2CardsByTag));
-                    bindTagHighlight('p2SearcherStat', 'p2HandCards', getCardsForCategory('Searcher', p2CardsByTag));
-                    bindTagHighlight('p2BreakerStat', 'p2HandCards', getCardsForCategory('Board Breaker', p2CardsByTag));
-
-                    // Render tag breakdown with CATEGORIES
-                    const p2TagBreakdown = player2Hand.tagBreakdown || {};
-                    renderCategorizedTags('p2TagBreakdown', p2TagBreakdown, p2CardsByTag, 'p2', player2Hand.tagCategories);
-                } else {
-                    document.getElementById('p2TagsContainer').style.display = 'none';
-                    document.getElementById('p2TagsUnavailable').style.display = 'block';
-                    document.getElementById('p2TagBreakdown').innerHTML = '';
-                }
-
-                // Render opening hand card images
-                await renderHandCards('p2HandCards', player2Hand.openingHand);
-            } else {
-                document.getElementById('p2Verdict').textContent = '-';
-                document.getElementById('p2HandCards').innerHTML = '';
-            }
-        } else {
-            handCard.style.display = 'none';
-        }
-    }
-
-    // Update tempo & speed metrics
-    if (data.tempoAnalysis) {
-        const { summary, perTurnMetrics, winner } = data.tempoAnalysis;
-
-        if (summary) {
-            // Update summary stats
-            document.getElementById('avgActionsPerTurn').textContent = summary.averageActionsPerTurn.toFixed(1);
-            document.getElementById('maxActionsPerTurn').textContent = summary.maxActionsInSingleTurn;
-            document.getElementById('totalSpecialSummons').textContent = summary.totalSpecialSummons;
-            document.getElementById('totalEffectActivations').textContent = summary.totalEffectActivations;
-
-            // Update Per-Player Tempo Stats
-            if (summary.player1) {
-                document.getElementById('p1TempoName').textContent = p1Name;
-                document.getElementById('p1SpecialSummons').textContent = summary.player1.specialSummons || 0;
-                document.getElementById('p1NormalSummons').textContent = summary.player1.normalSummons || 0;
-                document.getElementById('p1EffectActivations').textContent = summary.player1.effectActivations || 0;
-                document.getElementById('p1TotalActions').textContent = summary.player1.totalActions || 0;
-            }
-            if (summary.player2) {
-                document.getElementById('p2TempoName').textContent = p2Name;
-                document.getElementById('p2SpecialSummons').textContent = summary.player2.specialSummons || 0;
-                document.getElementById('p2NormalSummons').textContent = summary.player2.normalSummons || 0;
-                document.getElementById('p2EffectActivations').textContent = summary.player2.effectActivations || 0;
-                document.getElementById('p2TotalActions').textContent = summary.player2.totalActions || 0;
-            }
-        }
-
-        // Show winner info if available
-        if (winner && winner.turnsToWin) {
-            const winnerInfoEl = document.getElementById('winnerInfo');
-            winnerInfoEl.style.display = 'block';
-            document.getElementById('winnerName').textContent = winner.playerName;
-            document.getElementById('winnerDetails').textContent = `Won in ${winner.turnsToWin} turn${winner.turnsToWin > 1 ? 's' : ''}`;
-
-            if (winner.isOTK) {
-                document.getElementById('otkBadge').style.display = 'block';
-            } else {
-                document.getElementById('otkBadge').style.display = 'none';
-            }
-        }
-
-        // Create tempo chart
-        createTempoChart(perTurnMetrics, playerNames);
-    }
-
-    // Display technical tags
-    if (data.technicalTags && data.technicalTags.length > 0) {
-        displayTechnicalTags(data.technicalTags);
-    } else {
-        document.getElementById('technicalTagsCard').style.display = 'none';
-    }
-
-    // Display deck lists
-    if (data.decks && data.decks.length >= 2) {
-        const deckListsCard = document.getElementById('deckListsCard');
-        deckListsCard.style.display = 'block';
-
-        document.getElementById('p1DeckTitle').textContent = `${p1Name}'s Deck`;
-        document.getElementById('p2DeckTitle').textContent = `${p2Name}'s Deck`;
-
-        const deck1 = data.decks[0];
-        const deck2 = data.decks[1];
-
-        // 1. Gather all unique IDs to fetch metadata for sorting
-        const allCardIds = [
-            ...(deck1.main || []),
-            ...(deck1.extra || []),
-            ...(deck2.main || []),
-            ...(deck2.extra || [])
-        ];
-
-        // 2. Fetch metadata (async)
-        if (allCardIds.length > 0) {
-            await fetchCardMetadata(allCardIds);
-        }
-
-        // 3. Sort decks
-        const p1MainSorted = sortCardsByType(deck1.main || [], false);
-        const p1ExtraSorted = sortCardsByType(deck1.extra || [], true);
-        const p2MainSorted = sortCardsByType(deck2.main || [], false);
-        const p2ExtraSorted = sortCardsByType(deck2.extra || [], true);
-
-        // Player 1 deck
-        document.getElementById('p1MainDeckCount').textContent = deck1.main?.length || 0;
-        document.getElementById('p1ExtraDeckCount').textContent = deck1.extra?.length || 0;
-        renderDeckCards('p1MainDeck', p1MainSorted);
-        renderDeckCards('p1ExtraDeck', p1ExtraSorted);
-
-        // Player 2 deck
-        document.getElementById('p2MainDeckCount').textContent = deck2.main?.length || 0;
-        document.getElementById('p2ExtraDeckCount').textContent = deck2.extra?.length || 0;
-        renderDeckCards('p2MainDeck', p2MainSorted);
-        renderDeckCards('p2ExtraDeck', p2ExtraSorted);
-    } else {
-        document.getElementById('deckListsCard').style.display = 'none';
-    }
-
-    // Create Advantage chart
-    createChart(snapshots, playerNames);
-
-    // Replay Browser
-    if (currentReplayBrowser) {
-        currentReplayBrowser.destroy();
-        currentReplayBrowser = null;
-    }
-    if (data.moveLog && data.moveLog.length > 0) {
-        document.getElementById('replayBrowserSection').style.display = '';
-        currentReplayBrowser = new ReplayBrowser('replayBrowserContainer', data.moveLog, [p1Name, p2Name], {
-            decks: data.decks,
-            // Share the deck-list metadata cache so ATK/DEF and zone counts reuse
-            // the lookups the deck lists already paid for.
-            cardMeta: cardMetadataCache,
-            fetchMeta: fetchCardMetadata,
-        });
-        currentReplayBrowser.buildUI();
-        currentReplayBrowser.wireFullscreenButtons();
-    } else {
-        document.getElementById('replayBrowserSection').style.display = 'none';
-    }
-
-    // Show analysis container
-    analysisContainer.classList.add('visible');
-
-    // Wire combo submission if in combo mode or saved replay exists
-    setupComboSubmitSection(data);
-}
-
-// Enhanced Technical Tags Display with Explanation
-function displayTechnicalTags(tags) {
-    const container = document.getElementById('technicalTagsContainer');
-    const card = document.getElementById('technicalTagsCard');
-
-    if (!tags || tags.length === 0) {
-        card.style.display = 'none';
-        return;
-    }
-
-    container.innerHTML = '';
-    card.style.display = 'block';
-
-    tags.forEach(tag => {
-        const badge = document.createElement('div');
-        badge.style.cssText = `
-            display: inline-flex;
-            align-items: center;
-            padding: 0.5rem 0.75rem;
-            border-radius: 0.5rem;
-            font-size: 0.875rem;
-            font-weight: 600;
-            cursor: help;
-            background: ${getSeverityColor(tag.severity)};
-            border: 1px solid ${getSeverityBorderColor(tag.severity)};
-            transition: transform 0.2s;
-        `;
-        badge.onmouseenter = () => badge.style.transform = 'scale(1.05)';
-        badge.onmouseleave = () => badge.style.transform = 'scale(1)';
-        badge.title = `${tag.description}\nTurn ${tag.turn} - ${tag.playerName}`;
-
-        const icon = getSeverityIcon(tag.severity);
-        badge.innerHTML = `
-            <span style="margin-right: 0.5rem;">${icon}</span>
-            <span>${tag.name}</span>
-            <span style="margin-left: 0.5rem; opacity: 0.7; font-size: 0.75rem;">T${tag.turn}</span>
-        `;
-
-        container.appendChild(badge);
-    });
-
-    // Dynamically build explanation
-    buildTagExplanation(tags);
-}
-
-function buildTagExplanation(tags) {
-    // Tag definitions with severity and description
-    const tagDefinitions = {
-        'Full Combo': { severity: 'info', description: '15+ uninterrupted actions' },
-        'Turn 1 End Board': { severity: 'info', description: 'Strong opening setup (3+ monsters, 2+ set cards)' },
-        'Resource Commitment': { severity: 'info', description: 'Heavy investment (10+ cards used)' },
-        'Grind Game': { severity: 'info', description: 'Match lasted 10+ turns' },
-        'Nibiru Check': { severity: 'warning', description: '5+ summons before Battle Phase (Nibiru vulnerable)' },
-        'Overextension': { severity: 'warning', description: '8+ summons while opponent holds 3+ cards (board wipe risk)' },
-        'Missed Lethal': { severity: 'critical', description: "Had enough ATK to win but didn't attack (game-losing mistake)" }
-    };
-
-    // Group tags by severity to only show relevant explanations
-    const tagsBySeverity = {
-        info: new Set(),
-        warning: new Set(),
-        critical: new Set()
-    };
-
-    tags.forEach(tag => {
-        if (tagsBySeverity[tag.severity]) {
-            tagsBySeverity[tag.severity].add(tag.name);
-        }
-    });
-
-    // Build explanation HTML
-    let explanationHTML = `
-        <div style="margin-bottom: 0.75rem;">
-            <strong style="color: var(--text-primary); font-size: 0.9rem;">About Technical Tags</strong>
-        </div>
-        <div style="margin-bottom: 0.5rem;">
-            These tags automatically detect notable gameplay patterns. Hover to see specifics.
-        </div>
-        <div style="display: grid; gap: 0.5rem; margin-top: 1rem;">
-    `;
-
-    // Add Info tags if any found
-    if (tagsBySeverity.info.size > 0) {
-        explanationHTML += `
-            <div>
-                <span style="color: #38bdf8; font-weight: 600;">ℹ️ Info Tags</span> — Notable plays:
-                <div style="margin-left: 1.5rem; margin-top: 0.25rem; line-height: 1.6;">
-        `;
-        tagsBySeverity.info.forEach(tagName => {
-            const def = tagDefinitions[tagName];
-            if (def) explanationHTML += `• <strong>${tagName}</strong>: ${def.description}<br>`;
-        });
-        explanationHTML += `</div></div>`;
-    }
-
-    // Add Warning tags if any found
-    if (tagsBySeverity.warning.size > 0) {
-        explanationHTML += `
-            <div>
-                <span style="color: #fbbf24; font-weight: 600;">⚠️ Warning Tags</span> — Risky plays:
-                <div style="margin-left: 1.5rem; margin-top: 0.25rem; line-height: 1.6;">
-        `;
-        tagsBySeverity.warning.forEach(tagName => {
-            const def = tagDefinitions[tagName];
-            if (def) explanationHTML += `• <strong>${tagName}</strong>: ${def.description}<br>`;
-        });
-        explanationHTML += `</div></div>`;
-    }
-
-    // Add Critical tags if any found
-    if (tagsBySeverity.critical.size > 0) {
-        explanationHTML += `
-            <div>
-                <span style="color: #f87171; font-weight: 600;">🔥 Critical Tags</span> — Potential mistakes:
-                <div style="margin-left: 1.5rem; margin-top: 0.25rem; line-height: 1.6;">
-        `;
-        tagsBySeverity.critical.forEach(tagName => {
-            const def = tagDefinitions[tagName];
-            if (def) explanationHTML += `• <strong>${tagName}</strong>: ${def.description}<br>`;
-        });
-        explanationHTML += `</div></div>`;
-    }
-
-    explanationHTML += `</div>`;
-
-    // Update the explanation section
-    const explanationSection = document.querySelector('#technicalTagsCard > div:last-child');
-    if (explanationSection) {
-        explanationSection.innerHTML = explanationHTML;
-    }
-}
-
-function switchDeckTab(playerIndex) {
-    const tabP1 = document.getElementById('tabP1');
-    const tabP2 = document.getElementById('tabP2');
-    const p1Container = document.getElementById('p1DeckContainer');
-    const p2Container = document.getElementById('p2DeckContainer');
-
-    if (playerIndex === 0) {
-        // Show P1
-        tabP1.classList.add('active');
-        tabP2.classList.remove('active', 'active-p2');
-        p1Container.style.display = 'block';
-        p2Container.style.display = 'none';
-    } else {
-        // Show P2
-        tabP1.classList.remove('active');
-        tabP2.classList.add('active-p2'); // Use amber accent for P2
-        p1Container.style.display = 'none';
-        p2Container.style.display = 'block';
-    }
-}
-
-// Cache for card metadata (type, race, level, etc.) to avoid repeated fetches
+/* ==========================================================================
+   Cards: names, types and pictures
+   ========================================================================== */
+
+// Passcode → card data, or null for a passcode nobody knows
 const cardMetadataCache = {};
 
 // Passcode type helpers
@@ -763,34 +272,18 @@ function isOmegaCard(code) {
     return s.length === 9 && (s.startsWith('511') || s.startsWith('810'));
 }
 
+const CARD_BACK = 'https://images.ygoprodeck.com/images/cards/back_high.jpg';
 const PLACEHOLDER_OMEGA = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 421 614'%3E%3Crect width='421' height='614' fill='%234338ca'/%3E%3Crect x='8' y='8' width='405' height='598' rx='6' fill='none' stroke='%23818cf8' stroke-width='6' stroke-dasharray='16,8'/%3E%3Ctext x='210' y='340' fill='%23c7d2fe' font-family='serif' font-size='240' text-anchor='middle' dominant-baseline='middle'%3E%CE%A9%3C/text%3E%3C/svg%3E";
-const PLACEHOLDER_ALT_ART = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 421 614'%3E%3Crect width='421' height='614' fill='%231a1a2e'/%3E%3Ctext x='210' y='290' fill='%2394a3b8' font-family='Arial' font-size='22' text-anchor='middle'%3EAlt. Art%3C/text%3E%3Ctext x='210' y='325' fill='%2394a3b8' font-family='Arial' font-size='22' text-anchor='middle'%3E%2F No Image%3C/text%3E%3Ctext x='210' y='375' fill='%2364748b' font-family='Arial' font-size='16' text-anchor='middle'%3EOCG Only%3C/text%3E%3C/svg%3E";
+const CARD_BUCKET = 'https://storage.googleapis.com/yugioh-card-images-archetype-nexus/cards/';
 
-function makeCardImage(code, altText) {
-    const img = document.createElement('img');
-    img.alt = altText || `Card ${code}`;
-    img.loading = 'lazy';
+const cardName = code => cardMetadataCache[code]?.name || '';
+const isMonster = code => /Monster/i.test(cardMetadataCache[code]?.type || '');
+const archetypeOf = code => cardMetadataCache[code]?.archetype || '';
 
-    if (isOmegaCard(code)) {
-        img.src = PLACEHOLDER_OMEGA;
-        img.dataset.cardType = 'omega';
-        return img;
-    }
-
-    const gcsUrl = `https://storage.googleapis.com/yugioh-card-images-archetype-nexus/cards/${code}.png`;
-    const ygoUrl = cardMetadataCache[code]?.ygoImageUrl || `https://images.ygoprodeck.com/images/cards/${code}.jpg`;
-
-    img.src = gcsUrl;
-    img.onerror = function () {
-        if (!this.dataset.fallback) {
-            this.dataset.fallback = 'ygo';
-            this.src = ygoUrl;
-        } else {
-            this.onerror = null;
-            this.src = PLACEHOLDER_ALT_ART;
-        }
-    };
-    return img;
+// The passcode the picture sites file a card under: an alternate art can have one they don't know
+function artCode(code) {
+    const meta = cardMetadataCache[code];
+    return (meta && meta.ygoImageUrl && /(\d+)\.jpg$/.exec(meta.ygoImageUrl)?.[1]) || code;
 }
 
 // Fetch a list of IDs (single or batch) from YGOProDeck and store results.
@@ -813,6 +306,7 @@ async function fetchAndStoreCards(ids) {
                     name: card.name,
                     type: card.type,
                     race: card.race,
+                    archetype: card.archetype,
                     level: card.level,
                     rank: card.rank,
                     linkval: card.linkval,
@@ -851,27 +345,37 @@ async function fetchAndStoreCards(ids) {
     }
 }
 
+// EDOPro gives alternate arts the passcodes right after the card's own (its limit is 20 on),
+// and the card database doesn't know them all. Try the few before an unknown one.
+async function fetchAlternateArt(code) {
+    for (let base = code - 1; base >= code - 3; base--) {
+        if (!(base in cardMetadataCache)) await fetchAndStoreCards([base]);
+        if (cardMetadataCache[base]) {
+            cardMetadataCache[code] = { ...cardMetadataCache[base], id: code };
+            return;
+        }
+    }
+}
+
 async function fetchCardMetadata(cardIds) {
     // !(id in cardMetadataCache) treats null sentinels as "already tried, skip"
     const uniqueIds = [...new Set(cardIds)].filter(id => id > 0 && !isOmegaCard(id) && !(id in cardMetadataCache));
-    if (uniqueIds.length === 0) return;
+    const chunks = [];
+    for (let i = 0; i < uniqueIds.length; i += 20) chunks.push(uniqueIds.slice(i, i + 20));
 
-    const chunkSize = 20;
-    console.log(`[DeckSort] Fetching metadata for ${uniqueIds.length} cards...`);
-
-    for (let i = 0; i < uniqueIds.length; i += chunkSize) {
-        const chunk = uniqueIds.slice(i, i + chunkSize);
+    await Promise.all(chunks.map(async chunk => {
         const ok = await fetchAndStoreCards(chunk);
         // YGOProDeck 400s the whole batch if any ID is unknown.
         // Retry individually so normal cards in the same chunk still get cached.
         if (!ok && chunk.length > 1) {
             for (const id of chunk) {
-                if (!(id in cardMetadataCache)) {
-                    await fetchAndStoreCards([id]);
-                }
+                if (!(id in cardMetadataCache)) await fetchAndStoreCards([id]);
             }
         }
-    }
+        for (const id of chunk) {
+            if (!cardMetadataCache[id]) await fetchAlternateArt(id);
+        }
+    }));
 }
 
 function sortCardsByType(cardCodes, isExtraDeck = false) {
@@ -932,662 +436,477 @@ function sortCardsByType(cardCodes, isExtraDeck = false) {
     });
 }
 
-function renderDeckCards(containerId, cardCodes) {
-    const container = document.getElementById(containerId);
-    if (!container || !cardCodes || cardCodes.length === 0) {
-        if (container) container.innerHTML = '<span style="color: var(--text-muted); font-size: 0.7rem;">No cards</span>';
-        return;
-    }
-    container.innerHTML = '';
-
-    cardCodes.forEach((code, index) => {
-        if (!code || code <= 0) return;
-
-        const uniqueId = `${containerId}-card-${index}-${code}`;
-        const cardDiv = document.createElement('div');
-        cardDiv.className = 'deck-card';
-        cardDiv.id = uniqueId;
-
-        // Use fetched metadata if available
-        const cardData = cardMetadataCache[code];
-
-        if (cardData && window.CardLoader) {
-            // Optimized: Render directly using cached data
-            const img = makeCardImage(code, cardData.name);
-            img.className = 'yugioh-card';
-
-            cardDiv.appendChild(img);
-            cardDiv.style.cursor = 'pointer';
-
-            const triggerPopup = (e) => {
-                e.stopPropagation();
-                if (window.CardLoader && window.CardLoader.cardDataCache) {
-                    if (!window.CardLoader.cardDataCache[cardData.name]) {
-                        window.CardLoader.cardDataCache[cardData.name] = cardData;
-                    }
-                    window.CardLoader.showPopup(e, cardData.name);
-                }
-            };
-
-            cardDiv.addEventListener('click', triggerPopup);
-
-            cardDiv.addEventListener('mouseenter', () => {
-                if (window.CardLoader && img.src && !img.src.includes('back_high')) {
-                    window.CardLoader.showCardPreview(img.currentSrc || img.src);
-                }
-            });
-            cardDiv.addEventListener('mouseleave', () => {
-                if (window.CardLoader) window.CardLoader.hideCardPreview();
-            });
-
-        } else {
-            // Fallback: no cached metadata
-            const img = makeCardImage(code);
-            cardDiv.appendChild(img);
-
-            cardDiv.addEventListener('mouseenter', () => {
-                if (window.CardLoader && img.src && !img.src.includes('back_high')) {
-                    window.CardLoader.showCardPreview(img.currentSrc || img.src);
-                }
-            });
-            cardDiv.addEventListener('mouseleave', () => {
-                if (window.CardLoader) window.CardLoader.hideCardPreview();
-            });
-        }
-
-        container.appendChild(cardDiv);
-    });
-}
-
-function getSeverityColor(severity) {
-    switch (severity) {
-        case 'info': return 'rgba(56, 189, 248, 0.15)';
-        case 'warning': return 'rgba(251, 191, 36, 0.15)';
-        case 'critical': return 'rgba(248, 113, 113, 0.15)';
-        default: return 'rgba(148, 163, 184, 0.15)';
-    }
-}
-
-function getSeverityBorderColor(severity) {
-    switch (severity) {
-        case 'info': return 'rgba(56, 189, 248, 0.3)';
-        case 'warning': return 'rgba(251, 191, 36, 0.3)';
-        case 'critical': return 'rgba(248, 113, 113, 0.3)';
-        default: return 'rgba(148, 163, 184, 0.3)';
-    }
-}
-
-function getSeverityIcon(severity) {
-    switch (severity) {
-        case 'info': return 'ℹ️';
-        case 'warning': return '⚠️';
-        case 'critical': return '🔥';
-        default: return '❓';
-    }
-}
-
-// Known hand traps for visual highlighting
-const KNOWN_HAND_TRAPS = new Set([
-    23434538,   // Ash Blossom & Joyous Spring
-    14558127,   // Maxx "C"
-    10045474,   // Infinite Impermanence
-    59438930,   // Ghost Belle & Haunted Mansion
-    73642296,   // Ghost Ogre & Snow Rabbit
-    52038441,   // Effect Veiler
-    15693423,   // Droll & Lock Bird
-    94145021,   // D.D. Crow
-    97268402,   // Nibiru, the Primal Being
-    43898403,   // PSY-Framegear Gamma
-    49036338,   // Artifact Lancea
-    50078509,   // Ghost Mourner & Moonlit Chill
-]);
-
-function highlightHandCards(containerId, cardIds) {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-
-    const cards = container.querySelectorAll('.hand-card');
-    const targetIds = new Set(cardIds.map(Number));
-
-    cards.forEach(card => {
-        const cardId = Number(card.dataset.cardId);
-        if (targetIds.has(cardId)) {
-            card.classList.add('highlight');
-            card.classList.remove('dim');
-        } else {
-            card.classList.add('dim');
-            card.classList.remove('highlight');
-        }
-    });
-}
-
-function resetHandCards(containerId) {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-
-    const cards = container.querySelectorAll('.hand-card');
-    cards.forEach(card => {
-        card.classList.remove('highlight', 'dim');
-    });
-}
-
-// Helper to bind highlight events
-function bindTagHighlight(elementId, containerId, cardIds) {
-    const el = document.getElementById(elementId);
-    if (!el) return;
-    el.style.cursor = 'pointer';
-    el.onmouseenter = () => highlightHandCards(containerId, cardIds);
-    el.onmouseleave = () => resetHandCards(containerId);
-}
-
-// The cards behind one hand stat. The hand analyzer puts each stat's cards
-// under the same key it counts them by: database tags ("Extender",
-// "Searcher") or the roles it works out itself ("Starter", "Board Breaker"),
-// so the highlight always matches the number shown.
-function getCardsForCategory(category, cardsByTag) {
-    return Array.from(new Set(cardsByTag[category] || []));
-}
-
-// Roles the hand analyzer works out itself; they are not database tags.
-const DERIVED_ROLE_CATEGORIES = { 'Starter': 'consistency', 'Board Breaker': 'removal' };
-
-async function renderHandCards(containerId, cardCodes) {
-    const container = document.getElementById(containerId);
-    if (!container) return;
-
-    container.innerHTML = '';
-
-    if (!cardCodes || cardCodes.length === 0) {
-        container.innerHTML = '<span style="color: var(--text-muted); font-size: 0.75rem;">No hand data available</span>';
-        return;
-    }
-
-    // Fetch metadata for hand cards first (ensures popup has data)
-    const validCodes = cardCodes.slice(0, 7).filter(code => code && code > 0);
-    if (validCodes.length > 0) {
-        await fetchCardMetadata(validCodes);
-    }
-
-    validCodes.forEach((code, index) => {
-        const uniqueId = `${containerId}-card-${index}-${code}`;
-        const cardDiv = document.createElement('div');
-        cardDiv.className = 'hand-card';
-        cardDiv.id = uniqueId;
-        cardDiv.dataset.cardId = code;
-
-        // Add hand-trap class for visual highlighting
-        if (KNOWN_HAND_TRAPS.has(code)) {
-            cardDiv.classList.add('hand-trap');
-        }
-
-        // Use fetched metadata if available
-        const cardData = cardMetadataCache[code];
-
-        const img = makeCardImage(code, cardData ? cardData.name : `Card ${code}`);
-        cardDiv.appendChild(img);
-
-        cardDiv.style.cursor = 'pointer';
-
-        if (cardData && window.CardLoader) {
-            const triggerPopup = (e) => {
-                e.stopPropagation();
-                if (window.CardLoader.cardDataCache) {
-                    if (!window.CardLoader.cardDataCache[cardData.name]) {
-                        window.CardLoader.cardDataCache[cardData.name] = cardData;
-                    }
-                    window.CardLoader.showPopup(e, cardData.name);
-                }
-            };
-            cardDiv.addEventListener('click', triggerPopup);
-        } else {
-            cardDiv.addEventListener('click', (e) => {
-                e.stopPropagation();
-                console.warn('Card data not available for popup. ID:', code);
-            });
-        }
-
-        cardDiv.addEventListener('mouseenter', () => {
-            if (window.CardLoader && img.src && !img.src.includes('back_high')) {
-                window.CardLoader.showCardPreview(img.currentSrc || img.src);
-            }
+// The log has "Card #29301451" for a passcode the back end has no name for. Custom cards
+// have no name anywhere.
+function nameCards(log) {
+    const named = text => text.replace(/Card #(\d+)/g, (all, code) => cardName(code) || (isOmegaCard(code) ? 'a custom card' : all));
+    log.forEach(step => {
+        (step.actions || []).forEach(a => {
+            a.name = a.name ? named(a.name) : cardName(a.code);
         });
-        cardDiv.addEventListener('mouseleave', () => {
-            if (window.CardLoader) window.CardLoader.hideCardPreview();
+        if (step.label) step.label = named(step.label).replace(/^a custom/, 'A custom');
+    });
+}
+
+// A card anywhere in the report. Clicking it opens the card's pop-up, pointing at it shows it large.
+function cardHTML(code, { player, isStopped = false, count = 1, name = '' } = {}) {
+    const title = cardName(code) || name || 'Unknown card';
+    const src = isOmegaCard(code) ? PLACEHOLDER_OMEGA : `https://images.ygoprodeck.com/images/cards_small/${artCode(code)}.jpg`;
+    const owner = player === undefined ? '' : ` is-p${player + 1}`;
+    return `<button type="button" class="rr-card${owner}${isStopped ? ' is-stopped' : ''}" data-code="${Number(code) || 0}" title="${esc(title)}" aria-label="${esc(title)}${count > 1 ? `, ${count} copies` : ''}">`
+        + `<img src="${src}" alt="" width="268" height="391" loading="lazy">${count > 1 ? `<span class="rr-count">×${count}</span>` : ''}</button>`;
+}
+
+// `error` doesn't bubble, so catch it on the way down: our own copy of the picture, then a card back
+document.addEventListener('error', (e) => {
+    const img = e.target;
+    const card = img.tagName === 'IMG' && img.closest('.rr-card');
+    if (!card) return;
+    const tries = Number(img.dataset.tries || 0);
+    img.dataset.tries = tries + 1;
+    if (tries === 0) img.src = `${CARD_BUCKET}${artCode(card.dataset.code)}.png`;
+    else if (tries === 1) img.src = CARD_BACK;
+}, true);
+
+document.addEventListener('click', (e) => {
+    const card = e.target.closest('.rr-card');
+    const meta = card && cardMetadataCache[card.dataset.code];
+    if (!meta || !window.CardLoader) return;
+    e.stopPropagation();
+    if (window.CardLoader.cardDataCache && !window.CardLoader.cardDataCache[meta.name]) {
+        window.CardLoader.cardDataCache[meta.name] = meta;
+    }
+    window.CardLoader.showPopup(e, meta.name);
+});
+
+// (a card can also go away under the pointer, so don't wait for it to be left)
+let previewed = null;
+document.addEventListener('mouseover', (e) => {
+    const card = e.target.closest('.rr-card');
+    if (card === previewed || !window.CardLoader || !window.matchMedia('(hover: hover)').matches) return;
+    previewed = card;
+    const meta = card && cardMetadataCache[card.dataset.code];
+    if (meta) window.CardLoader.showCardPreview(meta.ygoImageUrl);
+    else window.CardLoader.hideCardPreview();
+});
+
+/* ==========================================================================
+   The report
+   ========================================================================== */
+
+// What both players started on, from the duel's first message. Some duels don't start
+// on 8000 LP, and replayInfo.startLP says 8000 for every .yrpX file.
+function startingLifePoints(data) {
+    const start = (data.replaySteps || []).find(s => s.type === 'MSG_START')?.details;
+    return start?.lp > 0 && start?.lp2 > 0 ? [start.lp, start.lp2] : null;
+}
+
+async function displayAnalysis(data) {
+    if (!data || (!data.moveLog && !data.handAnalysis && !data.decks)) {
+        showError('The analyzer couldn’t read this replay. Make sure it’s a .yrpX file from EDOPro.');
+        return;
+    }
+    currentAnalysisData = data;
+    await showReport({
+        log: rbBoardLog(data.moveLog || []),
+        names: data.playerNames,
+        decks: data.decks || [],
+        data,
+    });
+    setupComboSubmitSection(data);
+}
+
+const byId = id => document.getElementById(id);
+const dot = player => `<span class="rb-dot is-p${player + 1}" aria-hidden="true"></span>`;
+const isPhone = () => window.matchMedia('(max-width: 760px)').matches;
+
+async function showReport({ log, names, decks, data, title = '', isDuel = false }) {
+    const hands = [data?.handAnalysis?.player1Hand, data?.handAnalysis?.player2Hand];
+    // Names, types and archetypes of every card. The report is worth showing without them
+    // when the card database doesn't answer.
+    await Promise.race([
+        fetchCardMetadata([
+            ...decks.flatMap(d => [...(d?.main || []), ...(d?.extra || [])]),
+            ...log.flatMap(s => (s.actions || []).map(a => a.code)),
+            ...hands.flatMap(h => h?.openingHand || []),
+        ]),
+        new Promise(done => { setTimeout(done, 9000); }),
+    ]);
+    nameCards(log);
+
+    const startLP = data ? startingLifePoints(data) : null;
+    const report = ReplayReport.build({ log, data, names, startLP: startLP || undefined });
+    report.decks = [0, 1].map(p => decks[p] || { main: [], extra: [] });
+    report.hands = hands;
+    report.themes = report.decks.map(d => ReplayReport.deckTheme(d, archetypeOf));
+    report.missedWins = (data?.technicalTags || []).filter(t => t.name === 'Missed Lethal');
+
+    if (currentReplayBrowser) currentReplayBrowser.destroy();
+    currentReplayBrowser = null;
+    currentChart = null;
+    analysisContainer.dataset.mode = isDuel ? 'duel' : 'analysis';
+    byId('downloadBtn').hidden = isDuel;
+    showState('report');
+
+    drawHero(report);
+    drawResult(report, title);
+    byId('rr-play').hidden = !log.length;
+    byId('rr-no-moves').hidden = !!log.length;
+    if (log.length) {
+        drawTurns(report);
+        drawStats(report);
+        drawBoard(report, isDuel);
+    }
+    drawHands(report);
+    drawDecks(report);
+    window.scrollTo(0, 0);
+}
+
+// A picture of the card that stands for a player, or '' if there's none
+function faceArt(report, p) {
+    const code = ReplayReport.faceCard(report, p, report.decks[p], { archetypeOf, isMonster });
+    return code && !isOmegaCard(code) ? `https://images.ygoprodeck.com/images/cards_cropped/${artCode(code)}.jpg` : '';
+}
+
+// Both players in front of the card that stands for them. The winner's side is the brighter one.
+function drawHero(report) {
+    const { names, winner, themes } = report;
+    byId('rr-hero').innerHTML = [0, 1].map(p => {
+        const art = faceArt(report, p);
+        const longest = Math.max(...names[p].split(/\s+/).map(w => w.length), 5);
+        return `<div class="rr-side is-p${p + 1}${winner && winner.player !== p ? ' has-lost' : ''}">
+            ${art ? ['rr-art is-backdrop', 'rr-art'].map(c => `<img class="${c}" src="${art}" alt="" onerror="this.remove()">`).join('') : ''}
+            <p class="rr-side-text"><strong style="--longest:${longest}">${esc(names[p])}</strong><span>${esc(themes[p])}</span></p>
+        </div>`;
+    }).join('');
+}
+
+function drawResult(report, title) {
+    const { names, turns, lp, startLP, themes, moves, winner } = report;
+    const count = `${ReplayReport.points(moves)} ${ReplayReport.plural(moves, 'move')}`;
+    byId('rr-title').textContent = title || ReplayReport.headline(report);
+
+    const sentences = [];
+    if (themes[0] && themes[1]) sentences.push(`${themes[0]} against ${themes[1]}.`);
+    else if (themes[0] || themes[1]) sentences.push(`${themes[0] ? names[0] : names[1]} plays ${themes[0] || themes[1]}.`);
+    if (turns.length && winner) sentences.push(`${names[turns[0].player]} went first, and the duel took ${count}.`);
+    else if (turns.length > 1) sentences.push(`${names[turns[0].player]} went first.`);
+    if (title && moves) sentences.push(`${turns.length} ${ReplayReport.plural(turns.length, 'turn')}, ${count}.`);
+    byId('rr-summary').textContent = sentences.join(' ');
+
+    // Life points at the end of each turn. A long duel gets its last turns, which decide it.
+    const table = byId('rr-lp');
+    table.hidden = !lp || !turns.length;
+    if (table.hidden) return;
+    const shown = turns.slice(-6);
+    const columns = [
+        ...(shown.length === turns.length ? [{ label: 'Start', lp: startLP }] : []),
+        ...shown.map(t => ({ label: `Turn ${t.n}`, lp: t.lp })),
+    ];
+    table.innerHTML = `<caption>Life points at the end of each turn</caption>
+        <thead><tr><th scope="col">Player</th>${columns.map(c => `<th scope="col">${c.label}</th>`).join('')}</tr></thead>
+        <tbody>${[0, 1].map(p => `<tr><th scope="row"><span>${dot(p)}${esc(names[p])}</span></th>${columns.map(c => `<td>${ReplayReport.points(c.lp[p])}</td>`).join('')}</tr>`).join('')}</tbody>`;
+}
+
+const BAN = '<svg class="rb-icon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M6 6l12 12"/></svg>';
+const PLAY = '<svg class="rb-icon" viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path d="M7 4l13 8-13 8z" fill="currentColor"/></svg>';
+
+function stopHTML({ card, player, stoppedBy }) {
+    const word = stoppedBy ? 'stopped by' : 'negated';
+    return `<div class="rr-stop">${cardHTML(card.code, { player, isStopped: true, name: card.name })}
+        <span class="rr-stop-word">${BAN}${word}</span>
+        ${stoppedBy ? cardHTML(stoppedBy.card.code, { player: stoppedBy.player, name: stoppedBy.card.name }) : ''}</div>`;
+}
+
+function drawTurns(report) {
+    const { names, turns } = report;
+    const { points } = ReplayReport;
+    byId('rr-turns').innerHTML = turns.map((t, i) => {
+        const pictures = t.stops.length
+            ? t.stops.slice(0, 4).map(stopHTML).join('')
+            : t.pictures.map(c => cardHTML(c.code, { player: t.player, name: c.name })).join('');
+        return `<article class="rr-turn" id="turn-${i + 1}">
+            <div class="rr-turn-head">
+                <span class="rr-turn-number" aria-hidden="true">${t.n}</span>${dot(t.player)}
+                <span>${esc(ReplayReport.possessive(names[t.player]))} turn</span>
+                <button type="button" class="rr-watch" data-watch="${i}">${PLAY}<span>Watch turn ${t.n}</span></button>
+            </div>
+            <h3>${esc(t.title)}</h3>
+            ${t.text ? `<p>${esc(t.text)}</p>` : ''}
+            ${pictures ? `<div class="rr-pictures${t.stops.length ? ' has-stops' : ''}">${pictures}</div>` : ''}
+            <p class="rr-turn-end">Turn ends with cards at <b>${t.cards[0]} to ${t.cards[1]}</b>${t.lp ? ` and life points at <b>${points(t.lp[0])} to ${points(t.lp[1])}</b>` : ''}.</p>
+        </article>`;
+    }).join('');
+}
+
+byId('rr-turns').addEventListener('click', (e) => {
+    const button = e.target.closest('[data-watch]');
+    if (button && currentReplayBrowser) watchTurn(Number(button.dataset.watch));
+});
+
+function watchTurn(index) {
+    const { report } = currentReplayBrowser;
+    currentReplayBrowser.goTo(report.turns[index].start);
+    // On a phone the board in the report is off screen: go to it full screen
+    if (isPhone()) currentReplayBrowser.enterFullscreen();
+    currentReplayBrowser.play();
+}
+
+// The turn that's on the board says so in the list
+function showStep(step) {
+    if (currentChart) currentChart.setStep(step);
+    document.querySelectorAll('#rr-turns [data-watch]').forEach((button, i) => {
+        const { start, end, n } = currentReplayBrowser.report.turns[i];
+        const isOn = step >= start && step <= end;
+        if (button.classList.contains('is-on') === isOn) return;
+        button.classList.toggle('is-on', isOn);
+        button.querySelector('span').textContent = isOn ? 'On the board' : `Watch turn ${n}`;
+    });
+}
+
+function drawBoard(report, isDuel) {
+    const { names, log, winner, turns } = report;
+    const browser = new ReplayBrowser('replayBrowserContainer', log, names, {
+        decks: report.decks,
+        startLP: report.startLP,
+        // Share the deck-list metadata cache so ATK/DEF and zone counts reuse
+        // the lookups the deck lists already paid for.
+        cardMeta: cardMetadataCache,
+        fetchMeta: fetchCardMetadata,
+        stableIds: isDuel,
+        report,
+        art: [0, 1].map(p => faceArt(report, p)),
+        result: winner ? `${names[winner.player]} won on turn ${winner.turn}` : `${turns.length} ${ReplayReport.plural(turns.length, 'turn')}`,
+        panels: [
+            { id: 'hands', label: 'Hands', render: el => { el.innerHTML = handsPanel(report); wireRoles(el); } },
+            { id: 'chains', label: 'Chains', render: el => { el.innerHTML = chainsPanel(report); wireChains(el); } },
+            { id: 'decks', label: 'Decks', render: el => { el.innerHTML = '<div class="rr-decks-panel"></div>'; decksInto(el.firstChild, report); } },
+            { id: 'stats', label: 'Stats', render: el => { el.innerHTML = `<div class="rr-stats-panel">${statsTable(report)}${notesHTML(report)}</div>`; } },
+        ],
+        actions: [
+            ...(isDuel ? [] : [{ icon: 'down', label: 'Download data', run: downloadData }]),
+            { icon: 'up', label: 'Open another replay', primary: true, run: resetPage },
+        ],
+    });
+    currentReplayBrowser = browser;
+    browser.buildUI();
+    browser.wireFullscreenButtons();
+
+    currentChart = new DuelChart(byId('rr-chart'), report, {
+        turnMarks: true,
+        seek: step => browser.goTo(step),
+    });
+    byId('rr-legend').innerHTML = [0, 1].map(p => `<span>${dot(p)}${esc(names[p])}</span>`).join('');
+    browser.onStep = showStep;
+    showStep(browser.currentIndex);
+}
+
+// ── Side by side ──────────────────────────────────────────────────────────
+
+function statsTable({ names, stats }) {
+    const rows = [
+        ['Effects used', 'effects'], ['Effects that got through', 'through', '%'], ['Effects stopped', 'stopped'],
+        ['Special Summons', 'special'], ['Normal Summons', 'normal'], ['Actions in total', 'actions'],
+    ];
+    const cell = (value, other, unit) => `<td${value !== null && value > other ? ' class="is-most"' : ''}>${value === null ? 'None used' : `${value}${unit}`}</td>`;
+    return `<table class="rr-stats"><thead><tr><td></td>${names.map((n, p) => `<th scope="col"><span>${dot(p)}${esc(n)}</span></th>`).join('')}</tr></thead>
+        <tbody>${rows.map(([label, key, unit = '']) => `<tr><th scope="row">${label}</th>${cell(stats[0][key], stats[1][key], unit)}${cell(stats[1][key], stats[0][key], unit)}</tr>`).join('')}</tbody></table>`;
+}
+
+function notesHTML({ nibiru, names, missedWins }) {
+    const { listing, plural, points } = ReplayReport;
+    const notes = [];
+    if (nibiru.length) {
+        const by = [0, 1].filter(p => nibiru.some(t => t.player === p)).map(p => {
+            const mine = nibiru.filter(t => t.player === p);
+            return `${esc(names[p])} summoned ${listing(mine.map((t, i) => `${t.summons}${i ? '' : ' monsters'}${nibiru.length > 1 ? ` on turn ${t.n}` : ''}`))} before the Battle Phase.`;
         });
+        notes.push(`<strong>Nibiru was live on ${plural(nibiru.length, 'turn')} ${listing(nibiru.map(t => t.n))}.</strong> ${by.join(' ')}`);
+    }
+    missedWins.forEach(t => notes.push(`<strong>There may have been a win on turn ${t.turn}.</strong> ${esc(String(t.description).replace(/\d{4,}/g, points))}.`));
+    return notes.map(n => `<p class="rr-note"><svg class="rb-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18v.5"/></svg><span>${n}</span></p>`).join('');
+}
 
-        container.appendChild(cardDiv);
+function drawStats(report) {
+    const { turns, names } = report;
+    byId('rr-stats').innerHTML = statsTable(report);
+    byId('rr-notes').innerHTML = notesHTML(report);
+
+    const most = Math.max(1, ...turns.flatMap(t => t.actions));
+    const bars = byId('rr-actions');
+    bars.classList.toggle('is-dense', turns.length > 8);
+    bars.innerHTML = turns.map(t => `<div role="img" aria-label="Turn ${t.n}: ${esc(names[0])} ${t.actions[0]}, ${esc(names[1])} ${t.actions[1]}" title="Turn ${t.n}: ${esc(names[0])} ${t.actions[0]}, ${esc(names[1])} ${t.actions[1]}">
+        <span class="rr-bars">${t.actions.map((n, p) => `<span><i>${n}</i><b class="is-p${p + 1}" style="height:${(n / most * 100).toFixed(1)}%"></b></span>`).join('')}</span>
+        <span class="rr-bar-turn"><span>Turn </span>${t.n}</span></div>`).join('');
+}
+
+// ── Chains ────────────────────────────────────────────────────────────────
+
+// Every chain in which one player answered another effect
+function chainsPanel({ effects }) {
+    const chains = new Map();
+    effects.forEach(e => chains.set(e.chain, [...(chains.get(e.chain) || []), e]));
+    const rows = [...chains.values()].filter(links => links.length > 1).map(links => {
+        const stops = links.filter(l => l.stopped).map(l => (l.stoppedBy ? `<b>${esc(l.stoppedBy.card.name)}</b> stops ${esc(l.card.name)}` : `<b>${esc(l.card.name)}</b> is negated`));
+        const text = stops.length ? stops.join('. ') : links.length === 2 ? `<b>${esc(links[1].card.name)}</b> answers, both go through` : `${links.length} links, all go through`;
+        return `<li><span class="rr-chain-turn">Turn ${links[0].turn}</span>
+            <span class="rr-chain-cards">${links.map(l => cardHTML(l.card.code, { player: l.player, isStopped: l.stopped, name: l.card.name })).join('')}</span>
+            <button type="button" class="rr-chain-go" data-step="${links[0].step}">${text}.</button></li>`;
+    });
+    return rows.length ? `<ol class="rr-chains">${rows.join('')}</ol>` : '<p class="rr-empty">Nobody answered an effect in this duel.</p>';
+}
+
+function wireChains(el) {
+    el.addEventListener('click', (e) => {
+        const row = e.target.closest('[data-step]');
+        if (row) currentReplayBrowser.goTo(Number(row.dataset.step));
     });
 }
 
-// Render categorized tags with collapsible support. `tagCategories` (tag ->
-// database category) comes with newer hand analyses; without it the tags are
-// grouped by CardLoader's copy of the tags table.
-function renderCategorizedTags(containerId, tagBreakdown, cardsByTag, prefix, tagCategories) {
-    const container = document.getElementById(containerId);
-    if (!container) return;
+// ── Opening hands ─────────────────────────────────────────────────────────
 
-    if (!tagBreakdown || Object.keys(tagBreakdown).length === 0) {
-        container.innerHTML = '';
-        return;
-    }
+const VERDICTS = { god_hand: 'Perfect', good: 'Good', average: 'Average', brick: 'Brick', unplayable: 'Unplayable' };
 
-    // Get utils from CardLoader
-    let utils = {};
-    if (window.CardLoader && window.CardLoader._getUtils) {
-        utils = window.CardLoader._getUtils();
-    }
+// The kinds of cards a hand is scored on. Pointing at one (or pressing it) shows which
+// cards those are; `cardsByTag` has them under the same key they're counted by.
+const HAND_ROLES = [
+    ['Starter', 'startersInHand', 'starter'], ['Searcher', 'searchersInHand', 'searcher'], ['Extender', 'extendersInHand', 'extender'],
+    ['Hand Trap', 'handTrapsInHand', 'hand trap'], ['Board Breaker', 'boardBreakersInHand', 'board breaker'],
+];
 
-    // Fallbacks
-    const KNOWN_CATEGORIES = utils.KNOWN_TAG_CATEGORIES || {};
-    const CATEGORY_COLORS = utils.TAG_CATEGORY_COLORS || {};
-    const PRIORITY = utils.CATEGORY_PRIORITY || {};
+// The analysis counts the cards that are better left in the Deck in its verdict, and so do we
+const verdictText = hand => String(hand.verdictExplanation || '').replace(/ with \d+ "Garnet" brick\(s\)/, '');
 
-    // Group tags
-    const grouped = {};
-    const dbCategories = tagCategories || {};
-    Object.entries(tagBreakdown).forEach(([tag, count]) => {
-        const cat = String(dbCategories[tag] || KNOWN_CATEGORIES[tag] || DERIVED_ROLE_CATEGORIES[tag] || 'default').toLowerCase();
-        if (!grouped[cat]) grouped[cat] = [];
-        grouped[cat].push({ tag, count });
-    });
+function handHTML(report, p) {
+    const hand = report.hands[p];
+    // The first draw of the log. The analysis also counts the card a player draws on turn 1 in old formats.
+    const cards = report.openingHands[p].length ? report.openingHands[p] : hand?.openingHand || [];
+    if (!cards.length) return '';
+    const first = report.turns.length ? report.turns[0].player === p : hand?.isGoingFirst;
+    const hasRoles = hand && hand.tagsAvailable !== false && hand.cardsByTag;
+    const chip = (name, codes, count) => `<button type="button" class="rr-role" aria-pressed="false" data-codes="${codes.map(Number).join(' ')}"><b>${count}</b> ${esc(name)}</button>`;
+    const roles = hasRoles ? HAND_ROLES.map(([tag, key, label]) => {
+        const n = hand[key] ?? 0;
+        return n || tag !== 'Hand Trap' ? chip(ReplayReport.plural(n, label), hand.cardsByTag[tag] || [], n) : '';
+    }).join('') : '';
+    const more = hasRoles ? Object.entries(hand.tagBreakdown || {}).filter(([tag]) => !HAND_ROLES.some(([t]) => t === tag)).sort((a, b) => b[1] - a[1]) : [];
+    const spare = hand?.garnetsInHand ? ` ${hand.garnetsInHand === 1 ? 'One card is' : `${hand.garnetsInHand} cards are`} better left in the Deck.` : '';
 
-    // Sort categories
-    const sortedCategories = Object.keys(grouped).sort((a, b) => {
-        const pA = PRIORITY[a] || 99;
-        const pB = PRIORITY[b] || 99;
-        return pA - pB;
-    });
+    return `<section class="rr-hand">
+        <h3>${dot(p)}${esc(report.names[p])}<span>${first ? 'Went first' : 'Went second'}</span></h3>
+        <div class="rr-hand-cards">${cards.map(code => cardHTML(code)).join('')}</div>
+        ${hand ? `<p><strong>${VERDICTS[hand.verdict] || 'Not scored'}${Number.isFinite(hand.handQualityScore) ? `, ${hand.handQualityScore} out of 100` : ''}.</strong> ${esc(verdictText(hand))}${spare}</p>` : ''}
+        ${roles ? `<div class="rr-roles">${roles}</div>` : ''}
+        ${more.length ? `<details class="rr-more"><summary>What else is in this hand</summary><div class="rr-roles">${more.map(([tag, n]) => chip(tag, hand.cardsByTag[tag] || [], n)).join('')}</div></details>` : ''}
+    </section>`;
+}
 
-    // Build HTML
-    let html = '';
-    sortedCategories.forEach(cat => {
-        const tags = grouped[cat].sort((a, b) => b.count - a.count);
-        const colorData = CATEGORY_COLORS[cat] || CATEGORY_COLORS['default'] || { bg: 'bg-gray-700', text: 'text-gray-300', border: 'border-gray-600' };
+const handsPanel = report => `<div class="rr-hands-panel">${[0, 1].map(p => handHTML(report, p)).join('')}</div>`;
 
-        // Capitalize category name
-        const catName = cat.charAt(0).toUpperCase() + cat.slice(1);
+function drawHands(report) {
+    const html = [0, 1].map(p => handHTML(report, p)).join('');
+    byId('hands').hidden = !html;
+    byId('rr-hands').innerHTML = html;
+    wireRoles(byId('rr-hands'));
+}
 
-        // High priority categories open by default
-        const isOpen = (PRIORITY[cat] || 99) <= 3 ? 'open' : '';
-
-        html += `<details class="group mb-2 border border-white/5 rounded-lg bg-white/5 overflow-hidden transition-all duration-200" ${isOpen}>
-            <summary class="flex items-center justify-between p-2 cursor-pointer select-none list-none text-[0.65rem] font-bold uppercase tracking-wider ${colorData.text} bg-black/20 hover:bg-black/40 transition-colors">
-                <span class="flex items-center gap-2">
-                    <span>${catName}</span>
-                    <span class="bg-black/30 px-1.5 rounded text-[0.6rem] opacity-70 border border-white/5 shadow-inner">${tags.length}</span>
-                </span>
-                <i class="fas fa-chevron-down transform group-open:rotate-180 transition-transform duration-200 opacity-50 text-[0.6rem]"></i>
-            </summary>
-            <div class="flex flex-wrap gap-2 p-3 pt-2 bg-black/10 border-t border-white/5">`;
-
-        tags.forEach(({ tag, count }) => {
-            const cardIds = cardsByTag[tag] || [];
-            const idsString = JSON.stringify(cardIds);
-
-            html += `<div class="tag-pill ${colorData.bg} ${colorData.text} ${colorData.border} border border-opacity-40 hover:bg-opacity-30 cursor-help"
-                    style="padding: 2px 8px; border-radius: 9999px; font-size: 0.75rem; display: flex; align-items: center; gap: 0.5rem; transition: all 0.2s;"
-                    onmouseenter='highlightHandCards("${prefix}HandCards", ${idsString})'
-                    onmouseleave='resetHandCards("${prefix}HandCards")'>
-                    <span class="tag-name font-medium">${tag}</span>
-                    <span class="tag-count opacity-75 text-[0.65rem] bg-black/20 px-1.5 py-0.5 rounded-full min-w-[1.2em] text-center shadow-sm">${count}</span>
-                </div>`;
+function wireRoles(root) {
+    root.querySelectorAll('.rr-hand').forEach(hand => {
+        const show = role => {
+            const codes = role ? role.dataset.codes.split(' ') : null;
+            hand.querySelectorAll('.rr-hand-cards .rr-card').forEach(card => {
+                card.classList.toggle('is-dim', !!codes && !codes.includes(card.dataset.code));
+                card.classList.toggle('is-lit', !!codes && codes.includes(card.dataset.code));
+            });
+        };
+        const pressed = () => hand.querySelector('.rr-role[aria-pressed="true"]');
+        hand.addEventListener('mouseover', e => { const role = e.target.closest('.rr-role'); if (role) show(role); });
+        hand.addEventListener('mouseout', e => { if (e.target.closest('.rr-role')) show(pressed()); });
+        hand.addEventListener('click', e => {
+            const role = e.target.closest('.rr-role');
+            if (!role) return;
+            const was = pressed();
+            if (was) was.setAttribute('aria-pressed', 'false');
+            if (role !== was) role.setAttribute('aria-pressed', 'true');
+            show(pressed());
         });
-
-        html += `</div></details>`;
-    });
-
-    container.innerHTML = html;
-}
-
-function createTempoChart(perTurnMetrics, playerNames) {
-    const ctx = document.getElementById('tempoChart').getContext('2d');
-
-    if (tempoChartInstance) {
-        tempoChartInstance.destroy();
-    }
-
-    if (!perTurnMetrics || perTurnMetrics.length === 0) {
-        return;
-    }
-
-    const p1Name = playerNames?.[0] || 'Player 1';
-    const p2Name = playerNames?.[1] || 'Player 2';
-
-    const labels = perTurnMetrics.map(t => `Turn ${t.turn}`);
-    const p1TotalActions = perTurnMetrics.map(t => t.player1?.totalActions || 0);
-    const p2TotalActions = perTurnMetrics.map(t => t.player2?.totalActions || 0);
-
-    tempoChartInstance = new Chart(ctx, {
-        type: 'bar',
-        data: {
-            labels: labels,
-            datasets: [
-                {
-                    label: p1Name,
-                    data: p1TotalActions,
-                    backgroundColor: 'rgba(56, 189, 248, 0.8)',
-                    borderColor: 'rgb(56, 189, 248)',
-                    borderWidth: 2
-                },
-                {
-                    label: p2Name,
-                    data: p2TotalActions,
-                    backgroundColor: 'rgba(244, 114, 182, 0.8)',
-                    borderColor: 'rgb(244, 114, 182)',
-                    borderWidth: 2
-                }
-            ]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            scales: {
-                x: {
-                    grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                    ticks: { color: '#94a3b8' }
-                },
-                y: {
-                    grid: { color: 'rgba(255, 255, 255, 0.1)' },
-                    ticks: { color: '#94a3b8' },
-                    beginAtZero: true,
-                    title: {
-                        display: true,
-                        text: 'Actions',
-                        color: '#94a3b8'
-                    }
-                }
-            },
-            plugins: {
-                legend: {
-                    labels: { color: '#e2e8f0' },
-                    position: 'top'
-                },
-                tooltip: {
-                    backgroundColor: 'rgba(15, 23, 42, 0.9)',
-                    titleColor: '#e2e8f0',
-                    bodyColor: '#e2e8f0',
-                    borderColor: 'rgba(255, 255, 255, 0.1)',
-                    borderWidth: 1,
-                    callbacks: {
-                        afterLabel: function (context) {
-                            const index = context.dataIndex;
-                            const turn = perTurnMetrics[index];
-                            const isPlayer1 = context.datasetIndex === 0;
-                            const playerData = isPlayer1 ? turn.player1 : turn.player2;
-
-                            if (!playerData) return '';
-
-                            const lines = [];
-                            if (playerData.normalSummons > 0) lines.push(`NS: ${playerData.normalSummons}`);
-                            if (playerData.specialSummons > 0) lines.push(`SS: ${playerData.specialSummons}`);
-                            if (playerData.effectActivations > 0) lines.push(`FX: ${playerData.effectActivations}`);
-                            return lines.join(', ');
-                        }
-                    }
-                }
-            }
-        }
     });
 }
 
-const verticalLinePlugin = {
-    id: 'verticalLine',
-    afterDraw: chart => {
-        if (chart.activeSnapshotIndex !== undefined && chart.activeSnapshotIndex >= 0) {
-            const ctx = chart.ctx;
-            const x = chart.scales.x.getPixelForValue(chart.activeSnapshotIndex);
-            const topY = chart.scales.y.top;
-            const bottomY = chart.scales.y.bottom;
+// ── Decks ─────────────────────────────────────────────────────────────────
 
-            ctx.save();
-            ctx.beginPath();
-            ctx.moveTo(x, topY);
-            ctx.lineTo(x, bottomY);
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.7)';
-            ctx.setLineDash([5, 5]);
-            ctx.stroke();
-            ctx.restore();
-        }
-    }
-};
-
-function updateChartHighlight(turn, phase) {
-    if (!chartInstance || !currentAnalysisData?.resourceAnalysis?.snapshots) return;
-    
-    const snapshots = currentAnalysisData.resourceAnalysis.snapshots;
-    let targetIndex = -1;
-    
-    const safePhase = phase ? String(phase).trim().toLowerCase() : '';
-    
-    // Find the exact matching snapshot
-    for (let i = 0; i < snapshots.length; i++) {
-        const s = snapshots[i];
-        const sPhase = s.phase ? String(s.phase).trim().toLowerCase() : '';
-        if (s.turn === turn && sPhase === safePhase) {
-            targetIndex = i;
-            break;
-        }
-    }
-
-    // Fallback: If no exact phase match, just use the first/last snapshot of this turn
-    if (targetIndex === -1 && turn !== undefined) {
-        for (let i = 0; i < snapshots.length; i++) {
-            if (snapshots[i].turn === turn) {
-                targetIndex = i;
-                // Keep searching to find the latest phase in this turn that is <= current state? 
-                // Just breaking on the first one is fine as a fallback.
-            }
-        }
-    }
-    
-    if (targetIndex !== -1 && chartInstance.activeSnapshotIndex !== targetIndex) {
-        chartInstance.activeSnapshotIndex = targetIndex;
-        chartInstance.update('none'); // Update without animation
-    }
+function deckHTML(deck) {
+    return [['Main Deck', deck.main || [], false], ['Extra Deck', deck.extra || [], true]].filter(([, codes]) => codes.length).map(([name, codes, isExtra]) => {
+        const copies = new Map();
+        sortCardsByType(codes, isExtra).forEach(code => copies.set(code, (copies.get(code) || 0) + 1));
+        return `<h3>${name}, ${codes.length} ${ReplayReport.plural(codes.length, 'card')}</h3>
+            <div class="rr-deck">${[...copies].map(([code, count]) => cardHTML(code, { count })).join('')}</div>`;
+    }).join('');
 }
 
-function createChart(snapshots, playerNames) {
-    const ctx = document.getElementById('advantageChart').getContext('2d');
-
-    if (chartInstance) {
-        chartInstance.destroy();
-    }
-
-    if (!snapshots || snapshots.length === 0) return;
-
-    // Prepare data
-    const labels = snapshots.map(s => `T${s.turn} ${s.phase}`);
-    const player1Data = snapshots.map(s => s.player1.total);
-    const player2Data = snapshots.map(s => s.player2.total);
-    const deltaData = snapshots.map(s => s.delta);
-
-    chartInstance = new Chart(ctx, {
-        type: 'line',
-        plugins: [verticalLinePlugin],
-        data: {
-            labels,
-            datasets: [
-                {
-                    label: playerNames?.[0] || 'Player 1',
-                    data: player1Data,
-                    borderColor: '#38bdf8',
-                    backgroundColor: 'rgba(56, 189, 248, 0.1)',
-                    borderWidth: 3,
-                    fill: true,
-                    tension: 0.3,
-                    pointRadius: 4,
-                    pointHoverRadius: 6
-                },
-                {
-                    label: playerNames?.[1] || 'Player 2',
-                    data: player2Data,
-                    borderColor: '#f472b6',
-                    backgroundColor: 'rgba(244, 114, 182, 0.1)',
-                    borderWidth: 3,
-                    fill: true,
-                    tension: 0.3,
-                    pointRadius: 4,
-                    pointHoverRadius: 6
-                },
-                {
-                    label: 'Delta (P1 - P2)',
-                    data: deltaData,
-                    borderColor: '#a78bfa',
-                    backgroundColor: 'transparent',
-                    borderWidth: 2,
-                    borderDash: [5, 5],
-                    tension: 0.3,
-                    pointRadius: 0,
-                    yAxisID: 'delta'
-                }
-            ]
-        },
-        options: {
-            responsive: true,
-            maintainAspectRatio: false,
-            interaction: {
-                mode: 'index',
-                intersect: false
-            },
-            onClick: (e, activeElements) => {
-                if (!activeElements || activeElements.length === 0 || !currentReplayBrowser) return;
-                const index = activeElements[0].index;
-                const snapshot = snapshots[index];
-                if (!snapshot) return;
-
-                // Jump the replay browser to the start of this turn/phase
-                const targetTurn = snapshot.turn;
-                const targetPhase = snapshot.phase;
-
-                let targetStepIndex = -1;
-                for (let i = 0; i < currentReplayBrowser.moveLog.length; i++) {
-                    const step = currentReplayBrowser.moveLog[i];
-                    if (step.turn === targetTurn && step.phase === targetPhase) {
-                        targetStepIndex = i;
-                        break;
-                    }
-                }
-
-                if (targetStepIndex !== -1) {
-                    if (currentReplayBrowser.isPlaying) currentReplayBrowser.togglePlay();
-                    currentReplayBrowser._rebuildTo(targetStepIndex);
-                    currentReplayBrowser.currentIndex = targetStepIndex;
-                    // Auto-scroll to the replay browser for convenience
-                    document.getElementById('replayBrowserSection').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                }
-            },
-            plugins: {
-                legend: {
-                    position: 'top',
-                    labels: {
-                        color: '#94a3b8',
-                        usePointStyle: true,
-                        padding: 20
-                    }
-                },
-                tooltip: {
-                    backgroundColor: 'rgba(15, 23, 42, 0.9)',
-                    titleColor: '#e2e8f0',
-                    bodyColor: '#94a3b8',
-                    borderColor: 'rgba(255, 255, 255, 0.1)',
-                    borderWidth: 1,
-                    padding: 12,
-                    callbacks: {
-                        label: function (context) {
-                            const label = context.dataset.label || '';
-                            const value = context.parsed.y;
-                            if (context.datasetIndex === 2) {
-                                return `${label}: ${value >= 0 ? '+' : ''}${value}`;
-                            }
-                            return `${label}: ${value} cards`;
-                        }
-                    }
-                }
-            },
-            scales: {
-                x: {
-                    grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                    ticks: {
-                        color: '#64748b',
-                        maxRotation: 45,
-                        minRotation: 45
-                    }
-                },
-                y: {
-                    position: 'left',
-                    title: {
-                        display: true,
-                        text: 'Total Resources (Hand + Field)',
-                        color: '#94a3b8'
-                    },
-                    grid: { color: 'rgba(255, 255, 255, 0.05)' },
-                    ticks: { color: '#64748b' },
-                    beginAtZero: true
-                },
-                delta: {
-                    position: 'right',
-                    title: {
-                        display: true,
-                        text: 'Advantage Delta',
-                        color: '#a78bfa'
-                    },
-                    grid: { drawOnChartArea: false },
-                    ticks: { color: '#a78bfa' }
-                }
-            }
-        }
-    });
-}
-
-// Function to update Chain Analysis UI
-function updateChainAnalysis(chainData) {
-    const section = document.getElementById('chainAnalysisSection');
-
-    if (!chainData || !chainData.summary) {
-        section.classList.add('hidden');
-        return;
-    }
-
-    const s = chainData.summary;
-
-    // Show section
-    section.classList.remove('hidden');
-
-    // Match Stats
-    document.getElementById('totalInteractions').textContent = s.totalInteractions || 0;
-    document.getElementById('totalNegates').textContent = s.totalNegates || 0;
-    document.getElementById('negateSuccessRate').textContent = (s.negateSuccessRate || 0) + '%';
-    document.getElementById('baitsForced').textContent = s.baitsForced || 0;
-
-    // Helper to render bars
-    const renderBar = (idPrefix, val, max = 100) => {
-        const elVal = document.getElementById(idPrefix + 'Val');
-        const elBar = document.getElementById(idPrefix + 'Bar');
-        if (elVal) elVal.textContent = (val || 0) + '%';
-        if (elBar) elBar.style.width = Math.min(val || 0, 100) + '%';
+function decksInto(root, { names, decks }) {
+    const has = [0, 1].filter(p => (decks[p].main || []).length || (decks[p].extra || []).length);
+    root.innerHTML = `<div class="rr-switch" role="group" aria-label="Whose deck">${has.map(p => `<button type="button" data-player="${p}">${esc(names[p])}</button>`).join('')}</div><div class="rr-deck-cards"></div>`;
+    const show = p => {
+        root.querySelectorAll('.rr-switch button').forEach(b => b.setAttribute('aria-pressed', String(Number(b.dataset.player) === p)));
+        root.querySelector('.rr-deck-cards').innerHTML = deckHTML(decks[p]);
     };
-
-    // Player 1 Stats
-    if (s.player1Stats) {
-        const p1 = s.player1Stats;
-        renderBar('p1DefEff', p1.defensiveEfficiency);
-        renderBar('p1OffRes', p1.offensiveResilience);
-        renderBar('p1ChainWin', p1.chainWinRate);
-        document.getElementById('p1EffectsUsed').textContent = p1.effectsActivated || 0;
-        document.getElementById('p1ChainsWon').textContent = p1.chainsWon || 0;
-    }
-
-    // Player 2 Stats
-    if (s.player2Stats) {
-        const p2 = s.player2Stats;
-        renderBar('p2DefEff', p2.defensiveEfficiency);
-        renderBar('p2OffRes', p2.offensiveResilience);
-        renderBar('p2ChainWin', p2.chainWinRate);
-        document.getElementById('p2EffectsUsed').textContent = p2.effectsActivated || 0;
-        document.getElementById('p2ChainsWon').textContent = p2.chainsWon || 0;
-    }
+    root.querySelector('.rr-switch').addEventListener('click', e => { if (e.target.dataset.player) show(Number(e.target.dataset.player)); });
+    if (has.length) show(has[0]);
+    return has.length;
 }
+
+function drawDecks(report) {
+    byId('decks').hidden = !decksInto(byId('rr-decks'), report);
+}
+
+/* ==========================================================================
+   Account and feedback
+   ========================================================================== */
+
+document.addEventListener('DOMContentLoaded', async () => {
+    const session = window.Auth && await window.Auth.getSession();
+    if (!session) return;
+    byId('login-cta').hidden = true;
+    if (!byId('contribute-checkbox').disabled) {
+        byId('shareNote').textContent = 'Only the card sequences are used, for the combo player. You’re signed in, so the replay is saved to your account even if you untick this.';
+    }
+
+    const meta = session.user.user_metadata || {};
+    const chip = byId('header-account-link');
+    chip.textContent = meta.full_name || meta.name || meta.user_name || 'My account';
+    chip.title = 'My replays';
+    if (meta.avatar_url) {
+        const picture = new Image(24, 24);
+        picture.src = meta.avatar_url;
+        picture.alt = '';
+        chip.prepend(picture);
+    }
+    chip.hidden = false;
+});
+
+// Netlify takes the form at any page of the site; sending it here keeps the report open
+byId('replayFeedbackForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const button = form.querySelector('.replay-feedback-submit');
+    button.disabled = true;
+    button.textContent = 'Sending…';
+    try {
+        const res = await fetch('/', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams(new FormData(form)).toString(),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        form.hidden = true;
+        byId('replayFeedbackThanks').hidden = false;
+    } catch (err) {
+        console.error('[feedback]', err);
+        button.disabled = false;
+        button.textContent = 'That didn’t send. Try again';
+    }
+});
 
 /* ==========================================================================
    Combo Guide Upload & Direct Submission System
@@ -1615,17 +934,19 @@ function initComboUploadMode(archetypeName) {
     const returnLink = document.getElementById('combo-banner-return');
     const backLink = document.getElementById('combo-submit-back-link');
 
-    if (banner) banner.style.display = 'block';
+    if (banner) banner.hidden = false;
     if (bannerArchetype) bannerArchetype.textContent = archetypeName;
 
     const deckGuideUrl = getDeckGuideUrl(archetypeName);
     if (returnLink) returnLink.href = deckGuideUrl;
     if (backLink) backLink.href = deckGuideUrl;
 
-    const dropText = dropZone ? dropZone.querySelector('p') : null;
-    if (dropText) {
-        dropText.innerHTML = `Drop your <strong>${esc(archetypeName)}</strong> .yrpx replay file here or click to upload`;
-    }
+    // handleFile() always saves here: the combo is submitted from the saved replay
+    const share = document.getElementById('contribute-checkbox');
+    share.checked = share.disabled = true;
+    document.getElementById('shareNote').textContent = 'A combo is submitted from the saved replay, so this stays on.';
+
+    document.getElementById('dropText').textContent = `Drop your ${archetypeName} replay here`;
 }
 
 async function resolveArchetypeId(client, archetypeName) {
@@ -1665,13 +986,13 @@ function setupComboSubmitSection(data) {
     const archetypeParam = urlParams.get('archetype');
     const isComboMode = urlParams.get('action') === 'combo' || !!archetypeParam;
 
-    // Show section if in combo mode OR if server created a replay ID
-    if (!isComboMode && !data.replayid) {
-        section.style.display = 'none';
+    // Only for someone who came from a deck guide to submit a combo
+    if (!isComboMode) {
+        section.hidden = true;
         return;
     }
 
-    section.style.display = 'block';
+    section.hidden = false;
 
     const titleInput = document.getElementById('combo-guide-title');
     const descInput = document.getElementById('combo-guide-desc');
@@ -1696,15 +1017,15 @@ function setupComboSubmitSection(data) {
     // Check auth status
     const checkAuth = async () => {
         if (!window.Auth) {
-            if (loginPrompt) loginPrompt.style.display = 'block';
+            if (loginPrompt) loginPrompt.hidden = false;
             return null;
         }
         const session = await window.Auth.getSession();
         if (!session || !session.user) {
-            if (loginPrompt) loginPrompt.style.display = 'block';
+            if (loginPrompt) loginPrompt.hidden = false;
             return null;
         }
-        if (loginPrompt) loginPrompt.style.display = 'none';
+        if (loginPrompt) loginPrompt.hidden = true;
         return session;
     };
 
@@ -1722,7 +1043,7 @@ function setupComboSubmitSection(data) {
             const title = titleInput?.value?.trim();
             if (!title) {
                 if (msgEl) {
-                    msgEl.style.color = '#ef4444';
+                    msgEl.classList.add('is-error');
                     msgEl.textContent = 'Please provide a title for this combo guide.';
                 }
                 return;
@@ -1731,16 +1052,16 @@ function setupComboSubmitSection(data) {
             const replayId = data.replayid;
             if (!replayId) {
                 if (msgEl) {
-                    msgEl.style.color = '#ef4444';
-                    msgEl.textContent = 'Replay ID was not created. Please ensure "Share with community" is enabled or re-upload.';
+                    msgEl.classList.add('is-error');
+                    msgEl.textContent = 'This replay wasn’t saved, so it can’t be submitted. Upload it again with “Share this replay with the community” ticked.';
                 }
                 return;
             }
 
             submitBtn.disabled = true;
-            submitBtn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Submitting...';
+            submitBtn.textContent = 'Submitting…';
             if (msgEl) {
-                msgEl.style.color = '#a3a3a3';
+                msgEl.classList.remove('is-error');
                 msgEl.textContent = 'Saving combo guide...';
             }
 
@@ -1791,19 +1112,18 @@ function setupComboSubmitSection(data) {
                     }
                 }
 
-                if (formEl) formEl.style.display = 'none';
-                if (successEl) successEl.style.display = 'block';
+                if (formEl) formEl.hidden = true;
+                if (successEl) successEl.hidden = false;
                 if (statusBadge) {
                     statusBadge.textContent = 'Submitted (Pending Review)';
-                    statusBadge.style.background = 'rgba(34,197,94,0.2)';
-                    statusBadge.style.color = '#4ade80';
+                    statusBadge.classList.add('is-done');
                 }
             } catch (err) {
                 console.error('[submitCombo] Error:', err);
                 submitBtn.disabled = false;
-                submitBtn.innerHTML = '<i class="fas fa-cloud-upload-alt"></i> Submit for Review';
+                submitBtn.textContent = 'Submit for review';
                 if (msgEl) {
-                    msgEl.style.color = '#ef4444';
+                    msgEl.classList.add('is-error');
                     msgEl.textContent = `Submission failed: ${err.message || 'Unknown error'}`;
                 }
             }

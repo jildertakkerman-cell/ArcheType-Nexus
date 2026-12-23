@@ -58,7 +58,7 @@ Every archetype features an individual deep-dive page detailing:
 - **Dynamic Background Tracks**: Curated audio themes with smooth fades tailored to the mood of each lore universe.
 
 ### 📊 Competitive Tools & Replay Utilities
-- **Replay Analyzer** (`pages/Replay-Analyzer.html`): Inspect YGOPro and Master Duel replays, analyze play frequency, disruption counts, and match timelines.
+- **Replay Analyzer** (`pages/Replay-Analyzer.html`): Turns an EDOPro replay into a match report: who won and how, every turn in words, which effects were stopped, both opening hands and decks, and a board that plays the duel, also full screen.
 - **Replay-to-PDF Converter** (`pages/Replay-Converter.html`): Turn match replays into printable or shareable PDF play sheets.
 - **My Replays & Accounts** (`pages/My-Replays.html`): Supabase-powered authentication for bookmarking followed archetypes and managing saved replays.
 
@@ -84,7 +84,7 @@ ArcheType-Nexus/
 ├── pages/                       # 500+ archetype analyses, tools, and guide pages
 │   ├── Beginners-Guide.html     # Comprehensive player onboarding guide
 │   ├── Banlist.html             # Live banlist viewer & Genesys format tracker
-│   ├── Replay-Analyzer.html     # Replay file analyzer & statistics dashboard
+│   ├── Replay-Analyzer.html     # Match report of an EDOPro replay
 │   ├── Replay-Converter.html    # Replay-to-PDF conversion tool
 │   ├── My-Replays.html          # User account & saved replay dashboard
 │   ├── Admin.html               # Administration portal
@@ -104,7 +104,10 @@ ArcheType-Nexus/
 │   │   ├── lore-music.js        # Dynamic audio engine with smooth fades
 │   │   ├── synergy-tags.js      # Cross-engine tag mapping
 │   │   ├── auth.js              # Supabase authentication integration
-│   │   └── replay-analyzer.js   # In-browser match replay parser
+│   │   ├── replay-analyzer.js   # Replay upload & the match report page
+│   │   ├── replay-report.js     # What happened in a duel, counted and in words
+│   │   ├── replay-browser.js    # The board that plays a replay, in the page or full screen
+│   │   └── duel-chart.js        # Cards per move, chart and timeline of a replay
 │   ├── data/                    # Central JSON data storage:
 │   │   ├── banlist.json         # Current TCG & OCG banlists
 │   │   ├── genesys_points.json  # Genesys format card point values
