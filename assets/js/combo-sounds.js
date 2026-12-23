@@ -31,6 +31,7 @@ class ComboSounds {
     static _voices = [];
     static _lastPlay = {};
     static _t0 = 0;
+    static _openAt = 0;
     static _cents = 0;
     static _wet = null;
     static _wideNoiseBuf = null;
@@ -63,7 +64,7 @@ class ComboSounds {
         'attach':         ['_attach',         'minor',   3.8, 0.6,  60],
         'normal-summon':  ['_normalSummon',   'minor',  -1.0, 0.7,  70],
         'special-summon': ['_specialSummon',  'mid',   1.6, 1.5,   0],
-        'tribute':        ['_tribute',        'mid',   4.4, 1.4,   0],
+        'tribute':        ['_tribute',        'mid',   2.1, 1.4,   0],
         'synchro':        ['_synchro',        'major',  -2.0, 2.2,   0],
         'fusion':         ['_fusion',         'major',   1.6, 2.2,   0],
         'contact-fusion': ['_contactFusion',  'major',   0.9, 1.4,   0],
@@ -72,16 +73,16 @@ class ComboSounds {
         'ritual':         ['_ritual',         'major',  -2.4, 2.9,   0],
         'pendulum':       ['_pendulum',       'major',   4.6, 1.7,   0],
         'equip':          ['_equip',          'mid',   0.8, 0.9,   0],
-        'effect':         ['_effect',         'minor',   6.1, 1.0,   4],
-        'negate':         ['_negate',         'mid',   5.7, 0.8,   0],
+        'effect':         ['_effect',         'minor',   3.2, 1.0,   4],
+        'negate':         ['_negate',         'mid',   3.6, 0.8,   0],
         'attack':         ['_attack',         'mid',   0.0, 0.7,  60],
-        'lp-damage':      ['_lpDamage',       'mid',   3.6, 0.9,  30],
+        'lp-damage':      ['_lpDamage',       'mid',   0.5, 0.9,  30],
         'lp-recover':     ['_lpRecover',      'minor',   0.6, 1.2,   5],
-        'to-gy':          ['_toGY',           'minor',   3.6, 0.9,  90],
+        'to-gy':          ['_toGY',           'minor',   1.2, 0.9,  90],
         'to-banish':      ['_toBanish',       'minor',   4.4, 0.9,  60],
         'combo-complete': ['_comboComplete',  'major',   1.5, 2.6,   0],
         'deal':           ['_deal',           'mid',     0.0, 0.4,   0],
-        'step':           ['_step',           'minor',  15.0, 0.1,  80],
+        'step':           ['_step',           'minor',   9.2, 0.1,  80],
     };
 
     static get ctx() {
@@ -115,6 +116,14 @@ class ComboSounds {
         lim.attack.value = 0.001;
         lim.release.value = 0.12;
         master.connect(hp); hp.connect(lim); lim.connect(ctx.destination);
+        // A new compressor starts closed and needs ~50ms of signal to open, which would swallow the attack of the
+        // first sound. An inaudible tone (-100 dB) opens it, and play() waits for that.
+        const primer = ctx.createOscillator();
+        const primerGain = ctx.createGain();
+        primerGain.gain.value = 0.00001;
+        primer.connect(primerGain); primerGain.connect(lim);
+        primer.start(); primer.stop(ctx.currentTime + 0.5);
+        this._openAt = ctx.currentTime + 0.06;
         this._master = master;
         this._reverbIn = null;
         this._voices = [];
@@ -206,7 +215,7 @@ class ComboSounds {
         this._lastPlay[event] = now;
 
         // Small lookahead so the first envelope segment is never clipped mid render-quantum
-        const t0 = now + 0.006;
+        const t0 = Math.max(now + 0.006, this._openAt);
         // Every new sound steps in front of the older tails, a big one further than a small one
         this._voices = this._voices.filter(vc => vc.end > now);
         this._voices.forEach(vc => {
@@ -946,7 +955,7 @@ class ComboSounds {
         [0, 0.034, 0.058, 0.074].forEach((at, i) => {
             const side = this._pan(ctx, -0.5 + i * 0.3);
             side.connect(out);
-            this._noise(ctx, v * (0.2 + i * 0.07), 0.001, 0.011, 'bandpass', 2300 + i * 450, at, side, 1.3);
+            this._noise(ctx, v * (0.5 + i * 0.16), 0.001, 0.011, 'bandpass', 2300 + i * 450, at, side, 1.3);
         });
         // Snap: edge, card, table
         this._noise(ctx, v * 0.55, 0.001, 0.012, 'highpass', 3600, hit, out);
