@@ -1007,7 +1007,10 @@ window.CardLoader = (function () {
             const formHTML = await response.text();
             const formSection = document.createElement('section');
             formSection.innerHTML = formHTML;
-            injectionPoint.appendChild(formSection);
+            // The Ko-fi row (site-footer.js) stays the last thing on the page.
+            const placeAtBottom = () =>
+                injectionPoint.insertBefore(formSection, injectionPoint.querySelector(':scope > .site-support'));
+            placeAtBottom();
 
             const toggleBtn = document.getElementById('toggle-form-btn');
             const formContainer = document.getElementById('suggestion-form-container');
@@ -1026,7 +1029,7 @@ window.CardLoader = (function () {
                 // Opened under a block by openSuggestionForm: hiding it sends
                 // it back to the bottom as the plain page-wide form.
                 if (!isHidden && formSection.parentElement !== injectionPoint) {
-                    injectionPoint.appendChild(formSection);
+                    placeAtBottom();
                     contextField.value = pageSuggestionTitle();
                     document.getElementById('suggestion-text').placeholder = "e.g., 'The combo section is missing a key line...'";
                 }

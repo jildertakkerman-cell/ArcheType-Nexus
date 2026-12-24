@@ -99,6 +99,7 @@ ArcheType-Nexus/
 │   │   ├── combo-system.js      # Step-by-step combo sequence engine
 │   │   ├── combo-sounds.js      # Interactive combo audio engine
 │   │   ├── deck-dock.js         # Slide-out deck drawer component
+│   │   ├── site-footer.js       # Ko-fi support row at the bottom of every page
 │   │   ├── decklist.js          # Deck parsing, rendering & export utilities
 │   │   ├── lore-reel.js         # Cinematic lore story visualizer
 │   │   ├── lore-music.js        # Dynamic audio engine with smooth fades
