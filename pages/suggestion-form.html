@@ -1,42 +1,98 @@
-<div class="mt-10 md:mb-16 max-w-2xl mx-auto">
-  
-  <button id="toggle-form-btn" 
-          class="w-full px-5 py-3 bg-gray-700 hover:bg-gray-800 text-white font-bold rounded-lg transition-colors duration-200 text-lg">
-    <i class="fas fa-edit mr-2"></i> Suggest an Improvement
-  </button>
+<style>
+  /* Same box as the Ko-fi row below it (site-footer.js): its own solid background, because it sits on light and
+     dark themed pages alike. */
+  .site-suggest-row { position: relative; z-index: 1; width: auto; max-width: none; margin: 2.5rem 0 0; padding: 0; }
+  .site-suggest {
+    box-sizing: border-box;
+    width: min(var(--page-column, 56rem), 100%, 100vw - 2rem);
+    margin: 0 auto;
+    padding: 1rem 1.25rem;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 1rem;
+    background: #111827;
+    color: #d1d5db;
+    font-family: Inter, system-ui, sans-serif;
+    font-size: 0.875rem;
+    line-height: 1.6;
+    text-align: left;
+  }
+  .site-suggest *, .site-suggest *::before { box-sizing: border-box; }
+  .site-suggest .site-suggest__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.75rem 1.25rem; }
+  .site-suggest .site-suggest__text { display: flex; align-items: center; gap: 0.75rem; flex: 1 1 18rem; min-width: 0; margin: 0; color: #d1d5db; font-size: 0.875rem; line-height: 1.6; }
+  .site-suggest .site-suggest__icon { width: 1.25rem; height: 1.25rem; flex-shrink: 0; color: #94a3b8; }
+  .site-suggest .site-suggest__btn {
+    margin: 0;
+    padding: 0.6rem 1.1rem;
+    border: 1px solid rgba(148, 163, 184, 0.6);
+    border-radius: 9999px;
+    background: transparent;
+    box-shadow: none;
+    color: #f8fafc;
+    font: inherit;
+    font-weight: 700;
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.2s ease;
+  }
+  .site-suggest .site-suggest__btn:hover { background: #1f2937; }
+  .site-suggest .site-suggest__btn--send { border-color: #e2e8f0; background: #e2e8f0; color: #0f172a; }
+  .site-suggest .site-suggest__btn--send:hover { background: #ffffff; }
+  .site-suggest .site-suggest__btn:focus-visible, .site-suggest textarea:focus-visible { outline: 2px solid #e2e8f0; outline-offset: 3px; }
+  .site-suggest .site-suggest__form { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid rgba(148, 163, 184, 0.28); }
+  .site-suggest label { display: block; margin: 0 0 0.5rem; color: #f8fafc; font-weight: 600; }
+  .site-suggest textarea {
+    display: block;
+    width: 100%;
+    margin: 0 0 1rem;
+    padding: 0.75rem;
+    border: 1px solid rgba(148, 163, 184, 0.6);
+    border-radius: 0.625rem;
+    background: #0b1220;
+    color: #f8fafc;
+    font: inherit;
+    font-size: 1rem;
+  }
+  .site-suggest textarea::placeholder { color: #94a3b8; opacity: 1; }
+  @media (max-width: 640px) {
+    /* Centred, like the Ko-fi row, to stay clear of the floating Follow button */
+    .site-suggest .site-suggest__bar { justify-content: center; }
+  }
+</style>
+<div class="site-suggest">
 
-  <div id="suggestion-form-container" class="card p-6 mt-4" style="display: none;">
-    
-    <form name="suggestions" 
-          method="POST" 
-          data-netlify="true" 
+  <div class="site-suggest__bar">
+    <p class="site-suggest__text">
+      <svg class="site-suggest__icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 20h9"></path>
+        <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+      </svg>
+      <span>Something wrong or missing on this page?</span>
+    </p>
+    <button type="button" id="toggle-form-btn" class="site-suggest__btn" aria-expanded="false" aria-controls="suggestion-form-container">Suggest an improvement</button>
+  </div>
+
+  <div id="suggestion-form-container" class="site-suggest__form" style="display: none;">
+
+    <form name="suggestions"
+          method="POST"
+          data-netlify="true"
           data-netlify-honeypot="bot-field">
 
-      <h3 class="text-xl font-bold text-white mb-4">Suggest an Improvement</h3>
-
-      <p class="hidden" style="display:none;">
+      <p style="display:none;">
         <label>Don't fill this out: <input name="bot-field"></label>
       </p>
 
-      <div class="mb-4">
-        <label for="suggestion-text" class="block text-blue-200 mb-2">
-          What change or improvement would you like to suggest for this page?
-        </label>
-        
-        <textarea id="suggestion-text" 
-                  name="suggestion" 
-                  required
-                  rows="4"
-                  class="w-full p-3 rounded bg-gray-900 text-white border border-gray-600 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  placeholder="e.g., 'The combo section is missing a key line...'"></textarea>
-      </div>
-      
+      <label for="suggestion-text">What change or improvement would you like to suggest for this page?</label>
+      <textarea id="suggestion-text"
+                name="suggestion"
+                required
+                rows="4"
+                placeholder="e.g., 'The combo section is missing a key line...'"></textarea>
+
       <input type="hidden" name="page_context" id="form-page-context">
-      
-      <button type="submit" 
-              class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg transition-colors duration-200">
-        Send Suggestion
-      </button>
+
+      <button type="submit" class="site-suggest__btn site-suggest__btn--send">Send suggestion</button>
 
     </form>
   </div>

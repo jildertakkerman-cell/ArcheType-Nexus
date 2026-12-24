@@ -28,8 +28,9 @@
             align-items: center;
             justify-content: space-between;
             gap: 0.75rem 1.25rem;
-            /* 100vw - 2rem keeps a gutter on pages whose body has no padding */
-            width: min(56rem, 100%, 100vw - 2rem);
+            /* --page-column: the width of a deck page's content, set by card-loader.js.
+               100vw - 2rem keeps a gutter on pages whose body has no padding */
+            width: min(var(--page-column, 56rem), 100%, 100vw - 2rem);
             margin: 3rem auto 1rem;
             padding: 1rem 1.25rem;
             border: 1px solid rgba(255, 94, 91, 0.25);
@@ -96,6 +97,10 @@
                 justify-content: center;
                 margin-top: 2rem;
             }
+        }
+        /* The suggestion row (suggestion-form.html) sits right above on most pages */
+        .site-suggest-row + .site-support {
+            margin-top: 1rem;
         }
         @media (max-width: 1023px) {
             /* Clear the deck bar, which is fixed to the bottom at this width */

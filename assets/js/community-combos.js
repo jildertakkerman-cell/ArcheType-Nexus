@@ -402,9 +402,9 @@ function _renderCTA(containerId, session, archetypeName) {
     const wrapper = document.getElementById(containerId);
     if (!wrapper) return;
     const cta = document.createElement('p');
-    cta.style.cssText = 'font-size:0.82rem;color:#737373;margin-top:1rem;';
+    cta.style.cssText = 'font-size:0.875rem;margin:1rem 0 0;text-align:center;';
     const uploadUrl = `../pages/Replay-Analyzer.html?archetype=${encodeURIComponent(archetypeName || '')}&action=combo`;
-    cta.innerHTML = `Have a replay for this archetype? <a href="${uploadUrl}" style="color:#f59e0b;text-decoration:none;">Submit a combo guide →</a>`;
+    cta.innerHTML = `Have a replay for this archetype? <a href="${uploadUrl}" style="color:inherit;font-weight:600;text-decoration:underline;text-underline-offset:0.2em;">Submit a combo guide</a>`;
     wrapper.appendChild(cta);
 }
 

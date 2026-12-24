@@ -56,30 +56,11 @@ window.CardLoader = (function () {
     const COUNTERS_SCRIPT_URL = resolveAssetUrl('side-counters.js', '../assets/js/side-counters.js');
     const TOPS_SCRIPT_URL = resolveAssetUrl('tournament-tops.js', '../assets/js/tournament-tops.js');
 
-    // Banlist format display names and icons
-    // NOTE: Full class names must be spelled out for Tailwind to detect them at build time
+    // Banlist formats, in the order of the section's switch
     const BANLIST_FORMATS = {
-        tcg: {
-            name: 'TCG',
-            icon: 'fa-globe-americas',
-            color: 'blue',
-            activeClasses: 'bg-blue-600 text-white shadow-lg shadow-blue-500/30 border-2 border-blue-400',
-            inactiveClasses: 'bg-gray-800 text-gray-400 border-2 border-gray-700 hover:border-gray-500 hover:text-gray-200'
-        },
-        ocg: {
-            name: 'OCG',
-            icon: 'fa-globe-asia',
-            color: 'red',
-            activeClasses: 'bg-red-600 text-white shadow-lg shadow-red-500/30 border-2 border-red-400',
-            inactiveClasses: 'bg-gray-800 text-gray-400 border-2 border-gray-700 hover:border-gray-500 hover:text-gray-200'
-        },
-        masterduel: {
-            name: 'Master Duel',
-            icon: 'fa-gamepad',
-            color: 'purple',
-            activeClasses: 'bg-purple-600 text-white shadow-lg shadow-purple-500/30 border-2 border-purple-400',
-            inactiveClasses: 'bg-gray-800 text-gray-400 border-2 border-gray-700 hover:border-gray-500 hover:text-gray-200'
-        }
+        tcg: { name: 'TCG' },
+        ocg: { name: 'OCG' },
+        masterduel: { name: 'Master Duel' }
     };
 
     // Internal state
@@ -934,9 +915,8 @@ window.CardLoader = (function () {
         const toggleBtn = document.getElementById('toggle-form-btn');
         const formContainer = document.getElementById('suggestion-form-container');
         formContainer.style.display = open ? 'block' : 'none';
-        toggleBtn.innerHTML = open
-            ? '<i class="fas fa-times mr-2"></i> Hide Suggestion Form'
-            : '<i class="fas fa-edit mr-2"></i> Suggest an Improvement';
+        toggleBtn.setAttribute('aria-expanded', String(open));
+        toggleBtn.textContent = open ? 'Hide the form' : 'Suggest an improvement';
     }
 
     /**
@@ -1006,6 +986,7 @@ window.CardLoader = (function () {
 
             const formHTML = await response.text();
             const formSection = document.createElement('section');
+            formSection.className = 'site-suggest-row';
             formSection.innerHTML = formHTML;
             // The Ko-fi row (site-footer.js) stays the last thing on the page.
             const placeAtBottom = () =>
@@ -3644,6 +3625,80 @@ window.CardLoader = (function () {
         return result;
     }
 
+    function ensureBanlistStylesheet() {
+        const existing = document.querySelector('link[data-banlist-styles]');
+        if (existing) return existing._ready || Promise.resolve();
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = resolveAssetUrl('../css/banlist-section.css', '../assets/css/banlist-section.css');
+        link.dataset.banlistStyles = 'true';
+        link._ready = new Promise(resolve => { link.onload = link.onerror = resolve; });
+        document.head.appendChild(link);
+        return link._ready;
+    }
+
+    /**
+     * Give the section its "Banlist Impact" heading. A page's own heading right above the container is
+     * taken over (older pages have one, naming only the TCG); otherwise one is added with the classes of
+     * the page's previous section heading, so it looks like the rest of the page.
+     */
+    function ensureBanlistHeading(container, section) {
+        let child = container;
+        while (child !== section && child.parentElement !== section) child = child.parentElement;
+
+        const prev = child.previousElementSibling;
+        if (prev && prev.matches('h2.banlist-header')) return;
+
+        // On a page whose container is the <section> itself, what comes before is another section
+        let own = null;
+        if (prev && child !== section) {
+            const inner = prev.querySelector(':scope > h2');
+            own = prev.matches('h2') ? prev : inner && /ban ?list|status/i.test(inner.textContent) ? inner : null;
+        }
+        if (own) {
+            own.classList.add('banlist-header');
+            own.textContent = 'Banlist Impact';
+            spaceBanlistHeading(own);
+            return;
+        }
+
+        const usable = h => !h.closest('.tt, [data-pcs-skip], .lore-archive, header, nav, footer, dialog, #banlist-status');
+        const model = [...document.querySelectorAll('h2')]
+            .filter(h => usable(h) && (h.compareDocumentPosition(container) & Node.DOCUMENT_POSITION_FOLLOWING))
+            .pop();
+        const header = document.createElement('h2');
+        header.className = model
+            ? model.className.replace(/(^|\s)animate-\S+/g, ' ').trim()
+            : 'text-xl md:text-3xl font-bold mb-6 text-center';
+        header.classList.add('banlist-header');
+        if (model && model.getAttribute('style')) header.setAttribute('style', model.getAttribute('style'));
+        header.textContent = 'Banlist Impact';
+        child.before(header);
+        spaceBanlistHeading(header);
+    }
+
+    // Some pages leave the gap under a heading to the box that follows it
+    function spaceBanlistHeading(header) {
+        if (parseFloat(getComputedStyle(header).marginBottom) < 16) header.style.marginBottom = '1.5rem';
+    }
+
+    // Light text means a dark page
+    function applyBanlistTheme(container) {
+        const [r, g, b] = (getComputedStyle(container.parentElement || document.body).color.match(/[\d.]+/g) || [255, 255, 255]).map(Number);
+        const dark = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.6;
+        container.classList.toggle('bl--dark', dark);
+        container.classList.toggle('bl--light', !dark);
+    }
+
+    // The suggestion and Ko-fi rows at the bottom of the page take the width of this section
+    function trackPageColumn(container) {
+        const update = () => {
+            if (container.offsetWidth) document.documentElement.style.setProperty('--page-column', `${container.offsetWidth}px`);
+        };
+        update();
+        if (typeof ResizeObserver === 'function') new ResizeObserver(update).observe(container);
+    }
+
     /**
      * Render banlist section in a container
      * @param {string} containerId - ID of container element
@@ -3658,157 +3713,89 @@ window.CardLoader = (function () {
             return;
         }
 
-        // Store render params for format switching
-        container._banlistParams = { cards, options };
+        await ensureBanlistStylesheet();
 
-        // Detect page color scheme from existing headers or accent classes
-        const detectPageColors = () => {
-            // Look for existing h2/h3 elements to detect text color
-            const headers = document.querySelectorAll('h2, h3');
-            let headerColor = 'text-white'; // default
-
-            for (const header of headers) {
-                const classes = Array.from(header.classList);
-                const textColorClass = classes.find(c => c.startsWith('text-') && !c.includes('gray'));
-                if (textColorClass) {
-                    headerColor = textColorClass;
-                    break;
-                }
+        const section = container.closest('section');
+        if (section) {
+            // Add proper spacing classes to the section (not when it is the container: the heading goes above it)
+            if (container !== section && !section.classList.contains('mt-10')) {
+                section.classList.add('mt-10', 'md:mt-16', 'mb-10', 'md:mb-16');
             }
-
-            // Look for body/paragraph text color
-            const paragraphs = document.querySelectorAll('p, li, .card p');
-            let bodyTextColor = 'text-white'; // default
-
-            for (const p of paragraphs) {
-                const classes = Array.from(p.classList);
-                const textColorClass = classes.find(c => c.startsWith('text-') && !c.includes('gray'));
-                if (textColorClass) {
-                    bodyTextColor = textColorClass;
-                    break;
-                }
-            }
-
-            // Look for accent color (often in strong/bold elements or specific class)
-            const accentElements = document.querySelectorAll('.text-accent, strong[class*="text-"]');
-            let accentColor = 'text-yellow-400'; // default
-
-            for (const element of accentElements) {
-                const classes = Array.from(element.classList);
-                const colorClass = classes.find(c => c.startsWith('text-') && !c.includes('gray'));
-                if (colorClass) {
-                    accentColor = colorClass;
-                    break;
-                }
-            }
-
-            return { headerColor, bodyTextColor, accentColor };
-        };
-
-        const pageColors = detectPageColors();
-        console.log('[CardLoader] Detected page colors:', pageColors);
-
-        // Check if container has a parent section and if it needs a header
-        const parentSection = container.closest('section');
-        if (parentSection) {
-            // Add proper spacing classes to the section
-            if (!parentSection.classList.contains('mt-10')) {
-                parentSection.classList.add('mt-10', 'md:mt-16', 'mb-10', 'md:mb-16');
-            }
-
-            // Inject the header if it doesn't exist
-            if (!parentSection.querySelector('h2.banlist-header')) {
-                const header = document.createElement('h2');
-                header.className = `banlist-header text-xl md:text-3xl font-bold ${pageColors.headerColor} mb-6 text-center`;
-                header.innerHTML = `<i class="fas fa-gavel mr-2"></i><span class="banlist-title-text">Banlist Impact</span>`;
-
-                // Find the direct child of parentSection that contains (or is) the container
-                let directChild = container;
-                while (directChild.parentElement && directChild.parentElement !== parentSection) {
-                    directChild = directChild.parentElement;
-                }
-
-                if (directChild.parentElement === parentSection) {
-                    parentSection.insertBefore(header, directChild);
-                } else {
-                    // Fallback if structure is unexpected
-                    parentSection.insertBefore(header, parentSection.firstChild);
-                }
-            }
+            ensureBanlistHeading(container, section);
         }
 
-        // Create format toggle buttons HTML
-        const formatToggleHtml = `
-            <div class="banlist-format-toggle flex justify-center gap-2 mb-6 flex-wrap">
-                ${Object.entries(BANLIST_FORMATS).map(([format, info]) => `
-                    <button 
-                        class="banlist-format-btn px-4 py-2 rounded-lg font-semibold text-sm transition-all duration-200 flex items-center gap-2
-                            ${format === currentBanlistFormat ? info.activeClasses : info.inactiveClasses}"
-                        data-format="${format}"
-                        ${format === currentBanlistFormat ? 'disabled' : ''}
-                    >
-                        <i class="fas ${info.icon}"></i>
-                        ${info.name}
-                    </button>
-                `).join('')}
+        // The section draws its own panel: a page's box around it would be a box in a box
+        if (container !== section) container.className = '';
+        container.classList.add('bl-root');
+
+        container.innerHTML = `
+            <div class="bl-panel">
+                <div class="bl-head">
+                    <div class="bl-verdict" aria-live="polite"><p class="bl-sub">Loading the banlist…</p></div>
+                    <div class="banlist-format-toggle bl-formats" role="group" aria-label="Banlist format">
+                        ${Object.entries(BANLIST_FORMATS).map(([format, info]) => `
+                            <button type="button" class="banlist-format-btn" data-format="${format}" aria-pressed="${format === currentBanlistFormat}">${info.name}</button>
+                        `).join('')}
+                    </div>
+                </div>
+                <div class="bl-body"></div>
             </div>
         `;
 
-        // Show loading state with format toggle
-        container.innerHTML = formatToggleHtml + '<div class="banlist-content"><div class="card p-6"><p class="text-center text-gray-400"><i class="fas fa-spinner fa-spin mr-2"></i>Loading banlist data...</p></div></div>';
+        applyBanlistTheme(container);
+        if (!container._banlistWired) {
+            container._banlistWired = true;
+            trackPageColumn(container);
+            // Pages with a light/dark switch change a class or attribute on <html> or <body>, and may fade
+            // the text color, so look again once a fade is over
+            const observer = new MutationObserver(() => {
+                requestAnimationFrame(() => applyBanlistTheme(container));
+                setTimeout(() => applyBanlistTheme(container), 700);
+            });
+            [document.documentElement, document.body].forEach(el =>
+                observer.observe(el, { attributes: true, attributeFilter: ['class', 'data-theme'] }));
+            container.addEventListener('click', event => {
+                const card = event.target.closest('[data-bl-card]');
+                if (card) showPopupByName(card.dataset.blCard, event);
+            });
+        }
 
-        // Add click handlers for format buttons
         container.querySelectorAll('.banlist-format-btn').forEach(btn => {
-            btn.addEventListener('click', async (e) => {
-                const newFormat = e.currentTarget.dataset.format;
-                if (newFormat !== currentBanlistFormat) {
-                    currentBanlistFormat = newFormat;
-                    // Update header title
-                    const titleSpan = parentSection?.querySelector('.banlist-title-text');
-                    if (titleSpan) {
-                        titleSpan.textContent = `${BANLIST_FORMATS[newFormat].name} Banlist Impact`;
+            btn.addEventListener('click', async () => {
+                const newFormat = btn.dataset.format;
+                if (newFormat === currentBanlistFormat) return;
+                currentBanlistFormat = newFormat;
+                // Update active popup if open
+                if (activePopup && currentCard) {
+                    const badge = activePopup.querySelector('#popup-genesys-points');
+                    if (badge) {
+                        const pts = getGenesysPoints(currentCard, newFormat);
+                        badge.outerHTML = formatGenesysBadge(pts);
                     }
-                    // Update active popup if open
-                    if (activePopup && currentCard) {
-                        const badge = activePopup.querySelector('#popup-genesys-points');
-                        if (badge) {
-                            const pts = getGenesysPoints(currentCard, newFormat);
-                            badge.outerHTML = formatGenesysBadge(pts);
-                        }
-                    }
-                    // Re-render with new format
-                    await renderBanlistContent(container, cards, options, newFormat, pageColors);
                 }
+                await renderBanlistContent(container, cards, options, newFormat);
             });
         });
 
-        // Render content for current format
-        await renderBanlistContent(container, cards, options, currentBanlistFormat, pageColors);
+        await renderBanlistContent(container, cards, options, currentBanlistFormat);
     }
 
+    const BANLIST_ICONS = {
+        ok: '<circle cx="12" cy="12" r="9"/><path d="m8 12.5 2.7 2.7L16 9.8"/>',
+        Forbidden: '<circle cx="12" cy="12" r="9"/><path d="m5.7 5.7 12.6 12.6"/>',
+        Limited: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.01"/>'
+    };
+    BANLIST_ICONS['Semi-Limited'] = BANLIST_ICONS.Limited;
+
     /**
-     * Render the banlist content for a specific format
+     * Fill in the verdict, the restricted cards and the notes for one format. The previous format stays
+     * on screen until the new one is ready, so switching doesn't make the page jump.
      * @private
      */
-    async function renderBanlistContent(container, cards, options, format, pageColors) {
-        const contentContainer = container.querySelector('.banlist-content');
-        if (!contentContainer) return;
-
-        // Update button states
+    async function renderBanlistContent(container, cards, options, format) {
         container.querySelectorAll('.banlist-format-btn').forEach(btn => {
-            const btnFormat = btn.dataset.format;
-            const info = BANLIST_FORMATS[btnFormat];
-            if (btnFormat === format) {
-                btn.className = `banlist-format-btn px-4 py-2 rounded-lg font-semibold text-sm transition-all duration-200 flex items-center gap-2 ${info.activeClasses}`;
-                btn.disabled = true;
-            } else {
-                btn.className = `banlist-format-btn px-4 py-2 rounded-lg font-semibold text-sm transition-all duration-200 flex items-center gap-2 ${info.inactiveClasses}`;
-                btn.disabled = false;
-            }
+            btn.setAttribute('aria-pressed', String(btn.dataset.format === format));
         });
-
-        // Show loading
-        contentContainer.innerHTML = '<div class="card p-6"><p class="text-center text-gray-400"><i class="fas fa-spinner fa-spin mr-2"></i>Loading ' + BANLIST_FORMATS[format].name + ' banlist...</p></div>';
 
         const archetypeCardNames = new Set(cards.map(card => card.toLowerCase()));
         const legacyRelatedCards = (options.legacyCards || [])
@@ -3837,414 +3824,116 @@ window.CardLoader = (function () {
         // Fetch real banlist data from API for the selected format
         const banlist = await fetchBanlistData(format);
 
-        const getBanlistStatus = (cardName) => lookupBanlistStatus(cardName, format, banlist);
+        // Another format was picked while this one was loading
+        if (format !== currentBanlistFormat) return;
 
-        // Check which cards are banned. One pass per list instead of six filters,
-        // each of which previously rescanned the whole banlist for every card.
+        // One pass per list instead of six filters, each of which previously
+        // rescanned the whole banlist for every card.
         const bucket = (names) => {
             const out = { Forbidden: [], Limited: [], 'Semi-Limited': [] };
             names.forEach(name => {
-                const status = getBanlistStatus(name);
+                const status = lookupBanlistStatus(name, format, banlist);
                 if (out[status]) out[status].push(name);
             });
             return out;
         };
+        const count = groups => Object.values(groups).reduce((sum, names) => sum + names.length, 0);
         const own = bucket(cards);
         const related = bucket(merged);
-        const forbidden = own.Forbidden;
-        const limited = own.Limited;
-        const semiLimited = own['Semi-Limited'];
-        const relatedForbidden = related.Forbidden;
-        const relatedLimited = related.Limited;
-        const relatedSemiLimited = related['Semi-Limited'];
+        const ownCount = count(own);
+        const relatedCount = count(related);
 
-        const hasRestrictions = forbidden.length > 0 || limited.length > 0 || semiLimited.length > 0;
-        const hasRelatedRestrictions = relatedForbidden.length > 0 || relatedLimited.length > 0 || relatedSemiLimited.length > 0;
-
-        // Extract archetype traits for dynamic messaging
         const traits = options.archetypeTraits || {};
+        const custom = options.customMessages || {};
         const formatName = BANLIST_FORMATS[format].name;
+        const cardsWord = n => (n === 1 ? 'card' : 'cards');
+        // When the archetype has no card list, only the cards on the page are checked
+        const ownLabel = options.relatedOnly ? 'listed' : esc(options.archetypeName);
 
         // Pages write their traits in every shape (a full sentence, "High (…)",
         // "Tier 1", a bare "low"), so a trait always follows a label and is never
         // spliced into a sentence.
-        const traitLine = (label, value) => {
+        const traitNote = (label, value) => {
             let text = String(value || '').trim();
-            if (!text) return '';
+            if (!text) return null;
             // "Support reliance: Moderate support reliance, with…" says it twice
             text = text.replace(new RegExp(`^((?:\\w+ )?\\w+) ${label}(?=\\s*(?:$|[(,.]|- ))`, 'i'), '$1');
             text = text.charAt(0).toUpperCase() + text.slice(1);
             if (!/[.!?…]["')]*$/.test(text)) text += '.';
-            return `<strong>${label}:</strong> ${text}`;
+            return { label, text };
         };
 
-        let html = '';
-
-        if (!hasRestrictions && !hasRelatedRestrictions) {
-            const unrestrictedMsg = `As of the current ${formatName} format, the ${options.archetypeName} archetype is entirely unrestricted, allowing it to operate at full capacity.`;
-            const mechanicLine = traitLine('Core mechanic', traits.coreMechanic);
-
-            html = `
-                        <div class="card p-8 mb-10 md:mb-16">
-                            <div class="flex justify-center mb-6">
-                                <div class="inline-flex items-center px-6 py-3 bg-green-600 bg-opacity-10 border-2 border-green-500 rounded-full">
-                                    <i class="fas fa-check-circle text-green-400 text-2xl mr-3"></i>
-                                    <span class="text-green-700 font-bold text-lg uppercase tracking-wide">Fully Unrestricted</span>
-                                </div>
-                            </div>
-                            
-                            <p class="text-center text-lg mb-6 ${pageColors.bodyTextColor} leading-relaxed">
-                                ${unrestrictedMsg}
-                            </p>
-                            ${mechanicLine ? `<p class="text-center text-sm mb-6 ${pageColors.bodyTextColor}">${mechanicLine}</p>` : ''}
-                            
-                            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
-                                <div class="bg-gradient-to-br from-green-900 to-green-800 bg-opacity-30 p-4 rounded-lg border border-green-600 border-opacity-40">
-                                    <div class="flex items-center mb-2">
-                                        <i class="fas fa-layer-group text-green-400 text-xl mr-2"></i>
-                                        <h4 class="text-green-300 font-bold text-sm">Maximum Consistency</h4>
-                                    </div>
-                                    <p class="text-gray-200 text-xs">Play any card at your preferred ratio without restrictions</p>
-                                </div>
-                                
-                                <div class="bg-gradient-to-br from-blue-900 to-blue-800 bg-opacity-30 p-4 rounded-lg border border-blue-600 border-opacity-40">
-                                    <div class="flex items-center mb-2">
-                                        <i class="fas fa-bolt text-blue-400 text-xl mr-2"></i>
-                                        <h4 class="text-blue-300 font-bold text-sm">Full Strength Plays</h4>
-                                    </div>
-                                    <p class="text-gray-200 text-xs">Access to all archetype synergies without limitations</p>
-                                </div>
-                                
-                                <div class="bg-gradient-to-br from-purple-900 to-purple-800 bg-opacity-30 p-4 rounded-lg border border-purple-600 border-opacity-40">
-                                    <div class="flex items-center mb-2">
-                                        <i class="fas fa-chess text-purple-400 text-xl mr-2"></i>
-                                        <h4 class="text-purple-300 font-bold text-sm">Strategic Freedom</h4>
-                                    </div>
-                                    <p class="text-gray-200 text-xs">No banlist constraints holding back your strategy</p>
-                                </div>
-                            </div>
-                            
-                            <div class="mt-8 bg-gray-900 bg-opacity-60 rounded border border-gray-700 p-3">
-                                <div class="flex items-start">
-                                    <i class="fas fa-info-circle text-gray-400 text-xs mr-2 mt-0.5"></i>
-                                    <div class="flex-1">
-                                        <p class="text-gray-300 font-semibold mb-1" style="font-size: 0.7rem;">Banlist Status Summary</p>
-                                        <div class="text-gray-400" style="font-size: 0.65rem; line-height: 1.3;">
-                                            <button type="button" class="text-blue-400 hover:text-blue-300 underline cursor-pointer transition-colors" onclick="this.nextElementSibling.classList.toggle('hidden')">
-                                                ${cards.length} core cards
-                                            </button>
-                                            <div class="hidden mt-2 bg-gray-800 bg-opacity-70 p-2 rounded border border-gray-600 max-h-48 overflow-y-auto" style="font-size: 0.65rem;">
-                                                <strong class="text-gray-200">Core cards checked:</strong><br>
-                                                ${cards.sort().map(c => `• ${esc(c)}`).join('<br>')}
-                                            </div>
-                                            ${merged.length > 0 ? ` + <button type="button" class="text-blue-400 hover:text-blue-300 underline cursor-pointer transition-colors" onclick="this.nextElementSibling.classList.toggle('hidden')">${merged.length} related cards</button><div class="hidden mt-2 bg-gray-800 bg-opacity-70 p-2 rounded border border-gray-600 max-h-48 overflow-y-auto" style="font-size: 0.65rem;"><strong class="text-gray-200">Related cards checked:</strong><br>${merged.sort().map(c => `• ${esc(c)}`).join('<br>')}</div>` : ''} analyzed • 
-                                            <strong class="text-gray-200">0 restrictions</strong> found • 
-                                            All cards legal at <strong class="text-gray-200">3 copies</strong>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    `;
-        } else if (!hasRestrictions && hasRelatedRestrictions) {
-            // Archetype is fine, but related cards are hit
-            const relatedImpactMsg = `The ${options.archetypeName} archetype itself is untouched by the ${formatName} banlist, but some cards it works with are restricted.`;
-            const relianceLine = traitLine('Support reliance', traits.supportReliance);
-
-            const totalRelatedRestricted = relatedForbidden.length + relatedLimited.length + relatedSemiLimited.length;
-
-            html = `
-                        <div class="card p-6 mb-10 md:mb-16">
-                            <p class="${pageColors.bodyTextColor} mb-4 text-center">
-                                ${relatedImpactMsg}
-                            </p>
-                            ${relianceLine ? `<p class="${pageColors.bodyTextColor} text-sm mb-4 text-center">${relianceLine}</p>` : ''}
-                    `;
-
-            // Show only related cards section
-            html += `<div><h3 class="text-lg font-semibold ${pageColors.headerColor} mb-3 text-center"><i class="fas fa-link mr-2"></i>Affected Synergistic Cards</h3><div class="grid grid-cols-1 md:grid-cols-2 gap-4">`;
-
-            if (relatedForbidden.length > 0) {
-                html += `
-                            <div class="combo-step-card p-4 border-l-4 border-red-500">
-                                <h4 class="text-md font-bold text-red-400 mb-2">Forbidden</h4>
-                                <ul class="list-disc list-inside space-y-1 text-xs ${pageColors.bodyTextColor}">
-                                    ${relatedForbidden.map(c => `<li class="text-red-300">${esc(c)}</li>`).join('')}
-                                </ul>
-                            </div>
-                        `;
+        // ---- Verdict ----
+        const worst = Object.keys(own).find(status => own[status].length) || 'ok';
+        let status, detail;
+        if (!ownCount) {
+            status = 'No restrictions';
+            const none = `None of the ${cards.length} ${ownLabel} cards`;
+            if (relatedCount) {
+                detail = `${none} are on the ${formatName} banlist, but ${relatedCount} related ${relatedCount === 1 ? 'card is' : 'cards are'}.`;
+            } else {
+                detail = `${none}${merged.length ? ` or ${merged.length} related ${cardsWord(merged.length)}` : ''} are on the ${formatName} banlist.`;
             }
-
-            if (relatedLimited.length > 0) {
-                html += `
-                            <div class="combo-step-card p-4 border-l-4 border-yellow-500">
-                                <h4 class="text-md font-bold text-yellow-400 mb-2">Limited</h4>
-                                <ul class="list-disc list-inside space-y-1 text-xs ${pageColors.bodyTextColor}">
-                                    ${relatedLimited.map(c => `<li class="text-yellow-300">${esc(c)}</li>`).join('')}
-                                </ul>
-                            </div>
-                        `;
-            }
-
-            if (relatedSemiLimited.length > 0) {
-                html += `
-                            <div class="combo-step-card p-4 border-l-4 border-orange-500">
-                                <h4 class="text-md font-bold text-orange-400 mb-2">Semi-Limited</h4>
-                                <ul class="list-disc list-inside space-y-1 text-xs ${pageColors.bodyTextColor}">
-                                    ${relatedSemiLimited.map(c => `<li class="text-orange-300">${esc(c)}</li>`).join('')}
-                                </ul>
-                            </div>
-                        `;
-            }
-
-            html += `</div></div>`;
-
-            // Auto-generated meta implications for related cards
-            if (options.customMessages?.metaImplications) {
-                html += `
-                            <div class="mt-4 p-3 bg-yellow-900 bg-opacity-30 rounded border-l-4 border-yellow-500">
-                                <p class="text-sm ${pageColors.bodyTextColor}">
-                                    <strong>Meta Implications:</strong> ${options.customMessages.metaImplications}
-                                </p>
-                            </div>
-                        `;
-            } else if (traits.adaptability) {
-                html += `
-                            <div class="mt-4 p-3 bg-blue-900 bg-opacity-30 rounded border-l-4 border-blue-500">
-                                <p class="text-sm ${pageColors.bodyTextColor}">
-                                    <strong>Meta Implications:</strong> Every restriction here falls on support cards, so the ${options.archetypeName} core stays intact. ${traitLine('Adaptability', traits.adaptability)}
-                                </p>
-                            </div>
-                        `;
-            }
-
-            // Stats Box
-            html += `
-                        <div class="mt-8 bg-gray-900 bg-opacity-60 rounded border border-gray-700 p-3">
-                            <div class="flex items-start">
-                                <i class="fas fa-info-circle text-gray-400 text-xs mr-2 mt-0.5"></i>
-                                <div class="flex-1">
-                                    <p class="text-gray-300 font-semibold mb-1" style="font-size: 0.7rem;">Banlist Status Summary</p>
-                                    <div class="text-gray-400" style="font-size: 0.65rem; line-height: 1.3;">
-                                        <button type="button" class="text-blue-400 hover:text-blue-300 underline cursor-pointer transition-colors" onclick="this.nextElementSibling.classList.toggle('hidden')">
-                                            ${cards.length} core cards
-                                        </button>
-                                        <div class="hidden mt-2 bg-gray-800 bg-opacity-70 p-2 rounded border border-gray-600 max-h-48 overflow-y-auto" style="font-size: 0.65rem;">
-                                            <strong class="text-gray-200">Core cards checked:</strong><br>
-                                            ${cards.sort().map(c => `• ${esc(c)}`).join('<br>')}
-                                        </div>
-                                        ${merged.length > 0 ? ` + <button type="button" class="text-blue-400 hover:text-blue-300 underline cursor-pointer transition-colors" onclick="this.nextElementSibling.classList.toggle('hidden')">${merged.length} related cards</button><div class="hidden mt-2 bg-gray-800 bg-opacity-70 p-2 rounded border border-gray-600 max-h-48 overflow-y-auto" style="font-size: 0.65rem;"><strong class="text-gray-200">Related cards checked:</strong><br>${merged.sort().map(c => `• ${esc(c)}`).join('<br>')}</div>` : ''} analyzed • 
-                                        <strong class="text-gray-200">0 archetype restrictions</strong> • 
-                                        <strong class="text-gray-300">${totalRelatedRestricted} synergistic card${totalRelatedRestricted !== 1 ? 's' : ''} restricted</strong>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    `;
-
-            html += `</div>`;
         } else {
-            // Auto-generated restricted message
-            const impactLevel = forbidden.length > 1 ? 'HIGH IMPACT' :
-                forbidden.length === 1 ? 'SIGNIFICANT IMPACT' :
-                    limited.length > 1 ? 'MODERATE IMPACT' : 'LOW IMPACT';
-
-            const impactColor = forbidden.length > 0 ? 'red' : 'yellow';
-
-            // Enhanced intro with traits - generate natural flowing text
-            let autoIntro = '';
-            if (options.customMessages?.intro) {
-                autoIntro = options.customMessages.intro;
-            } else if (forbidden.length > 0) {
-                // Build forbidden card list text
-                const forbiddenText = forbidden.length === 1
-                    ? `<strong class="text-red-300">${esc(forbidden[0])}</strong>`
-                    : forbidden.length === 2
-                        ? `<strong class="text-red-300">${esc(forbidden[0])}</strong> and <strong class="text-red-300">${esc(forbidden[1])}</strong>`
-                        : `<strong class="text-red-300">${esc(forbidden[0])}</strong> and ${forbidden.length - 1} other card${forbidden.length > 2 ? 's' : ''}`;
-
-                autoIntro = `The ${options.archetypeName} archetype faces significant restrictions on the ${formatName} banlist with ${forbiddenText} forbidden.`;
-
-                // Add limited context if present
-                if (limited.length > 0) {
-                    autoIntro += ` Additionally, ${limited.length} card${limited.length > 1 ? 's are' : ' is'} limited.`;
-                }
-            } else if (limited.length > 0) {
-                const limitedText = limited.length === 1
-                    ? `<strong class="text-yellow-300">${esc(limited[0])}</strong>`
-                    : limited.length === 2
-                        ? `<strong class="text-yellow-300">${esc(limited[0])}</strong> and <strong class="text-yellow-300">${esc(limited[1])}</strong>`
-                        : `${limited.length} cards`;
-
-                autoIntro = `The ${options.archetypeName} archetype has been moderately restricted by the ${formatName} banlist, with ${limitedText} limited.`;
-            } else if (semiLimited.length > 0) {
-                autoIntro = `The ${options.archetypeName} archetype has minor restrictions on the ${formatName} banlist, with ${semiLimited.length} card${semiLimited.length > 1 ? 's' : ''} semi-limited.`;
-            }
-
-            html = `
-                        <div class="card p-6 mb-10 md:mb-16">
-                            <p class="${pageColors.bodyTextColor} mb-4 text-center">
-                                <strong class="text-${impactColor}-400 font-bold">${impactLevel}:</strong> ${autoIntro}
-                            </p>
-                    `;
-
-            // Archetype restrictions
-            if (forbidden.length > 0 || limited.length > 0 || semiLimited.length > 0) {
-                html += `<div class="mb-4"><h3 class="text-lg font-semibold ${pageColors.headerColor} mb-3"><i class="fas fa-layer-group mr-2"></i>Archetype Cards</h3><div class="grid grid-cols-1 md:grid-cols-2 gap-4">`;
-
-                if (forbidden.length > 0) {
-                    html += `
-                                <div class="combo-step-card p-4 border-l-4 border-red-500">
-                                    <h4 class="text-lg font-bold text-red-400 mb-2 text-left">
-                                        <i class="fas fa-ban mr-2"></i>Forbidden
-                                    </h4>
-                                    <ul class="list-none space-y-1 text-sm ${pageColors.bodyTextColor} text-left">
-                                        ${forbidden.map(c => `<li class="text-red-300">• ${esc(c)}</li>`).join('')}
-                                    </ul>
-                                </div>
-                            `;
-                }
-
-                if (limited.length > 0) {
-                    html += `
-                                <div class="combo-step-card p-4 border-l-4 border-yellow-500">
-                                    <h4 class="text-lg font-bold text-yellow-400 mb-2 text-left">
-                                        <i class="fas fa-exclamation-triangle mr-2"></i>Limited
-                                    </h4>
-                                    <ul class="list-none space-y-1 text-sm ${pageColors.bodyTextColor} text-left">
-                                        ${limited.map(c => `<li class="text-yellow-300">• ${esc(c)}</li>`).join('')}
-                                    </ul>
-                                </div>
-                            `;
-                }
-
-                if (semiLimited.length > 0) {
-                    html += `
-                                <div class="combo-step-card p-4 border-l-4 border-orange-500">
-                                    <h4 class="text-lg font-bold text-orange-400 mb-2 text-left">
-                                        <i class="fas fa-exclamation-circle mr-2"></i>Semi-Limited
-                                    </h4>
-                                    <ul class="list-none space-y-1 text-sm ${pageColors.bodyTextColor} text-left">
-                                        ${semiLimited.map(c => `<li class="text-orange-300">• ${esc(c)}</li>`).join('')}
-                                    </ul>
-                                </div>
-                            `;
-                }
-
-                html += `</div></div>`;
-            }
-
-            // Related cards
-            if (relatedForbidden.length > 0 || relatedLimited.length > 0 || relatedSemiLimited.length > 0) {
-                html += `<div class="mt-4"><h3 class="text-lg font-semibold ${pageColors.headerColor} mb-3"><i class="fas fa-link mr-2"></i>Synergistic Cards</h3><div class="grid grid-cols-1 md:grid-cols-2 gap-4">`;
-
-                if (relatedForbidden.length > 0) {
-                    html += `
-                                <div class="combo-step-card p-4 border-l-4 border-red-500">
-                                    <h4 class="text-md font-bold text-red-400 mb-2 text-left">Forbidden</h4>
-                                    <ul class="list-none space-y-1 text-xs ${pageColors.bodyTextColor} text-left">
-                                        ${relatedForbidden.map(c => `<li class="text-red-300">• ${esc(c)}</li>`).join('')}
-                                    </ul>
-                                </div>
-                            `;
-                }
-
-                if (relatedLimited.length > 0) {
-                    html += `
-                                <div class="combo-step-card p-4 border-l-4 border-yellow-500">
-                                    <h4 class="text-md font-bold text-yellow-400 mb-2 text-left">Limited</h4>
-                                    <ul class="list-none space-y-1 text-xs ${pageColors.bodyTextColor} text-left">
-                                        ${relatedLimited.map(c => `<li class="text-yellow-300">• ${esc(c)}</li>`).join('')}
-                                    </ul>
-                                </div>
-                            `;
-                }
-
-                if (relatedSemiLimited.length > 0) {
-                    html += `
-                                <div class="combo-step-card p-4 border-l-4 border-orange-500">
-                                    <h4 class="text-md font-bold text-orange-400 mb-2 text-left">Semi-Limited</h4>
-                                    <ul class="list-none space-y-1 text-xs ${pageColors.bodyTextColor} text-left">
-                                        ${relatedSemiLimited.map(c => `<li class="text-orange-300">• ${esc(c)}</li>`).join('')}
-                                    </ul>
-                                </div>
-                            `;
-                }
-
-                html += `</div></div>`;
-            }
-
-            // Auto-generated meta implications with traits
-            if (options.customMessages?.metaImplications) {
-                html += `
-                            <div class="mt-4 p-3 bg-yellow-900 bg-opacity-30 rounded border-l-4 border-yellow-500">
-                                <p class="text-sm ${pageColors.bodyTextColor}">
-                                    <strong>Meta Implications:</strong> ${options.customMessages.metaImplications}
-                                </p>
-                            </div>
-                        `;
-            } else if (traits.resilience && forbidden.length === 0) {
-                // Limited cards only - can highlight resilience
-                html += `
-                            <div class="mt-4 p-3 bg-blue-900 bg-opacity-30 rounded border-l-4 border-blue-500">
-                                <p class="text-sm ${pageColors.bodyTextColor}">
-                                    <strong>Meta Implications:</strong> No ${options.archetypeName} card is Forbidden, so the deck keeps all of its cards, with fewer copies of some. ${traitLine('Resilience', traits.resilience)}
-                                </p>
-                            </div>
-                        `;
-            } else if (traits.alternativeStrategy && forbidden.length > 0) {
-                // Forbidden cards - can suggest alternatives
-                html += `
-                            <div class="mt-4 p-3 bg-yellow-900 bg-opacity-30 rounded border-l-4 border-yellow-500">
-                                <p class="text-sm ${pageColors.bodyTextColor}">
-                                    <strong>Meta Implications:</strong> ${options.archetypeName} has to be built without its Forbidden cards. ${traitLine(/\s/.test(traits.alternativeStrategy.trim()) ? 'How to adapt' : 'Room to adapt', traits.alternativeStrategy)}
-                                </p>
-                            </div>
-                        `;
-            } else if (forbidden.length > 0) {
-                const cardList = forbidden.map(esc).join(', ');
-                html += `
-                            <div class="mt-4 p-3 bg-yellow-900 bg-opacity-30 rounded border-l-4 border-yellow-500">
-                                <p class="text-sm ${pageColors.bodyTextColor}">
-                                    <strong>Meta Implications:</strong> The loss of ${cardList} significantly impacts the archetype's power level and consistency. Players will need to adapt their strategies accordingly.
-                                </p>
-                            </div>
-                        `;
-            }
-
-            // Stats Box
-            const totalArchetypeRestricted = forbidden.length + limited.length + semiLimited.length;
-            const totalRelatedRestricted = relatedForbidden.length + relatedLimited.length + relatedSemiLimited.length;
-            const totalRestricted = totalArchetypeRestricted + totalRelatedRestricted;
-
-            html += `
-                        <div class="mt-8 bg-gray-900 bg-opacity-60 rounded border border-gray-700 p-3">
-                            <div class="flex items-start">
-                                <i class="fas fa-info-circle text-gray-400 text-xs mr-2 mt-0.5"></i>
-                                <div class="flex-1">
-                                    <p class="text-gray-300 font-semibold mb-1" style="font-size: 0.7rem;">Banlist Status Summary</p>
-                                    <div class="text-gray-400" style="font-size: 0.65rem; line-height: 1.3;">
-                                        <button type="button" class="text-blue-400 hover:text-blue-300 underline cursor-pointer transition-colors" onclick="this.nextElementSibling.classList.toggle('hidden')">
-                                            ${cards.length} core cards
-                                        </button>
-                                        <div class="hidden mt-2 bg-gray-800 bg-opacity-70 p-2 rounded border border-gray-600 max-h-48 overflow-y-auto" style="font-size: 0.65rem;">
-                                            <strong class="text-gray-200">Core cards checked:</strong><br>
-                                            ${cards.sort().map(c => `• ${esc(c)}`).join('<br>')}
-                                        </div>
-                                        ${merged.length > 0 ? ` + <button type="button" class="text-blue-400 hover:text-blue-300 underline cursor-pointer transition-colors" onclick="this.nextElementSibling.classList.toggle('hidden')">${merged.length} related cards</button><div class="hidden mt-2 bg-gray-800 bg-opacity-70 p-2 rounded border border-gray-600 max-h-48 overflow-y-auto" style="font-size: 0.65rem;"><strong class="text-gray-200">Related cards checked:</strong><br>${merged.sort().map(c => `• ${esc(c)}`).join('<br>')}</div>` : ''} analyzed • 
-                                        <strong class="text-gray-200">${totalRestricted} total restriction${totalRestricted !== 1 ? 's' : ''} found</strong>
-                                        ${totalArchetypeRestricted > 0 ? ` • <strong class="text-gray-300">${totalArchetypeRestricted} archetype card${totalArchetypeRestricted !== 1 ? 's' : ''}</strong>` : ''}
-                                        ${totalRelatedRestricted > 0 ? ` • <strong class="text-gray-300">${totalRelatedRestricted} synergistic card${totalRelatedRestricted !== 1 ? 's' : ''}</strong>` : ''}
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    `;
-
-            html += `</div>`;
+            status = `${ownCount} of ${cards.length} ${ownLabel} ${cardsWord(cards.length)} restricted`;
+            const totals = Object.keys(own).filter(s => own[s].length).map(s => `${own[s].length} ${s}`).join(', ');
+            detail = `${totals} on the ${formatName} banlist.`;
+            if (relatedCount) detail += ` ${relatedCount} related ${relatedCount === 1 ? 'card is' : 'cards are'} restricted too.`;
+            if (custom.intro) detail = custom.intro;
         }
+        container.querySelector('.bl-verdict').innerHTML = `
+            <svg class="bl-icon" data-status="${worst}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${BANLIST_ICONS[worst]}</svg>
+            <div>
+                <p class="bl-status">${status}</p>
+                <p class="bl-sub">${detail}</p>
+            </div>`;
 
-        contentContainer.innerHTML = html;
+        // ---- Restricted cards ----
+        const rows = (title, groups) => !count(groups) ? '' : `
+            <div class="bl-group">
+                <h3 class="bl-group-title">${title}</h3>
+                <dl class="bl-rows">
+                    ${Object.entries(groups).filter(([, names]) => names.length).map(([name, names]) => `
+                        <div class="bl-row" data-status="${name}">
+                            <dt>${name}</dt>
+                            <dd>${names.map(c => `<button type="button" class="bl-card" data-bl-card="${esc(c)}">${esc(c)}</button>`).join('')}</dd>
+                        </div>`).join('')}
+                </dl>
+            </div>`;
+
+        // ---- What it means for the deck: only the traits that fit this format's list ----
+        const notes = [];
+        if (ownCount || relatedCount) {
+            if (!ownCount) notes.push(traitNote('Support reliance', traits.supportReliance));
+            if (custom.metaImplications) {
+                notes.push({ label: 'In practice', text: custom.metaImplications });
+            } else if (!ownCount) {
+                notes.push(traitNote('Adaptability', traits.adaptability));
+            } else if (own.Forbidden.length) {
+                const adapt = String(traits.alternativeStrategy || '').trim();
+                notes.push(traitNote(/\s/.test(adapt) ? 'How to adapt' : 'Room to adapt', adapt));
+            } else {
+                notes.push(traitNote('Resilience', traits.resilience));
+            }
+        }
+        const shownNotes = notes.filter(Boolean);
+
+        // ---- Cards checked ----
+        const list = names => `<ul>${[...names].sort((a, b) => a.localeCompare(b)).map(c => `<li>${esc(c)}</li>`).join('')}</ul>`;
+        const checked = `${cards.length} ${ownLabel} ${cardsWord(cards.length)}${merged.length ? ` and ${merged.length} related ${cardsWord(merged.length)}` : ''} checked`;
+
+        const body = container.querySelector('.bl-body');
+        const wasOpen = !!body.querySelector('.bl-checked[open]');
+        body.innerHTML = `
+            ${rows(options.relatedOnly ? 'Listed cards' : `${ownLabel} cards`, own)}
+            ${rows('Related cards', related)}
+            ${shownNotes.length ? `<dl class="bl-notes">${shownNotes.map(n => `<div class="bl-note"><dt>${n.label}</dt><dd>${n.text}</dd></div>`).join('')}</dl>` : ''}
+            <details class="bl-checked"${wasOpen ? ' open' : ''}>
+                <summary>${checked}</summary>
+                ${merged.length ? `<h3 class="bl-group-title">${options.relatedOnly ? 'Listed cards' : `${ownLabel} cards`}</h3>` : ''}
+                ${list(cards)}
+                ${merged.length ? `<h3 class="bl-group-title">Related cards</h3>${list(merged)}` : ''}
+            </details>`;
     }
 
     // Archetype pages can ask for the same archetype more than once; share the
@@ -4403,7 +4092,8 @@ window.CardLoader = (function () {
         }
 
         // Show loading state
-        container.innerHTML = '<div class="card p-6"><p class="text-center text-gray-400"><i class="fas fa-spinner fa-spin mr-2"></i>Loading archetype and banlist data...</p></div>';
+        ensureBanlistStylesheet();
+        container.innerHTML = '<p style="text-align:center">Loading the banlist…</p>';
 
         // Fetch all cards in the archetype
         const archetypeCards = await fetchArchetypeCards(archetypeName);
@@ -4429,7 +4119,7 @@ window.CardLoader = (function () {
             }
 
             if (merged.length === 0) {
-                container.innerHTML = '<div class="card p-6"><p class="text-center text-yellow-400"><i class="fas fa-exclamation-triangle mr-2"></i>Could not load archetype cards and no related cards found. Please check the archetype name.</p></div>';
+                container.innerHTML = '<p style="text-align:center">The banlist check could not load this archetype\'s cards. Reload the page to try again.</p>';
                 return;
             }
 
@@ -4438,6 +4128,7 @@ window.CardLoader = (function () {
             const finalOptions = {
                 ...options,
                 relatedCards: [],
+                relatedOnly: true,
                 archetypeName: archetypeName
             };
 
