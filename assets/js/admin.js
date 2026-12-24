@@ -63,18 +63,18 @@
 
     function drawFrame() {
         const modes = Object.entries(MODES);
-        $('ad-menu').innerHTML = modes.map(([key, m]) => `<a class="ac-nav" href="#${key}" data-mode="${key}" title="${m.label}">${icon(m.icon)}<span class="ad-word">${m.label}</span><span class="ac-nav-note is-call" data-count="${key}" hidden></span></a>`).join('');
-        $('ad-queues').innerHTML = modes.map(([key, m]) => `<a class="ac-chip" href="#${key}" data-mode="${key}">${m.label}<span class="ac-chip-count" data-count="${key}" hidden></span></a>`).join('');
-        $('ad-main').innerHTML = modes.map(([key, m]) => `
+        $('adm-menu').innerHTML = modes.map(([key, m]) => `<a class="ac-nav" href="#${key}" data-mode="${key}" title="${m.label}">${icon(m.icon)}<span class="adm-word">${m.label}</span><span class="ac-nav-note is-call" data-count="${key}" hidden></span></a>`).join('');
+        $('adm-queues').innerHTML = modes.map(([key, m]) => `<a class="ac-chip" href="#${key}" data-mode="${key}">${m.label}<span class="ac-chip-count" data-count="${key}" hidden></span></a>`).join('');
+        $('adm-main').innerHTML = modes.map(([key, m]) => `
             <section id="mode-${key}" hidden>
                 <h1>${m.label}</h1>
                 <p class="ac-lead">${m.lead}</p>
-                ${m.more ? `<details class="ad-more"><summary>How it works</summary>${m.more}</details>` : ''}
+                ${m.more ? `<details class="adm-more"><summary>How it works</summary>${m.more}</details>` : ''}
                 ${m.tabs ? `
-                <div class="ac-segment ad-tabs" role="group" aria-label="Status">
+                <div class="ac-segment adm-tabs" role="group" aria-label="Status">
                     ${TABS.map((tab, i) => `<button type="button" data-group="${key}" data-tab="${tab}" aria-pressed="${!i}" onclick="switchTab('${key}', '${tab}')">${m.tabs[i]}<span class="ac-chip-count" id="count-${key}-${tab}"></span></button>`).join('')}
                 </div>
-                ${TABS.map((tab, i) => `<div class="ad-list" id="tab-${key}-${tab}"${i ? ' hidden' : ''}>${loading}</div>`).join('')}` : `<div id="${m.body}">${loading}</div>`}
+                ${TABS.map((tab, i) => `<div class="adm-list" id="tab-${key}-${tab}"${i ? ' hidden' : ''}>${loading}</div>`).join('')}` : `<div id="${m.body}">${loading}</div>`}
             </section>`).join('');
     }
 
@@ -205,7 +205,7 @@
             if (card.classList.contains('is-busy')) return;
             card.classList.add('is-busy');
             card.querySelectorAll('button, input').forEach(el => { el.disabled = true; });
-            card.querySelector('.ad-error')?.remove();
+            card.querySelector('.adm-error')?.remove();
         }
         try {
             await fn();
@@ -222,8 +222,8 @@
 
     function showCardError(card, message) {
         if (!card) { say(message, true); return; }
-        card.querySelector('.ad-error')?.remove();
-        card.insertAdjacentHTML('beforeend', `<p class="ad-error" role="alert">${esc(message)}</p>`);
+        card.querySelector('.adm-error')?.remove();
+        card.insertAdjacentHTML('beforeend', `<p class="adm-error" role="alert">${esc(message)}</p>`);
     }
 
     // What's waiting in a queue, in the menu: a number, or "!" when the
@@ -270,7 +270,7 @@
 
     // On phones: the open queue in the middle of the row
     function showChip() {
-        const chip = $('ad-queues').querySelector('[aria-current]');
+        const chip = $('adm-queues').querySelector('[aria-current]');
         if (chip) chip.parentElement.scrollLeft = chip.offsetLeft - (chip.parentElement.clientWidth - chip.offsetWidth) / 2;
     }
 
@@ -288,8 +288,8 @@
 
     function setMenu(isSmall) {
         document.body.dataset.menu = isSmall ? 'small' : '';
-        $('ad-fold').setAttribute('aria-pressed', String(isSmall));
-        $('ad-fold').title = isSmall ? 'Show the words again' : 'Show icons only';
+        $('adm-fold').setAttribute('aria-pressed', String(isSmall));
+        $('adm-fold').title = isSmall ? 'Show the words again' : 'Show icons only';
         // The board places its cards by hand
         requestAnimationFrame(() => {
             auditReport.simulatorInstance?.repositionCards();
@@ -310,7 +310,7 @@
         const button = (action, label, more = '') => `<button type="button" class="ac-button ${more}" onclick="${action}('${group}', '${id}')">${label}</button>`;
         if (tab === 'pending') {
             return `
-                <div class="ad-decide">
+                <div class="adm-decide">
                     <input class="ac-input" type="text" id="notes-${group}-${id}" value="${esc(notes)}" placeholder="Note they see if you reject it (optional)" aria-label="Note they see if you reject it">
                     ${button('adminApprove', 'Approve', 'is-primary')}
                     ${button('adminReject', 'Reject')}
@@ -323,10 +323,10 @@
 
     function sentInCard({ group, id, tab, row, pictures, title, about, side = '', body = '', extra = '' }) {
         return `
-            <article class="ac-panel ad-item" id="card-${group}-${id}">
-                <div class="ad-item-head">
+            <article class="ac-panel adm-item" id="card-${group}-${id}">
+                <div class="adm-item-head">
                     ${pictures}
-                    <div class="ad-item-text">
+                    <div class="adm-item-text">
                         <h2>${title}</h2>
                         <p class="ac-soft">${about}</p>
                         <p class="ac-faint">From ${esc(row.profiles?.displayname || 'someone without a name')}, ${shortDate(row.createdon) || 'date unknown'}</p>
@@ -334,13 +334,13 @@
                     ${side}
                 </div>
                 ${body}
-                ${row.modnotes && tab !== 'pending' ? `<div><p class="ac-faint">The moderator’s note</p><p class="ad-quote">“${esc(row.modnotes)}”</p></div>` : ''}
+                ${row.modnotes && tab !== 'pending' ? `<div><p class="ac-faint">The moderator’s note</p><p class="adm-quote">“${esc(row.modnotes)}”</p></div>` : ''}
                 ${actionRow(group, id, tab, row.modnotes || '', extra)}
             </article>`;
     }
 
     const pairOf = link => [link?.a1?.archetypename || '', link?.a2?.archetypename || ''];
-    const pairPictures = names => `<span class="ad-pair">${names.map(n => emblem(n, 40)).join('')}</span>`;
+    const pairPictures = names => `<span class="adm-pair">${names.map(n => emblem(n, 40)).join('')}</span>`;
     const pairTitle = names => names.map(n => esc(n || 'Unknown deck')).join(' with ');
 
     // ------------------------------------------------------------------
@@ -351,13 +351,13 @@
         const text = btn.innerHTML;
         btn.disabled = true;
         btn.textContent = label;
-        btn.closest('.ad-item')?.querySelector('.ad-error')?.remove();
+        btn.closest('.adm-item')?.querySelector('.adm-error')?.remove();
         try {
             await work();
         } catch (e) {
             btn.disabled = false;
             btn.innerHTML = text;
-            showCardError(btn.closest('.ad-item'), `${prefix}: ${e.message}`);
+            showCardError(btn.closest('.adm-item'), `${prefix}: ${e.message}`);
         }
     }
 
@@ -414,7 +414,7 @@
             pictures: emblem(deck, 40), title: esc(combo.title),
             about: `Combo guide for ${deck ? esc(deck) : `archetype #${esc(combo.archetypeid)}`}`,
             side: replay.gcsjsonpath ? `<button type="button" class="ac-button" data-path="${esc(replay.gcsjsonpath)}" onclick="openReplayInAnalyzer(this.dataset.path, this)">${icon('play')}Open the replay</button>` : '',
-            body: (combo.description ? `<p class="ad-quote">${esc(combo.description)}</p>` : '') + (line ? `<p class="ac-soft">${line}</p>` : ''),
+            body: (combo.description ? `<p class="adm-quote">${esc(combo.description)}</p>` : '') + (line ? `<p class="ac-soft">${line}</p>` : ''),
         });
     }
 
@@ -464,7 +464,7 @@
         return sentInCard({
             group: 'reasons', id: reason.reasonid, tab, row: reason,
             pictures: pairPictures(names), title: reason.archetypelinks ? pairTitle(names) : `Pair #${esc(reason.linkid)}`, about: 'Why these two work together',
-            body: `<p class="ad-quote">${esc(reason.body)}</p>`,
+            body: `<p class="adm-quote">${esc(reason.body)}</p>`,
         });
     }
 
@@ -530,16 +530,16 @@
         // suggested one, since seeing the delta is the whole point of reviewing.
         let preview;
         if (tab === 'approved') {
-            preview = `<div class="ad-preview">${renderSectionBodyHtml(s, s.body)}</div>`;
+            preview = `<div class="adm-preview">${renderSectionBodyHtml(s, s.body)}</div>`;
         } else {
             const suggested = renderSectionBodyHtml(s, s.body);
-            const live = isNewCombo ? '<p class="ad-nothing">Nothing yet: this adds a new combo tab.</p>'
+            const live = isNewCombo ? '<p class="adm-nothing">Nothing yet: this adds a new combo tab.</p>'
                 : s.liveVersion ? renderSectionBodyHtml(s, s.liveVersion.body)
-                    : '<p class="ad-nothing">The page’s original text. Nobody’s edit is live here yet.</p>';
+                    : '<p class="adm-nothing">The page’s original text. Nobody’s edit is live here yet.</p>';
             preview = `
-                <div class="ad-compare">
-                    <div><h3>On the page now</h3><div class="ad-preview">${live}</div></div>
-                    <div><h3>Suggested</h3><div class="ad-preview">${suggested}</div></div>
+                <div class="adm-compare">
+                    <div><h3>On the page now</h3><div class="adm-preview">${live}</div></div>
+                    <div><h3>Suggested</h3><div class="adm-preview">${suggested}</div></div>
                 </div>`;
         }
 
@@ -685,14 +685,14 @@
         const facts = `${plural(decks.length, 'list')}, ${drafts} of them still a draft. Checked against the banlist of ${esc(formatBanlistDate(data.banlist || 'an unknown date'))}${updated ? ` on ${shortDate(updated)}` : ''}.`;
 
         const missingNote = missing.length ? `
-            <div class="ad-notice is-warn">
+            <div class="adm-notice is-warn">
                 <p><strong>${missing.length === 1 ? 'One test deck isn’t' : `${missing.length} test decks aren’t`} in this report yet</strong>, so the report is older than ${missing.length === 1 ? 'it is' : 'they are'}. Run <code>node scripts/check-decklists.js --report assets/data/decklists/report.json</code>, or start the weekly workflow from the Actions tab.</p>
                 <details><summary>Show the ${missing.length === 1 ? 'file' : 'files'}</summary>${missing.map(esc).join(', ')}</details>
             </div>` : '';
 
         const packages = data.packages || [];
         const packageNote = packages.length ? `
-            <div class="ad-notice is-bad">
+            <div class="adm-notice is-bad">
                 <p><strong>packages.json</strong>, the generic staples that every list shares:</p>
                 <ul>${packages.map(m => `<li>${esc(m)}</li>`).join('')}</ul>
             </div>` : '';
@@ -702,7 +702,7 @@
         const generated = data.generated || {};
         const changed = Object.entries(generated.changes || {});
         const generatedNote = changed.length ? `
-            <div class="ad-notice">
+            <div class="adm-notice">
                 <p>The run of ${esc(shortDate(generated.updated) || 'an unknown date')} changed ${plural(changed.length, 'Extra Deck package')} (packages.generated.json, in order of views this week). Pin or exclude cards in the <code>generated</code> section of packages.json.</p>
                 <details><summary>Show the changes</summary><ul>${changed.map(([label, c]) => `<li><strong>${esc(label)}:</strong> ${[
                     c.added?.length ? `in ${c.added.map(esc).join(', ')}` : '',
@@ -713,7 +713,7 @@
         $('decks-body').innerHTML = `
             <div class="ac-head" style="justify-content:flex-start; margin-top:8px"><p class="ac-soft">${facts}</p><button type="button" class="ac-link" onclick="reloadDeckReport()" title="Read report.json again">Reload</button></div>
             ${missingNote}${packageNote}${generatedNote}
-            <div class="ad-tools">
+            <div class="adm-tools">
                 <label class="ac-search"><span class="ac-sr">Search by deck or message</span>${icon('search')}<input type="search" class="ac-input" placeholder="Search by deck or message" autocomplete="off" value="${esc(deckReport.query)}" oninput="searchDeckReport(this.value)"></label>
                 <div class="ac-segment" role="group" aria-label="State">${chip('all', 'All')}${chip('fix', 'To fix')}${chip('review', 'To review')}${chip('ok', 'OK')}</div>
             </div>
@@ -733,8 +733,8 @@
             .sort((a, b) => DECK_STATES[a.state].order - DECK_STATES[b.state].order || a.name.localeCompare(b.name));
 
         list.innerHTML = rows.length
-            ? `<ul class="ad-decks">${rows.slice(0, shown).map(renderDeckRow).join('')}</ul>${moreButton(rows.length - shown, DECK_ROWS, 'showMoreDecks()')}`
-            : `<div class="ad-decks">${nothing(query ? 'No list matches that search.' : 'No lists here.')}</div>`;
+            ? `<ul class="adm-decks">${rows.slice(0, shown).map(renderDeckRow).join('')}</ul>${moreButton(rows.length - shown, DECK_ROWS, 'showMoreDecks()')}`
+            : `<div class="adm-decks">${nothing(query ? 'No list matches that search.' : 'No lists here.')}</div>`;
     }
 
     function renderDeckRow({ name, d, state }) {
@@ -745,14 +745,14 @@
             ...(d.warnings || []).map(m => ['', m]),
         ];
         return `
-            <li class="ad-deck">
+            <li class="adm-deck">
                 ${emblem(name, 36)}
-                <div class="ad-deck-name">
+                <div class="adm-deck-name">
                     ${page ? `<a href="${esc(page)}#test-deck" target="_blank" rel="noopener" title="Open the test deck">${esc(name)}</a>` : `<strong>${esc(name)}</strong>`}
                     <span>${esc(d.file)}, ${d.main ?? '?'} + ${d.extra ?? '?'} cards, ${d.status === 'reviewed' ? 'reviewed' : 'draft, last reviewed'} ${shortDate(d.reviewed) || 'an unknown date'}</span>
                 </div>
-                <span class="ad-pill ${pill}">${label}</span>
-                ${messages.length ? `<ul class="ad-messages">${messages.map(([cls, m]) => `<li${cls ? ` class="${cls}"` : ''}>${esc(m)}</li>`).join('')}</ul>` : ''}
+                <span class="adm-pill ${pill}">${label}</span>
+                ${messages.length ? `<ul class="adm-messages">${messages.map(([cls, m]) => `<li${cls ? ` class="${cls}"` : ''}>${esc(m)}</li>`).join('')}</ul>` : ''}
             </li>`;
     }
 
@@ -808,7 +808,7 @@
         none: { label: 'Step check', pill: '', hint: 'Exported before the converter recorded the duel, so the line was checked step by step' },
     };
 
-    const pill = (label, cls = '', title = '') => `<span class="ad-pill ${cls}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</span>`;
+    const pill = (label, cls = '', title = '') => `<span class="adm-pill ${cls}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</span>`;
     const auditItems = () => auditReport.data?.items || [];
     const triageOf = id => (AUDIT_TRIAGE[auditReport.triage[id]?.status] ? auditReport.triage[id].status : 'untriaged');
 
@@ -938,7 +938,7 @@
 
         const table = (summary, heads, rows) => `
             <details class="ac-details"><summary>${summary}</summary>
-                <div class="ad-scroll"><table><thead><tr>${heads.map(t => `<th scope="col">${t}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>
+                <div class="adm-scroll"><table><thead><tr>${heads.map(t => `<th scope="col">${t}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>
             </details>`;
         const inspect = (id, label) => `<a href="#audit" onclick="openAuditItem('${id}'); return false;">${label}</a>`;
         const lineName = r => `${esc(r.title)} <span class="ac-faint">(${esc(r.comboKey)})</span>`;
@@ -964,9 +964,9 @@
         })) : '';
 
         return `
-            <div class="ad-totals">${totals}</div>
+            <div class="adm-totals">${totals}</div>
             <p class="ac-faint" style="margin-top:16px; max-width:80ch">${auditReport.data.timestamp ? `The results last changed on ${shortDate(auditReport.data.timestamp)}. ` : ''}Drafts come from <code>npm run import:replays</code> and aren’t live yet. Legacy lines have a “Legacy” mark in the combo selector.</p>
-            <div class="ad-tables">${drafts}${legacy}</div>`;
+            <div class="adm-tables">${drafts}${legacy}</div>`;
     }
 
     // banlist.json writes dates as "18/05/2026"
@@ -1021,7 +1021,7 @@
             <section class="ac-section">
                 <div class="ac-head"><h2>Flagged combos</h2>${files}</div>
                 ${isEmpty ? nothing('Nothing is flagged: the engine accepts every line it could check.') : `
-                <div class="ad-tools" id="audit-tools" style="margin-top:8px"></div>
+                <div class="adm-tools" id="audit-tools" style="margin-top:8px"></div>
                 <div class="audit-layout">
                     <div class="audit-list" id="audit-list"></div>
                     <div class="audit-board" id="audit-board-pane"></div>
@@ -1072,7 +1072,7 @@
                     <strong>${esc(it.archetype || 'Archetype')}</strong>
                     <span>${esc(it.comboTitle)}</span>
                     <span class="audit-card-error" title="${esc(error)}">${esc(error)}</span>
-                    <span class="ad-pills">
+                    <span class="adm-pills">
                         ${triage === 'untriaged' ? '' : pill(AUDIT_TRIAGE[triage].label, AUDIT_TRIAGE[triage].pill)}
                         ${v ? pill(v.label, v.pill, v.hint) : ''}
                         ${auditLegacyPill(it)}
@@ -1119,7 +1119,7 @@
                     <h2>${AUDIT_VERDICTS[item.verdict]?.header || 'The engine refused this'}: step ${item.failedStepNumber ?? '?'} of ${item.totalSteps}</h2>
                     <button type="button" class="ac-button" onclick="jumpAuditSimulatorToFail()">Go to this step <span class="audit-key">J</span></button>
                 </div>
-                <p class="ad-quote">“${esc(item.writtenText || item.comboTitle)}”</p>
+                <p class="adm-quote">“${esc(item.writtenText || item.comboTitle)}”</p>
                 <p>${esc(item.engineError || 'The game rules don’t allow this step here.')}</p>
                 ${snapshot}
             </section>
@@ -1139,7 +1139,7 @@
                     ${Object.entries(AUDIT_TRIAGE).filter(([key]) => key !== 'untriaged').map(([key, t]) => `<button type="button" class="ac-button" aria-pressed="${triage === key}" onclick="setAuditTriageStatus('${item.id}', '${key}')">${t.label} <span class="audit-key">${t.key}</span></button>`).join('')}
                     ${triage === 'untriaged' ? '' : `<button type="button" class="ac-button" onclick="setAuditTriageStatus('${item.id}', 'untriaged')">Clear</button>`}
                 </div>
-                <div class="ad-decide" style="margin-top:8px">
+                <div class="adm-decide" style="margin-top:8px">
                     <input type="text" class="ac-input" id="audit-triage-notes-input" value="${esc(record.notes || '')}" placeholder="Notes, such as what the parser missed" aria-label="Notes">
                     <button type="button" class="ac-button" onclick="saveAuditCurrentNotes()">Save</button>
                 </div>
@@ -1197,7 +1197,7 @@
         container.innerHTML = `
             <h3>What the engine allowed at step ${item.failedStepNumber ?? '?'}${actions.length ? ` <span class="ac-faint">${actions.length}</span>` : ''}</h3>
             ${actions.length
-                ? `<ul class="is-chips">${actions.map(([kind, text]) => `<li class="ad-pill"><span><span class="ac-faint">${kind}</span> ${esc(text)}</span></li>`).join('')}</ul>`
+                ? `<ul class="is-chips">${actions.map(([kind, text]) => `<li class="adm-pill"><span><span class="ac-faint">${kind}</span> ${esc(text)}</span></li>`).join('')}</ul>`
                 : '<p class="ac-soft">Nothing on its own: it was waiting for an effect or a chain to resolve, or nothing could be played.</p>'}`;
     }
 
@@ -1481,7 +1481,7 @@
 
     function gsArt(passcode, name) {
         const fallback = `https://images.ygoprodeck.com/images/cards_small/${passcode}.jpg`;
-        return `<button type="button" class="ad-art" data-name="${esc(name)}" onclick="gsShowCard(this.dataset.name, event)" title="Show the card">
+        return `<button type="button" class="adm-art" data-name="${esc(name)}" onclick="gsShowCard(this.dataset.name, event)" title="Show the card">
                     <img src="${GCS_BASE}cards/${passcode}.png" data-fallback="${fallback}" alt="${esc(name)}" loading="lazy" onerror="if (this.src !== this.dataset.fallback) this.src = this.dataset.fallback">
                 </button>`;
     }
@@ -1539,7 +1539,7 @@
 
     // One editable field of the target rule
     function gsSelect(id, label, options, value, extra = '') {
-        return `<label class="ad-field">${label}<select id="${id}" ${extra}>${options.map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(value) ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
+        return `<label class="adm-field">${label}<select id="${id}" ${extra}>${options.map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(value) ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
     }
 
     function gsRuleEditor(c) {
@@ -1549,19 +1549,19 @@
         const levelMode = t.levelMax !== undefined ? 'max' : t.levelMin !== undefined ? 'min' : t.level !== undefined ? 'eq' : '';
         const levelValue = t.levelMax ?? t.levelMin ?? t.level ?? '';
         return `
-            <div class="ad-editor">
-                <div class="ad-fields">
+            <div class="adm-editor">
+                <div class="adm-fields">
                     ${gsSelect(`gs-${pc}-verb`, 'It', [['add', 'Adds'], ['summon', 'Special Summons']], c.verb, oninput)}
                     ${gsSelect(`gs-${pc}-kind`, 'Fetches', [['monster', 'a monster'], ['field', 'a Field Spell']], t.spell ? 'field' : 'monster', oninput)}
                     ${gsSelect(`gs-${pc}-race`, 'Type', [['', 'Any']].concat(GS_TYPES.map(x => [x, x])), t.race || '', oninput)}
                     ${gsSelect(`gs-${pc}-attribute`, 'Attribute', [['', 'Any']].concat(GS_ATTRIBUTES.map(x => [x, x])), t.attribute || '', oninput)}
                     ${gsSelect(`gs-${pc}-levelmode`, 'Level', [['', 'Any'], ['eq', 'Exactly'], ['max', 'Or lower'], ['min', 'Or higher']], levelMode, oninput)}
-                    <label class="ad-field">Number<input type="number" min="1" max="12" id="gs-${pc}-level" value="${esc(levelValue)}" ${oninput}></label>
+                    <label class="adm-field">Number<input type="number" min="1" max="12" id="gs-${pc}-level" value="${esc(levelValue)}" ${oninput}></label>
                     ${gsSelect(`gs-${pc}-frame`, 'Frame', [['', 'Any'], ['Normal', 'Normal Monster'], ['Ritual', 'Ritual Monster']], t.frame || '', oninput)}
                     ${gsSelect(`gs-${pc}-cost`, 'Cost', [['', 'None'], ['monster', 'Another monster in hand']], c.cost || '', oninput)}
-                    <label class="ad-field is-wide">Note for the card browser<input type="text" id="gs-${pc}-note" value="${esc(c.note || '')}" data-auto="true" oninput="this.dataset.auto = 'false'"></label>
+                    <label class="adm-field is-wide">Note for the card browser<input type="text" id="gs-${pc}-note" value="${esc(c.note || '')}" data-auto="true" oninput="this.dataset.auto = 'false'"></label>
                 </div>
-                <p class="ad-result" id="gs-${pc}-preview">Saves as: <strong>${esc(gsDescribe(c.verb, c.target))}</strong></p>
+                <p class="adm-result" id="gs-${pc}-preview">Saves as: <strong>${esc(gsDescribe(c.verb, c.target))}</strong></p>
             </div>`;
     }
 
@@ -1614,7 +1614,7 @@
     // starter (with the gain and what it needs), and where it reaches one only mid-combo
     function gsEngineHtml(c) {
         const probed = searcherState.engine.get(Number(c.passcode));
-        if (!probed) return '<p class="ad-engine">Not checked in the game engine yet: the weekly run does it.</p>';
+        if (!probed) return '<p class="adm-engine">Not checked in the game engine yet: the weekly run does it.</p>';
         const fetchIn = probed.fetchesIn || 0;
         const decks = probed.decks || [];
         const opens = decks.filter(d => (d.reaches || []).length);
@@ -1630,7 +1630,7 @@
         };
         const laterText = later.slice(0, 4).map(d => `${d.archetype || d.file} (${(d.later[0].reaches || []).slice(0, 2).join(', ')}, ${gsNeedsText([d.later[0]])})`).join('; ');
         return `
-            <div class="ad-engine">
+            <div class="adm-engine">
                 <p>In the game engine: ${head}</p>
                 ${opens.length ? `<ul>${opens.slice(0, 6).map(row).join('')}</ul>${opens.length > 6 ? `<p class="ac-faint">And ${plural(opens.length - 6, 'more test deck', 'more test decks')}.</p>` : ''}` : ''}
                 ${later.length ? `<p class="ac-faint">Only later in a combo in ${later.length}: ${esc(laterText)}${later.length > 4 ? ' …' : ''}</p>` : ''}
@@ -1647,13 +1647,13 @@
             : 'By its rule it reaches no starter in any test deck yet';
         const disabled = searcherState.tableMissing ? ' disabled title="Run scripts/sql/013_generic_searcher_reviews.sql first"' : '';
         return `
-            <article class="ac-panel ad-item" id="gs-card-${c.passcode}">
-                <div class="ad-card-top">
+            <article class="ac-panel adm-item" id="gs-card-${c.passcode}">
+                <div class="adm-card-top">
                     ${gsArt(c.passcode, c.name)}
-                    <div class="ad-card-lines">
+                    <div class="adm-card-lines">
                         <h2>${esc(c.name)}</h2>
                         <p>${reach}. It fits ${c.fits}.</p>
-                        <p class="ad-card-text">${gsHighlight(c.text || '', c.sentence || '')}</p>
+                        <p class="adm-card-text">${gsHighlight(c.text || '', c.sentence || '')}</p>
                     </div>
                 </div>
                 ${gsEngineHtml(c)}
@@ -1668,10 +1668,10 @@
     // A decided or listed card: art, name, its rule and where it stands
     function gsDecidedCard({ passcode, name, rule, status, actions }) {
         return `
-            <article class="ac-panel ad-item" id="gs-card-${passcode}">
-                <div class="ad-card-top">
+            <article class="ac-panel adm-item" id="gs-card-${passcode}">
+                <div class="adm-card-top">
                     ${passcode ? gsArt(passcode, name) : ''}
-                    <div class="ad-card-lines">
+                    <div class="adm-card-lines">
                         <h2>${esc(name)}</h2>
                         ${rule ? `<p>${esc(rule.note || gsDescribe(rule.verb, rule.target))}</p>` : ''}
                         <p>${status}</p>
@@ -1682,7 +1682,7 @@
     }
 
     // The table of a review queue isn't there yet
-    const noTable = (file, verbs) => `<p class="ad-notice is-warn" style="margin-top:0">The decisions table doesn’t exist yet. Run <code>scripts/sql/${file}</code> once in the Supabase SQL editor. Until then you can look through the cards, but not ${verbs} them.</p>`;
+    const noTable = (file, verbs) => `<p class="adm-notice is-warn" style="margin-top:0">The decisions table doesn’t exist yet. Run <code>scripts/sql/${file}</code> once in the Supabase SQL editor. Until then you can look through the cards, but not ${verbs} them.</p>`;
     const undoButton = (action, label = 'Move back to pending') => `<button type="button" class="ac-button" onclick="${action}">${label}</button>`;
 
     function renderSearchers() {
@@ -1700,14 +1700,14 @@
         $('tab-searchers-pending').innerHTML = notice + (pending.length ? `
             ${plain.map(gsCandidateCard).join('') || '<p class="ac-soft">Every candidate that’s left has a condition, cost or limit.</p>'}
             ${conditionalOpens.length ? `
-            <details class="ad-group" open>
+            <details class="adm-group" open>
                 <summary>${conditionalOpens.length} with a condition or cost that the engine found an opening for</summary>
-                <div class="ad-list">${conditionalOpens.map(gsCandidateCard).join('')}</div>
+                <div class="adm-list">${conditionalOpens.map(gsCandidateCard).join('')}</div>
             </details>` : ''}
             ${conditionalRest.length ? `
-            <details class="ad-group">
+            <details class="adm-group">
                 <summary>${conditionalRest.length} with a condition, cost or limit, and no opening with a starter in any test deck <span>(likely rejects)</span></summary>
-                <div class="ad-list">${conditionalRest.map(gsCandidateCard).join('')}</div>
+                <div class="adm-list">${conditionalRest.map(gsCandidateCard).join('')}</div>
             </details>` : ''}` : nothing('Nothing is waiting here.'));
 
         // Approved: on the list now, or approved and waiting for the weekly run
@@ -1891,20 +1891,20 @@
         const select = (id, label, list, value) => gsSelect(`sdc-${pc}-${id}`, label, [['', label === 'or' ? '—' : 'Any']].concat(list.map(x => [x, x])), value || '', change);
         const auto = !note;
         return `
-            <div class="ad-editor">
+            <div class="adm-editor">
                 <div role="group" aria-label="What it stops">
                     <p class="ac-label">What it stops</p>
                     <div class="ac-chips">${SDC_HITS.map(([key, label, plain]) => `<button type="button" class="ac-chip" data-hit="${key}" aria-pressed="${keys.includes(key)}" title="${esc(plain)}" onclick="sdcToggle(this, ${pc})">${esc(label)}</button>`).join('')}</div>
                 </div>
-                <div class="ad-fields">
+                <div class="adm-fields">
                     ${select('race1', 'Only one Type', SDC_TYPES, races[0])}
                     ${select('race2', 'or', SDC_TYPES, races[1])}
                     ${select('attr1', 'Only one Attribute', SDC_ATTRIBUTES, attrs[0])}
                     ${select('attr2', 'or', SDC_ATTRIBUTES, attrs[1])}
                 </div>
-                <div class="ad-fields">
-                    <label class="ad-field is-wide">The line readers see<input type="text" id="sdc-${pc}-note" value="${esc(note || sdcPlainNote(keys))}" data-auto="${auto}" oninput="this.dataset.auto = 'false'"></label>
-                    <label class="ad-field is-wide">Reason, if you ignore it (optional)<input type="text" id="sdc-${pc}-reason" placeholder="Only works in its own deck"></label>
+                <div class="adm-fields">
+                    <label class="adm-field is-wide">The line readers see<input type="text" id="sdc-${pc}-note" value="${esc(note || sdcPlainNote(keys))}" data-auto="${auto}" oninput="this.dataset.auto = 'false'"></label>
+                    <label class="adm-field is-wide">Reason, if you ignore it (optional)<input type="text" id="sdc-${pc}-reason" placeholder="Only works in its own deck"></label>
                 </div>
             </div>`;
     }
@@ -1935,12 +1935,12 @@
     // Art, name, a tag, one or two info lines and the official text
     function sdcCardTop({ passcode, name, tag, lines, text }) {
         return `
-            <div class="ad-card-top">
+            <div class="adm-card-top">
                 ${passcode ? gsArt(passcode, name) : ''}
-                <div class="ad-card-lines">
-                    <h2>${esc(name)}${tag ? ` <span class="ad-pill">${tag}</span>` : ''}</h2>
+                <div class="adm-card-lines">
+                    <h2>${esc(name)}${tag ? ` <span class="adm-pill">${tag}</span>` : ''}</h2>
                     ${lines.filter(Boolean).map(l => `<p>${l}</p>`).join('')}
-                    ${text ? `<p class="ad-card-text">${esc(text)}</p>` : ''}
+                    ${text ? `<p class="adm-card-text">${esc(text)}</p>` : ''}
                 </div>
             </div>`;
     }
@@ -1961,7 +1961,7 @@
             ? `In <strong>${plural(c.lists, 'Side Deck')}</strong> from ${plural(c.decks, 'deck')}, <strong>${c.share}%</strong> of the last four weeks`
             : 'Nobody sides it yet';
         return `
-            <article class="ac-panel ad-item" id="sdc-card-${c.passcode}">
+            <article class="ac-panel adm-item" id="sdc-card-${c.passcode}">
                 ${sdcCardTop({ passcode: c.passcode, name: c.name, tag: esc(SDC_KINDS[c.kind] || c.kind || ''), lines: [esc(capital(c.why)), `${sided}${c.tcg ? `. In the TCG since ${shortDate(c.tcg)}` : ''}`], text: c.text })}
                 ${sdcEditor(c.passcode, c.hits, '')}
                 ${sdcButtons(c.passcode, 'Approve', 'Ignore')}
@@ -1981,11 +1981,11 @@
             : `“${esc(sdcPlainNote(shown.hits || []))}” <span class="ac-faint">(the standard line, it has none of its own)</span>`;
         const usage = p.live ? `, in ${p.now}% of Side Decks now${p.before !== undefined ? ` and ${p.before}% before` : ''}` : '';
         return `
-            <article class="ac-panel ad-item" id="sdc-card-${p.passcode}">
+            <article class="ac-panel adm-item" id="sdc-card-${p.passcode}">
                 ${sdcCardTop({ passcode: p.passcode, name: p.name, tag: esc(tag), lines: [`Stops: <strong>${esc((shown.hits || []).map(sdcHitLabel).join(', '))}</strong>${esc(usage)}`, note, state] })}
-                <details class="ad-more" style="max-width:none">
+                <details class="adm-more" style="max-width:none">
                     <summary>Change its line or what it stops</summary>
-                    <div class="ad-item">${sdcEditor(p.passcode, shown.hits, shown.note || '')}${sdcButtons(p.passcode, 'Save', 'Take off the pages')}</div>
+                    <div class="adm-item">${sdcEditor(p.passcode, shown.hits, shown.note || '')}${sdcButtons(p.passcode, 'Save', 'Take off the pages')}</div>
                 </details>
                 ${review ? `<div class="ac-buttons">${undoButton(`sdcUndo(${p.passcode})`, 'Undo decision')}</div>` : ''}
             </article>`;
@@ -2002,9 +2002,9 @@
         $('tab-counters-pending').innerHTML = notice + (pending.length ? `
             ${sided.map(sdcCandidateCard).join('') || '<p class="ac-soft">No card that players side is waiting.</p>'}
             ${fresh.length ? `
-            <details class="ad-group">
+            <details class="adm-group">
                 <summary>${plural(fresh.length, 'new release')} whose text reads like an answer <span>(nobody sides ${fresh.length === 1 ? 'it' : 'them'} yet)</span></summary>
-                <div class="ad-list">${fresh.map(sdcCandidateCard).join('')}</div>
+                <div class="adm-list">${fresh.map(sdcCandidateCard).join('')}</div>
             </details>` : ''}` : nothing('Nothing is waiting here.'));
 
         // On the pages: pool.json, plus approvals the weekly run hasn't applied yet; a card ignored here shows
@@ -2021,7 +2021,7 @@
         // Ignored: decisions made here, then the hand-written list in rules.json (edited there)
         const approvedNames = new Set(reviews.filter(r => r.status === 'approved').map(r => r.cardname.toLowerCase()));
         const ignoredRows = reviews.filter(r => r.status === 'ignored').map(r => `
-            <article class="ac-panel ad-item" id="sdc-card-${r.passcode}">
+            <article class="ac-panel adm-item" id="sdc-card-${r.passcode}">
                 ${sdcCardTop({
                     passcode: r.passcode, name: r.cardname, tag: 'Ignored here',
                     lines: [r.reason ? esc(r.reason) : '<span class="ac-faint">No reason given</span>',
@@ -2100,8 +2100,8 @@
         drawFrame();
         drawUser(session.user, await window.Auth.getProfile());
         document.body.dataset.state = 'in';
-        $('ad-fold').addEventListener('click', toggleMenu);
-        $('ad-log-out').addEventListener('click', () => window.Auth.signOut());
+        $('adm-fold').addEventListener('click', toggleMenu);
+        $('adm-log-out').addEventListener('click', () => window.Auth.signOut());
         window.addEventListener('hashchange', openAddress);
         openAddress();
 
