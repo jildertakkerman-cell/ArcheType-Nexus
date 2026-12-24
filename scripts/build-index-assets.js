@@ -84,15 +84,14 @@ async function fetchSupabaseDates() {
     const rows = await resp.json();
     if (!Array.isArray(rows) || rows.length === 0) return null;
 
-    const today = new Date().toISOString().split('T')[0];
+    // Announced cards keep their real date, also when it is still to come. Capping it at the
+    // build day would leave that day in the index as if it were a release date.
     const map = new Map();
     for (const r of rows) {
       if (!r.archetype_name) continue;
-      let latest = r.latest_release;
-      if (latest && latest > today) latest = today;
       map.set(r.archetype_name.toLowerCase(), {
         earliest: r.first_release || null,
-        latest: latest || null
+        latest: r.latest_release || null
       });
     }
     return map;

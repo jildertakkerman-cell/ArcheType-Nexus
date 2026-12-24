@@ -1,13 +1,23 @@
 /**
- * admin.js — Moderation panel: Combo guides, Synergy Links, Synergy Reasons, Section Rewrites,
- * plus a read-only Test Decks view of the decklist checker's report.json, the Generic Searchers
- * review (candidates from scripts/find-generic-searchers.js, decisions in Supabase genericsearcherreviews)
- * and the Side Deck Counters review (candidates from scripts/build-side-deck-counters.js, decisions in
- * Supabase sidecounterreviews).
- * Requires: supabase-config.js, auth.js, text-utils.js loaded first.
+ * Admin (pages/Admin.html): the queues of combo guides, synergy links, synergy reasons and
+ * section rewrites that moderators approve or reject; the results of the decklist checker
+ * (report.json); the review of generic searchers (candidates from scripts/find-generic-searchers.js,
+ * decisions in Supabase genericsearcherreviews) and of Side Deck counters (candidates from
+ * scripts/build-side-deck-counters.js, decisions in Supabase sidecounterreviews); and the
+ * Combo audit (scripts/build-engine-audit-report.mjs).
+ *
+ * The page is a part of My account and has its frame. Styles: assets/css/my-account.css for the
+ * frame, assets/css/admin.css for the rest.
+ *
+ * Needs supabase-config.js, auth.js, text-utils.js, archetypes-index.js and account-shell.js.
  */
 (function () {
     'use strict';
+
+    const { icon, shortDate, say, deckUrl, emblem, sectionTitle, drawUser } = window.AccountShell;
+    const esc = s => window.escapeHtml(String(s ?? ''));
+    const $ = id => document.getElementById(id);
+    const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
     let _client = null;
 
@@ -17,45 +27,87 @@
     }
 
     const GCS_BASE = 'https://storage.googleapis.com/yugioh-card-images-archetype-nexus/';
-    const ANALYZER_URL = '../pages/Replay-Analyzer.html';
+    const ANALYZER_URL = 'Replay-Analyzer.html';
     const BACKEND_URL = 'https://yrp-10714964039.europe-west1.run.app';
 
-    function formatDate(iso) {
-        if (!iso) return '—';
-        return new Date(iso).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+    // ------------------------------------------------------------------
+    // The queues. The menu, the row of queues on phones and the panels are
+    // drawn from this. `tabs` are the labels of pending, approved and
+    // rejected; a queue without them fills `body` by itself.
+    // ------------------------------------------------------------------
+    const REVIEW = ['Pending', 'Approved', 'Rejected'];
+    const MODES = {
+        combos: { label: 'Combos', icon: 'steps', tabs: REVIEW, lead: 'Combo guides that people made from their replays. An approved one shows on the deck’s page.' },
+        links: { label: 'Synergy links', icon: 'link', tabs: REVIEW, lead: 'Two decks that someone says work well together. An approved pair shows on both decks’ pages.' },
+        reasons: { label: 'Synergy reasons', icon: 'talk', tabs: REVIEW, lead: 'Why a pair of decks works, in the words of the person who sent it in.' },
+        sections: { label: 'Section rewrites', icon: 'pen', tabs: REVIEW, lead: 'New text for a part of a deck page. It goes live as soon as you approve it.' },
+        decks: { label: 'Test decks', icon: 'cards', body: 'decks-body', lead: 'What the decklist checker found in the test decks the last time it ran.' },
+        searchers: {
+            label: 'Generic searchers', icon: 'find', tabs: REVIEW,
+            lead: 'Spells that fetch a card by Type, Attribute, Level or kind. Check that the rule matches the highlighted text, correct it if needed, then approve it.',
+            more: `<p>The weekly run looks for them in the card database. It adds the ones you approve to the card browser’s “Generic searchers” strip and scores them in every test deck.</p>
+                <p style="margin-top:8px">Each candidate is also played out in the game engine (ocgcore) against every test deck, from a turn-one hand, with its real costs, conditions and targets. Where the engine has tried a searcher, what it found decides which decks it fits and what each opening needs, such as a card to pay with or a monster to Normal Summon first. The rule then only names it, and finds the cards it can fetch outside the test decks.</p>`,
+        },
+        counters: {
+            label: 'Side Deck counters', icon: 'swap', tabs: ['Pending', 'On the pages', 'Ignored'],
+            lead: 'Cards that players side in TCG tournaments, for the “Counters” pop-up on the deck pages. Pick what a card stops, write the line readers see, then approve it.',
+            more: `<p>These are the cards the weekly run can’t place by itself: their text doesn’t say clearly what they stop, names another card, or only hits one Type or Attribute. Ignore keeps a card out of this list for good.</p>
+                <p style="margin-top:8px">The next weekly run, on Sunday, applies your decisions. A decision overrides <code>rules.json</code> for that card, and Undo hands it back.</p>`,
+        },
+        audit: { label: 'Combo audit', icon: 'chip', body: 'audit-body', lead: 'Every combo on the site, played out by the game engine (ocgcore). What it refuses shows up here.' },
+    };
+    const TABS = ['pending', 'approved', 'rejected'];
+
+    const nothing = text => `<p class="ac-none">${text}</p>`;
+    const loading = '<p class="ac-none" role="status">Loading…</p>';
+
+    function drawFrame() {
+        const modes = Object.entries(MODES);
+        $('ad-menu').innerHTML = modes.map(([key, m]) => `<a class="ac-nav" href="#${key}" data-mode="${key}" title="${m.label}">${icon(m.icon)}<span class="ad-word">${m.label}</span><span class="ac-nav-note is-call" data-count="${key}" hidden></span></a>`).join('');
+        $('ad-queues').innerHTML = modes.map(([key, m]) => `<a class="ac-chip" href="#${key}" data-mode="${key}">${m.label}<span class="ac-chip-count" data-count="${key}" hidden></span></a>`).join('');
+        $('ad-main').innerHTML = modes.map(([key, m]) => `
+            <section id="mode-${key}" hidden>
+                <h1>${m.label}</h1>
+                <p class="ac-lead">${m.lead}</p>
+                ${m.more ? `<details class="ad-more"><summary>How it works</summary>${m.more}</details>` : ''}
+                ${m.tabs ? `
+                <div class="ac-segment ad-tabs" role="group" aria-label="Status">
+                    ${TABS.map((tab, i) => `<button type="button" data-group="${key}" data-tab="${tab}" aria-pressed="${!i}" onclick="switchTab('${key}', '${tab}')">${m.tabs[i]}<span class="ac-chip-count" id="count-${key}-${tab}"></span></button>`).join('')}
+                </div>
+                ${TABS.map((tab, i) => `<div class="ad-list" id="tab-${key}-${tab}"${i ? ' hidden' : ''}>${loading}</div>`).join('')}` : `<div id="${m.body}">${loading}</div>`}
+            </section>`).join('');
     }
 
     // ------------------------------------------------------------------
     // Shared moderation state-machine: one instance per content type
-    // (combos / links / reasons). Handles the cache, tab rendering, and
-    // approve/reject/unapprove transitions generically; card markup stays
-    // a per-domain callback since combos/links/reasons render genuinely
-    // different content.
+    // (combos / links / reasons / sections). Handles the cache, tab rendering,
+    // and approve/reject/unapprove transitions; what a card says stays a
+    // per-domain callback.
     // ------------------------------------------------------------------
     // Each tab renders this many cards, then a "Show more" button. Approved and
     // rejected only ever grow, and section previews render card art, so
     // rendering every row up front gets slower over time.
     const PAGE_SIZE = 20;
 
-    function createModerationTabGroup({ group, table, pkColumn, countBadgeId, fetchRows, renderCard, approveFn, afterRenderTab }) {
+    const moreButton = (left, step, onclick) => (left > 0
+        ? `<button type="button" class="ac-button ac-more" onclick="${onclick}">Show ${Math.min(left, step)} more<span class="ac-faint">${left} left</span></button>`
+        : '');
+
+    function createModerationTabGroup({ group, table, pkColumn, fetchRows, renderCard, approveFn, afterRenderTab }) {
         const cache = { pending: [], approved: [], rejected: [] };
         const shown = { pending: PAGE_SIZE, approved: PAGE_SIZE, rejected: PAGE_SIZE };
 
         function renderTab(tab) {
-            const container = document.getElementById(`tab-${group}-${tab}`);
+            const container = $(`tab-${group}-${tab}`);
             if (!container) return;
             const rows = cache[tab];
             if (!rows.length) {
-                container.innerHTML = `<div class="empty-state"><i class="fas fa-inbox"></i>No ${tab} submissions</div>`;
+                container.innerHTML = nothing(tab === 'pending' ? 'Nothing is waiting here.' : `Nothing ${tab} yet.`);
                 return;
             }
             const visible = rows.slice(0, shown[tab]);
-            const left = rows.length - visible.length;
-            container.innerHTML = visible.map(r => renderCard(r, tab)).join('') + (left
-                ? `<button class="btn-more" onclick="adminShowMore('${group}', '${tab}')">
-                       Show ${Math.min(left, PAGE_SIZE)} more <span>(${left} left)</span>
-                   </button>`
-                : '');
+            container.innerHTML = visible.map(r => renderCard(r, tab)).join('')
+                + moreButton(rows.length - visible.length, PAGE_SIZE, `adminShowMore('${group}', '${tab}')`);
             // Optional per-group post-insert step — sections uses this to load
             // combo-walkthrough card art, which needs the container elements to
             // already exist in the live DOM (see sectionsAfterRenderTab).
@@ -67,15 +119,13 @@
             renderTab(tab);
         }
 
-        function updateCount() {
-            const n = cache.pending.length;
-            const el = document.getElementById(countBadgeId);
-            if (el) el.textContent = n ? `(${n})` : '';
-            setModeCount(group, n);
+        function updateCounts() {
+            setTabCounts(group, TABS.map(tab => cache[tab].length));
+            setModeCount(group, cache.pending.length);
         }
 
         // Moves a row between tabs after a successful status change. The
-        // moderator stays on the tab they're working through; a toast says
+        // moderator stays on the tab they're working through; a message says
         // where the item went.
         function move(id, from, to, patch) {
             const idx = cache[from].findIndex(r => String(r[pkColumn]) === String(id));
@@ -85,7 +135,7 @@
             cache[to].unshift(row);
             renderTab(from);
             renderTab(to);
-            updateCount();
+            updateCounts();
             return true;
         }
 
@@ -102,21 +152,21 @@
                 // supersede-then-approve RPC so the one-live-version-per-key
                 // invariant can't be violated by a plain update.
                 if (approveFn) await approveFn(id); else await setStatus(id, 'approved');
-                if (move(id, 'pending', 'approved') || move(id, 'rejected', 'approved')) toast('Approved — moved to the Approved tab.');
+                if (move(id, 'pending', 'approved') || move(id, 'rejected', 'approved')) say('Approved. It’s under Approved now.');
             });
         }
 
         async function reject(id, notes) {
             await withBusyCard(`card-${group}-${id}`, async () => {
                 await setStatus(id, 'rejected', notes);
-                if (move(id, 'pending', 'rejected', { modnotes: notes })) toast('Rejected — moved to the Rejected tab.');
+                if (move(id, 'pending', 'rejected', { modnotes: notes })) say('Rejected. It’s under Rejected now.');
             });
         }
 
         async function unapprove(id) {
             await withBusyCard(`card-${group}-${id}`, async () => {
                 await setStatus(id, 'pending');
-                if (move(id, 'approved', 'pending')) toast('Moved back to Pending.');
+                if (move(id, 'approved', 'pending')) say('Moved back to Pending.');
             });
         }
 
@@ -125,17 +175,14 @@
             try {
                 rows = await fetchRows(client());
             } catch (e) {
-                const el = document.getElementById(`tab-${group}-pending`);
-                if (el) el.innerHTML = `<p style="color:#f87171;">Failed to load: ${window.escapeHtml(e.message)}</p>`;
+                TABS.forEach(tab => { $(`tab-${group}-${tab}`).innerHTML = `<p class="ac-none ac-error">This didn’t load: ${esc(e.message)}</p>`; });
                 return;
             }
-            cache.pending = rows.filter(r => r.status === 'pending');
-            cache.approved = rows.filter(r => r.status === 'approved');
-            cache.rejected = rows.filter(r => r.status === 'rejected');
-            updateCount();
-            renderTab('pending');
-            renderTab('approved');
-            renderTab('rejected');
+            TABS.forEach(tab => {
+                cache[tab] = rows.filter(r => r.status === tab);
+                renderTab(tab);
+            });
+            updateCounts();
         }
 
         return { init, approve, reject, unapprove, showMore, cache };
@@ -144,22 +191,21 @@
     const groups = {}; // populated in init(), keyed by group name
 
     window.adminApprove = (group, id) => groups[group]?.approve(id);
-    window.adminReject = (group, id) => groups[group]?.reject(id, document.getElementById(`notes-${group}-${id}`)?.value?.trim() || '');
+    window.adminReject = (group, id) => groups[group]?.reject(id, $(`notes-${group}-${id}`)?.value?.trim() || '');
     window.adminUnapprove = (group, id) => groups[group]?.unapprove(id);
     window.adminShowMore = (group, tab) => groups[group]?.showMore(tab);
 
     // ------------------------------------------------------------------
     // Feedback helpers: a card stays locked while its request runs (so a
-    // double click can't send it twice), errors show inside the card instead
-    // of an alert(), and successes get a short toast.
+    // double click can't send it twice), and errors show inside the card.
     // ------------------------------------------------------------------
     async function withBusyCard(cardId, fn) {
-        const card = document.getElementById(cardId);
+        const card = $(cardId);
         if (card) {
             if (card.classList.contains('is-busy')) return;
             card.classList.add('is-busy');
             card.querySelectorAll('button, input').forEach(el => { el.disabled = true; });
-            card.querySelector('.card-error')?.remove();
+            card.querySelector('.ad-error')?.remove();
         }
         try {
             await fn();
@@ -175,264 +221,201 @@
     }
 
     function showCardError(card, message) {
-        if (!card) { toast(message, true); return; }
-        card.querySelector('.card-error')?.remove();
-        card.insertAdjacentHTML('beforeend',
-            `<div class="card-error"><i class="fas fa-exclamation-triangle"></i> ${window.escapeHtml(message)}</div>`);
+        if (!card) { say(message, true); return; }
+        card.querySelector('.ad-error')?.remove();
+        card.insertAdjacentHTML('beforeend', `<p class="ad-error" role="alert">${esc(message)}</p>`);
     }
 
-    let toastTimer = null;
-    function toast(message, isError) {
-        let el = document.getElementById('admin-toast');
-        if (!el) {
-            el = document.createElement('div');
-            el.id = 'admin-toast';
-            el.setAttribute('role', 'status');
-            document.body.appendChild(el);
-        }
-        el.textContent = message;
-        el.classList.toggle('is-error', !!isError);
-        el.classList.add('is-visible');
-        clearTimeout(toastTimer);
-        toastTimer = setTimeout(() => el.classList.remove('is-visible'), 2600);
-    }
-
-    // Sidebar badge: pending count per moderation group, or the number of
-    // test decks needing attention ("!" when the report is out of date).
+    // What's waiting in a queue, in the menu: a number, or "!" when the
+    // decklist report is older than some lists.
     function setModeCount(mode, value, title) {
-        [`mode-count-${mode}`, `mob-mode-count-${mode}`].forEach(id => {
-            const el = document.getElementById(id);
-            if (!el) return;
+        document.querySelectorAll(`[data-count="${mode}"]`).forEach(el => {
             el.textContent = value ? String(value) : '';
             el.hidden = !value;
             if (title) el.title = title; else el.removeAttribute('title');
         });
+        showChip(); // a number makes its chip wider
     }
 
-    window.switchTab = function (group, tab, btn) {
-        ['pending', 'approved', 'rejected'].forEach(t => {
-            const el = document.getElementById(`tab-${group}-${t}`);
-            if (el) el.style.display = t === tab ? '' : 'none';
-        });
-        const groupBtns = document.querySelectorAll(`.tab-btn[data-group="${group}"]`);
-        groupBtns.forEach(b => b.classList.remove('active'));
-        const activeBtn = btn || [...groupBtns].find(b => (b.getAttribute('onclick') || '').includes(`'${tab}'`));
-        if (activeBtn) activeBtn.classList.add('active');
+    function setTabCounts(group, counts) {
+        TABS.forEach((tab, i) => { $(`count-${group}-${tab}`).textContent = counts[i] || ''; });
+    }
+
+    window.switchTab = function (group, tab) {
+        TABS.forEach(t => { $(`tab-${group}-${t}`).hidden = t !== tab; });
+        document.querySelectorAll(`[data-group="${group}"]`).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.tab === tab)));
     };
 
-    const MODES = ['combos', 'links', 'reasons', 'sections', 'decks', 'searchers', 'counters', 'audit'];
-
-    // The open mode lives in the URL hash (Admin.html#decks), so a reload or a
-    // shared link lands on the same section.
-    window.switchMode = function (mode, btn) {
-        if (!MODES.includes(mode)) return;
-        MODES.forEach(m => {
-            const el = document.getElementById(`mode-${m}`);
-            if (el) el.style.display = m === mode ? '' : 'none';
+    // The open queue is in the address (Admin.html#decks), so a reload, a shared
+    // link and the back button land on the same one.
+    function openAddress() {
+        const asked = location.hash.slice(1), mode = MODES[asked] ? asked : 'combos';
+        const isOther = document.body.dataset.mode !== mode;
+        document.body.dataset.mode = mode;
+        Object.keys(MODES).forEach(m => { $(`mode-${m}`).hidden = m !== mode; });
+        document.querySelectorAll('[data-mode]').forEach(a => {
+            if (a === document.body) return;
+            if (a.dataset.mode === mode) a.setAttribute('aria-current', 'page');
+            else a.removeAttribute('aria-current');
         });
-        const active = btn || document.querySelector(`.mode-btn[data-mode="${mode}"]`);
-        document.querySelectorAll('.mode-btn').forEach(b => {
-            const isMatch = b.dataset.mode === mode;
-            b.classList.toggle('active', isMatch);
-            b.setAttribute('aria-pressed', String(isMatch));
+        showChip();
+        if (isOther) window.scrollTo(0, 0);
+        fitPage();
+
+        if (mode === 'audit' && !auditReport.requested) loadAuditReport();
+        if (mode === 'decks' && !deckReport.requested) loadDeckReport();
+        if (mode === 'searchers' && !searcherState.requested) loadSearchers();
+        if (mode === 'counters' && !counterState.requested) loadCounters();
+    }
+
+    // On phones: the open queue in the middle of the row
+    function showChip() {
+        const chip = $('ad-queues').querySelector('[aria-current]');
+        if (chip) chip.parentElement.scrollLeft = chip.offsetLeft - (chip.parentElement.clientWidth - chip.offsetWidth) / 2;
+    }
+
+    // The Combo audit takes the whole window and makes the menu small, as long
+    // as it has something to show on the board. Elsewhere the menu is as the
+    // moderator left it.
+    const MENU_KEY = 'archetype_admin_sidebar_collapsed';
+    function fitPage() {
+        const isWide = document.body.dataset.mode === 'audit' && !!auditReport.data?.items?.length;
+        let isSmall = isWide;
+        try { isSmall = isSmall || localStorage.getItem(MENU_KEY) === '1'; } catch { /* no storage */ }
+        document.body.dataset.wide = String(isWide);
+        setMenu(isSmall);
+    }
+
+    function setMenu(isSmall) {
+        document.body.dataset.menu = isSmall ? 'small' : '';
+        $('ad-fold').setAttribute('aria-pressed', String(isSmall));
+        $('ad-fold').title = isSmall ? 'Show the words again' : 'Show icons only';
+        // The board places its cards by hand
+        requestAnimationFrame(() => {
+            auditReport.simulatorInstance?.repositionCards();
+            window.dispatchEvent(new Event('resize'));
         });
-        document.querySelectorAll('.admin-mob-mode-btn').forEach(b => {
-            const isMatch = b.dataset.mobMode === mode;
-            b.classList.toggle('active', isMatch);
-            if (isMatch && window.innerWidth <= 768) {
-                b.scrollIntoView({ inline: 'center', block: 'nearest' });
-            }
-        });
-        if (location.hash.slice(1) !== mode) history.replaceState(null, '', `#${mode}`);
+    }
 
-        const bar = document.getElementById('admin-mode-bar');
-        if (mode === 'audit') {
-            if (bar && !bar.classList.contains('is-collapsed')) {
-                bar.classList.add('is-collapsed');
-            }
-            if (!auditReport.requested) loadAuditReport();
-            setTimeout(() => {
-                auditReport.simulatorInstance?.repositionCards();
-                window.dispatchEvent(new Event('resize'));
-            }, 80);
-            setTimeout(() => {
-                auditReport.simulatorInstance?.repositionCards();
-            }, 240);
-        } else {
-            try {
-                if (localStorage.getItem('archetype_admin_sidebar_collapsed') !== '1') {
-                    bar?.classList.remove('is-collapsed');
-                }
-            } catch {}
-            if (mode === 'decks' && !deckReport.requested) loadDeckReport();
-            if (mode === 'searchers' && !searcherState.requested) loadSearchers();
-            if (mode === 'counters' && !counterState.requested) loadCounters();
-        }
-    };
+    function toggleMenu() {
+        const isSmall = document.body.dataset.menu !== 'small';
+        try { localStorage.setItem(MENU_KEY, isSmall ? '1' : '0'); } catch { /* no storage */ }
+        setMenu(isSmall);
+    }
 
-    window.addEventListener('hashchange', () => window.switchMode(location.hash.slice(1)));
-
-    function actionRow(group, id, tab, existingNotes) {
+    // ------------------------------------------------------------------
+    // The card of something a person sent in
+    // ------------------------------------------------------------------
+    function actionRow(group, id, tab, notes, extra = '') {
+        const button = (action, label, more = '') => `<button type="button" class="ac-button ${more}" onclick="${action}('${group}', '${id}')">${label}</button>`;
         if (tab === 'pending') {
             return `
-                <div class="action-row">
-                    <input class="modnotes-input" type="text" placeholder="Mod notes (optional, shown to submitter on reject)"
-                           id="notes-${group}-${id}" value="${window.escapeHtml(existingNotes)}">
-                    <button class="btn-approve" onclick="adminApprove('${group}', '${id}')">
-                        <i class="fas fa-check"></i> Approve
-                    </button>
-                    <button class="btn-reject" onclick="adminReject('${group}', '${id}')">
-                        <i class="fas fa-times"></i> Reject
-                    </button>
+                <div class="ad-decide">
+                    <input class="ac-input" type="text" id="notes-${group}-${id}" value="${esc(notes)}" placeholder="Note they see if you reject it (optional)" aria-label="Note they see if you reject it">
+                    ${button('adminApprove', 'Approve', 'is-primary')}
+                    ${button('adminReject', 'Reject')}
                 </div>`;
         }
-        if (tab === 'approved') {
-            return `
-                <div class="action-row">
-                    <button class="btn-unapprove" onclick="adminUnapprove('${group}', '${id}')">
-                        <i class="fas fa-undo"></i> Move back to pending
-                    </button>
-                </div>`;
-        }
-        // rejected
-        return `
-            <div class="action-row">
-                <button class="btn-approve" onclick="adminApprove('${group}', '${id}')">
-                    <i class="fas fa-check"></i> Approve anyway
-                </button>
-            </div>`;
+        return `<div class="ac-buttons">${tab === 'approved'
+            ? button('adminUnapprove', 'Move back to pending')
+            : button('adminApprove', 'Approve anyway')}${extra}</div>`;
     }
 
+    function sentInCard({ group, id, tab, row, pictures, title, about, side = '', body = '', extra = '' }) {
+        return `
+            <article class="ac-panel ad-item" id="card-${group}-${id}">
+                <div class="ad-item-head">
+                    ${pictures}
+                    <div class="ad-item-text">
+                        <h2>${title}</h2>
+                        <p class="ac-soft">${about}</p>
+                        <p class="ac-faint">From ${esc(row.profiles?.displayname || 'someone without a name')}, ${shortDate(row.createdon) || 'date unknown'}</p>
+                    </div>
+                    ${side}
+                </div>
+                ${body}
+                ${row.modnotes && tab !== 'pending' ? `<div><p class="ac-faint">The moderator’s note</p><p class="ad-quote">“${esc(row.modnotes)}”</p></div>` : ''}
+                ${actionRow(group, id, tab, row.modnotes || '', extra)}
+            </article>`;
+    }
+
+    const pairOf = link => [link?.a1?.archetypename || '', link?.a2?.archetypename || ''];
+    const pairPictures = names => `<span class="ad-pair">${names.map(n => emblem(n, 40)).join('')}</span>`;
+    const pairTitle = names => names.map(n => esc(n || 'Unknown deck')).join(' with ');
+
     // ------------------------------------------------------------------
-    // Combos (unchanged behavior, now running through the shared factory)
+    // Combos
     // ------------------------------------------------------------------
-    window.openReplayInAnalyzer = async function (gcsjsonpath, btn) {
-        if (!gcsjsonpath) return;
+    // Runs one step of a card's button: `label` while it works, its own text after an error
+    async function withButton(btn, label, prefix, work) {
+        const text = btn.innerHTML;
         btn.disabled = true;
-        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Loading…';
+        btn.textContent = label;
+        btn.closest('.ad-item')?.querySelector('.ad-error')?.remove();
         try {
-            const res = await fetch(GCS_BASE + gcsjsonpath);
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = await res.json();
-            sessionStorage.setItem('replayPreload', JSON.stringify(data));
-            window.location.href = ANALYZER_URL;
+            await work();
         } catch (e) {
             btn.disabled = false;
-            btn.innerHTML = '<i class="fas fa-chart-line"></i> Analyze replay';
-            showCardError(btn.closest('.combo-admin-card'), 'Could not load replay: ' + e.message);
+            btn.innerHTML = text;
+            showCardError(btn.closest('.ad-item'), `${prefix}: ${e.message}`);
         }
-    };
+    }
 
-    window.generateComboSteps = async function (comboid, rawpath, btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Generating…';
-        try {
-            const token = await window.Auth.getToken();
-            if (!token) throw new Error('Not authenticated');
-            const res = await fetch(`${BACKEND_URL}/generate-combo-json`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${token}`,
-                },
-                body: JSON.stringify({ rawpath, comboid }),
-            });
-            if (!res.ok) {
-                const err = await res.json().catch(() => ({}));
-                throw new Error(err.error || `HTTP ${res.status}`);
-            }
-            btn.innerHTML = '<i class="fas fa-check"></i> Steps ready';
-            btn.style.background = 'rgba(34,197,94,0.15)';
-            btn.style.borderColor = 'rgba(34,197,94,0.35)';
-            btn.style.color = '#4ade80';
-            btn.disabled = true;
-            // Keep the "Steps ready" badge on re-render
-            const cached = groups.combos?.cache.approved.find(c => String(c.comboid) === String(comboid));
-            if (cached) cached.gcscombojsonpath = 'set';
-        } catch (e) {
-            btn.disabled = false;
-            btn.innerHTML = '<i class="fas fa-cogs"></i> Generate Combo Steps';
-            showCardError(btn.closest('.combo-admin-card'), 'Failed to generate combo steps: ' + e.message);
-        }
-    };
+    window.openReplayInAnalyzer = (gcsjsonpath, btn) => withButton(btn, 'Opening…', 'The replay didn’t load', async () => {
+        const res = await fetch(GCS_BASE + gcsjsonpath);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        sessionStorage.setItem('replayPreload', JSON.stringify(await res.json()));
+        window.location.href = ANALYZER_URL;
+    });
 
-    function buildMetaBadges(m) {
-        const items = [];
-        if (m?.winner) {
-            const isWin = m.winner.player === 0;
-            items.push(`<span class="mbadge ${isWin ? 'mbadge-win' : 'mbadge-loss'}">
-                            <i class="fas ${isWin ? 'fa-trophy' : 'fa-times-circle'}" style="font-size:0.6rem;margin-right:0.2rem;"></i>
-                            ${isWin ? 'WIN' : 'LOSS'}${m.winner.turnsToWin ? ` · ${m.winner.turnsToWin}T` : ''}
-                        </span>`);
-            if (m.winner.isOTK) items.push(`<span class="mbadge mbadge-otk">OTK</span>`);
+    window.generateComboSteps = (comboid, rawpath, btn) => withButton(btn, 'Making the steps…', 'The steps weren’t made', async () => {
+        const token = await window.Auth.getToken();
+        if (!token) throw new Error('you’re signed out');
+        const res = await fetch(`${BACKEND_URL}/generate-combo-json`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'Authorization': `Bearer ${token}`,
+            },
+            body: JSON.stringify({ rawpath, comboid }),
+        });
+        if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.error || `HTTP ${res.status}`);
         }
-        if (Array.isArray(m?.tags)) {
-            m.tags.forEach(t => items.push(`<span class="mbadge mbadge-tag">${window.escapeHtml(t)}</span>`));
-        }
-        return items.join('');
+        btn.outerHTML = STEPS_READY;
+        // Keep it on the next re-render
+        const cached = groups.combos?.cache.approved.find(c => String(c.comboid) === String(comboid));
+        if (cached) cached.gcscombojsonpath = 'set';
+    });
+
+    const STEPS_READY = `<span class="ac-link is-live" style="cursor:default">${icon('check', 'is-small')}Steps ready</span>`;
+
+    // "Ann against Bo. Bo won in 3 turns (OTK)." Player 0 went first, so who won
+    // is said by name: it doesn't say whether the sender won.
+    function replayLine(m) {
+        const names = Array.isArray(m.playerNames) ? m.playerNames.filter(Boolean) : [];
+        const w = m.winner, winner = w && (w.name || names[w.player]);
+        return [
+            names.length === 2 ? `${esc(names[0])} against ${esc(names[1])}.` : '',
+            winner ? `${esc(winner)} won${w.turnsToWin ? ` in ${plural(w.turnsToWin, 'turn')}` : ''}${w.isOTK ? ' (OTK)' : ''}.` : '',
+            Array.isArray(m.tags) && m.tags.length ? `<span class="ac-faint">${[...new Set(m.tags)].map(esc).join(', ')}</span>` : '',
+        ].filter(Boolean).join(' ');
     }
 
     function renderComboCard(combo, tab) {
-        const m = combo.replays?.metadata || {};
-        const playerNames = Array.isArray(m.playerNames) ? m.playerNames.join(' vs ') : '—';
-        const archName = combo.archetypes?.archetypename || `Archetype #${combo.archetypeid}`;
-        const metaBadges = buildMetaBadges(m);
-        const existingNotes = combo.modnotes || '';
-
-        let actions = actionRow('combos', combo.comboid, tab, existingNotes);
-        if (tab === 'approved') {
-            const hasSteps = !!combo.gcscombojsonpath;
-            const rawpath = combo.replays?.gcsrawpath || '';
-            actions = `
-                <div class="action-row">
-                    <button class="btn-unapprove" onclick="adminUnapprove('combos', '${combo.comboid}')">
-                        <i class="fas fa-undo"></i> Move back to pending
-                    </button>
-                    ${!hasSteps && rawpath ? `
-                    <button id="gen-btn-${combo.comboid}"
-                            data-comboid="${window.escapeHtml(String(combo.comboid))}" data-rawpath="${window.escapeHtml(rawpath)}"
-                            onclick="generateComboSteps(this.dataset.comboid, this.dataset.rawpath, this)"
-                            style="background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);
-                                   color:#f59e0b;font-size:0.8rem;font-weight:700;
-                                   padding:0.4rem 0.9rem;border-radius:0.5rem;cursor:pointer;font-family:inherit;">
-                        <i class="fas fa-cogs"></i> Generate Combo Steps
-                    </button>` : hasSteps ? `
-                    <span style="font-size:0.75rem;color:#4ade80;">
-                        <i class="fas fa-check-circle"></i> Steps ready
-                    </span>` : ''}
-                </div>`;
-        }
-
-        const gcsjsonpath = combo.replays?.gcsjsonpath || '';
-        const analyzeBtn = gcsjsonpath
-            ? `<button data-path="${window.escapeHtml(gcsjsonpath)}" onclick="openReplayInAnalyzer(this.dataset.path, this)"
-                       style="display:inline-flex;align-items:center;gap:0.4rem;
-                              background:rgba(165,180,252,0.1);border:1px solid rgba(165,180,252,0.25);
-                              color:#a5b4fc;font-size:0.78rem;font-weight:600;
-                              padding:0.35rem 0.8rem;border-radius:0.5rem;cursor:pointer;font-family:inherit;">
-                   <i class="fas fa-chart-line" style="font-size:0.65rem;"></i> Analyze replay
-               </button>`
-            : '';
-
-        return `
-            <div class="combo-admin-card" id="card-combos-${combo.comboid}">
-                <div class="combo-admin-card-header">
-                    <div class="combo-admin-meta">
-                        <div class="combo-admin-title">${window.escapeHtml(combo.title)}</div>
-                        ${combo.description ? `<div class="combo-admin-sub" style="margin-top:0.3rem;font-style:italic;color:#a3a3a3;">"${window.escapeHtml(combo.description)}"</div>` : ''}
-                        <div class="combo-admin-sub">
-                            <span>${window.escapeHtml(archName)}</span> · Submitted by <span>${window.escapeHtml(combo.profiles?.displayname || 'Unknown')}</span> · ${formatDate(combo.createdon)}
-                        </div>
-                        <div class="combo-admin-sub" style="margin-top:0.2rem;">
-                            Players: <span>${window.escapeHtml(playerNames)}</span>
-                        </div>
-                        ${combo.modnotes && tab !== 'pending' ? `<div class="combo-admin-sub" style="margin-top:0.3rem;color:#f87171;">Mod notes: ${window.escapeHtml(combo.modnotes)}</div>` : ''}
-                        ${metaBadges ? `<div class="meta-strip">${metaBadges}</div>` : ''}
-                    </div>
-                </div>
-                ${analyzeBtn ? `<div>${analyzeBtn}</div>` : ''}
-                ${actions}
-            </div>`;
+        const replay = combo.replays || {};
+        const deck = combo.archetypes?.archetypename || '';
+        const line = replayLine(replay.metadata || {});
+        const extra = tab !== 'approved' ? '' : combo.gcscombojsonpath ? STEPS_READY : replay.gcsrawpath
+            ? `<button type="button" class="ac-button" id="gen-btn-${combo.comboid}" data-comboid="${esc(combo.comboid)}" data-rawpath="${esc(replay.gcsrawpath)}" onclick="generateComboSteps(this.dataset.comboid, this.dataset.rawpath, this)">Generate combo steps</button>` : '';
+        return sentInCard({
+            group: 'combos', id: combo.comboid, tab, row: combo, extra,
+            pictures: emblem(deck, 40), title: esc(combo.title),
+            about: `Combo guide for ${deck ? esc(deck) : `archetype #${esc(combo.archetypeid)}`}`,
+            side: replay.gcsjsonpath ? `<button type="button" class="ac-button" data-path="${esc(replay.gcsjsonpath)}" onclick="openReplayInAnalyzer(this.dataset.path, this)">${icon('play')}Open the replay</button>` : '',
+            body: (combo.description ? `<p class="ad-quote">${esc(combo.description)}</p>` : '') + (line ? `<p class="ac-soft">${line}</p>` : ''),
+        });
     }
 
     async function fetchCombos(c) {
@@ -454,21 +437,8 @@
     // Synergy Links (archetypelinks)
     // ------------------------------------------------------------------
     function renderLinkCard(link, tab) {
-        const pairLabel = `${window.escapeHtml(link.a1?.archetypename || '?')} ↔ ${window.escapeHtml(link.a2?.archetypename || '?')}`;
-        const actions = actionRow('links', link.linkid, tab, link.modnotes || '');
-        return `
-            <div class="combo-admin-card" id="card-links-${link.linkid}">
-                <div class="combo-admin-card-header">
-                    <div class="combo-admin-meta">
-                        <div class="combo-admin-title">${pairLabel}</div>
-                        <div class="combo-admin-sub">
-                            Submitted by <span>${window.escapeHtml(link.profiles?.displayname || 'Unknown')}</span> · ${formatDate(link.createdon)}
-                        </div>
-                        ${link.modnotes && tab !== 'pending' ? `<div class="combo-admin-sub" style="margin-top:0.3rem;color:#f87171;">Mod notes: ${window.escapeHtml(link.modnotes)}</div>` : ''}
-                    </div>
-                </div>
-                ${actions}
-            </div>`;
+        const names = pairOf(link);
+        return sentInCard({ group: 'links', id: link.linkid, tab, row: link, pictures: pairPictures(names), title: pairTitle(names), about: 'A pair of decks that work together' });
     }
 
     async function fetchLinks(c) {
@@ -490,25 +460,12 @@
     // Synergy Reasons ("why it works" explanations, archetypelinkreasons)
     // ------------------------------------------------------------------
     function renderReasonCard(reason, tab) {
-        const link = reason.archetypelinks;
-        const pairLabel = link
-            ? `${window.escapeHtml(link.a1?.archetypename || '?')} ↔ ${window.escapeHtml(link.a2?.archetypename || '?')}`
-            : `Pairing #${reason.linkid}`;
-        const actions = actionRow('reasons', reason.reasonid, tab, reason.modnotes || '');
-        return `
-            <div class="combo-admin-card" id="card-reasons-${reason.reasonid}">
-                <div class="combo-admin-card-header">
-                    <div class="combo-admin-meta">
-                        <div class="combo-admin-title">${pairLabel}</div>
-                        <div class="combo-admin-sub" style="margin-top:0.3rem;font-style:italic;color:#a3a3a3;">"${window.escapeHtml(reason.body)}"</div>
-                        <div class="combo-admin-sub">
-                            Submitted by <span>${window.escapeHtml(reason.profiles?.displayname || 'Unknown')}</span> · ${formatDate(reason.createdon)}
-                        </div>
-                        ${reason.modnotes && tab !== 'pending' ? `<div class="combo-admin-sub" style="margin-top:0.3rem;color:#f87171;">Mod notes: ${window.escapeHtml(reason.modnotes)}</div>` : ''}
-                    </div>
-                </div>
-                ${actions}
-            </div>`;
+        const names = pairOf(reason.archetypelinks);
+        return sentInCard({
+            group: 'reasons', id: reason.reasonid, tab, row: reason,
+            pictures: pairPictures(names), title: reason.archetypelinks ? pairTitle(names) : `Pair #${esc(reason.linkid)}`, about: 'Why these two work together',
+            body: `<p class="ad-quote">${esc(reason.body)}</p>`,
+        });
     }
 
     async function fetchReasons(c) {
@@ -546,7 +503,7 @@
     // aren't deterministic between calls.
     function renderSectionBodyHtml(s, body) {
         if (typeof window._pcsRenderBody !== 'function') {
-            return `<p style="white-space:pre-wrap;">${window.escapeHtml(body)}</p>`;
+            return `<p style="white-space:pre-wrap;">${esc(body)}</p>`;
         }
         const style = window._pcsSectionStyle ? window._pcsSectionStyle(s.sectionkey) : {};
         const rendered = window._pcsRenderBody(body, style);
@@ -556,18 +513,8 @@
         return rendered.html;
     }
 
-    function findArchetypePageUrl(archetypeName) {
-        const list = Array.isArray(window.ARCHETYPES_INDEX)
-            ? window.ARCHETYPES_INDEX
-            : (typeof archetypes !== 'undefined' && Array.isArray(archetypes) ? archetypes : null);
-        if (!list) return null;
-        const match = list.find(a => a.name === archetypeName);
-        return match ? `../${match.filepath}` : null;
-    }
-
     function renderSectionCard(s, tab) {
-        const archName = s.archetypes?.archetypename || `Archetype #${s.archetypeid}`;
-        const actions = actionRow('sections', s.sectionid, tab, s.modnotes || '');
+        const deck = s.archetypes?.archetypename || '';
         // "-alt-" in the key is the "+ Add a combo" convention (see
         // _pcsSetupComboFamily/_pcsBuildNewComboForm in page-sections.js) —
         // approving one adds a new tab, it never replaces existing content,
@@ -575,64 +522,35 @@
         // normal edit, and there's no "currently live" counterpart to compare
         // against (there's nothing at this key yet).
         const isNewCombo = s.sectionkey.includes('-alt-');
-        const label = isNewCombo
-            ? `New combo: "${window.escapeHtml(s.title || s.sectionkey)}"`
-            : window.escapeHtml(s.sectionkey);
-        const liveNote = tab === 'approved'
-            ? (isNewCombo
-                ? `<div class="combo-admin-sub" style="margin-top:0.3rem;color:#4ade80;">Live — showing as its own tab, existing content untouched.</div>`
-                : `<div class="combo-admin-sub" style="margin-top:0.3rem;color:#4ade80;">Live — replacing the AI draft for this section.</div>`)
-            : '';
 
         s._cardMaps = []; // reset each render pass — see renderSectionBodyHtml
 
         // Approved rows ARE the live version, nothing to compare against — one
-        // rendered panel. Pending/rejected get "Currently live" next to
-        // "Suggested change" side by side, since seeing the delta is the whole
-        // point of reviewing.
-        let previewHtml;
+        // rendered panel. Pending/rejected get the live text next to the
+        // suggested one, since seeing the delta is the whole point of reviewing.
+        let preview;
         if (tab === 'approved') {
-            previewHtml = `<div class="pcs-admin-preview-single">${renderSectionBodyHtml(s, s.body)}</div>`;
+            preview = `<div class="ad-preview">${renderSectionBodyHtml(s, s.body)}</div>`;
         } else {
-            const suggestedHtml = renderSectionBodyHtml(s, s.body);
-            const liveHtml = isNewCombo
-                ? `<p class="pcs-admin-empty">New combo tab — nothing live at this key yet.</p>`
-                : s.liveVersion
-                    ? renderSectionBodyHtml(s, s.liveVersion.body)
-                    : `<p class="pcs-admin-empty">— AI-drafted, no community edit live yet —</p>`;
-            previewHtml = `
-                <div class="pcs-admin-compare">
-                    <div>
-                        <div class="pcs-admin-compare-label">Currently live</div>
-                        <div class="pcs-admin-compare-body">${liveHtml}</div>
-                    </div>
-                    <div>
-                        <div class="pcs-admin-compare-label pcs-admin-compare-label-new">Suggested change</div>
-                        <div class="pcs-admin-compare-body">${suggestedHtml}</div>
-                    </div>
+            const suggested = renderSectionBodyHtml(s, s.body);
+            const live = isNewCombo ? '<p class="ad-nothing">Nothing yet: this adds a new combo tab.</p>'
+                : s.liveVersion ? renderSectionBodyHtml(s, s.liveVersion.body)
+                    : '<p class="ad-nothing">The page’s original text. Nobody’s edit is live here yet.</p>';
+            preview = `
+                <div class="ad-compare">
+                    <div><h3>On the page now</h3><div class="ad-preview">${live}</div></div>
+                    <div><h3>Suggested</h3><div class="ad-preview">${suggested}</div></div>
                 </div>`;
         }
 
-        const pageUrl = findArchetypePageUrl(s.archetypes?.archetypename);
-        const liveLink = pageUrl
-            ? `<a class="pcs-admin-live-link" href="${pageUrl}" target="_blank" rel="noopener"><i class="fas fa-external-link-alt"></i> View live page</a>`
-            : '';
-
-        return `
-            <div class="combo-admin-card" id="card-sections-${s.sectionid}">
-                <div class="combo-admin-card-header">
-                    <div class="combo-admin-meta">
-                        <div class="combo-admin-title">${window.escapeHtml(archName)} <span style="color:#737373;font-weight:400;">&middot; ${label}</span>${liveLink}</div>
-                        ${previewHtml}
-                        <div class="combo-admin-sub" style="margin-top:0.3rem;">
-                            Submitted by <span>${window.escapeHtml(s.profiles?.displayname || 'Unknown')}</span> &middot; ${formatDate(s.createdon)}
-                        </div>
-                        ${liveNote}
-                        ${s.modnotes && tab !== 'pending' ? `<div class="combo-admin-sub" style="margin-top:0.3rem;color:#f87171;">Mod notes: ${window.escapeHtml(s.modnotes)}</div>` : ''}
-                    </div>
-                </div>
-                ${actions}
-            </div>`;
+        const url = deckUrl(deck);
+        return sentInCard({
+            group: 'sections', id: s.sectionid, tab, row: s, pictures: emblem(deck, 40), title: esc(sectionTitle(s)),
+            about: `${isNewCombo ? 'New combo' : 'Section'} on the ${deck ? esc(deck) : `archetype #${esc(s.archetypeid)}`} page <span class="ac-faint">(${esc(s.sectionkey)})</span>`
+                + (tab === 'approved' ? `<br><span class="is-live">${isNewCombo ? 'Live, in its own tab.' : 'Live, in place of the page’s original text.'}</span>` : ''),
+            side: url ? `<a class="ac-button" href="${esc(url)}" target="_blank" rel="noopener">Open the page</a>` : '',
+            body: preview,
+        });
     }
 
     // Loads real card art into whatever combo-step containers renderSectionCard
@@ -694,18 +612,19 @@
     const DECK_REPORT_URL = '../assets/data/decklists/report.json';
     const DECK_INDEX_URL = '../assets/data/decklists/index.json';
     const DECK_STATES = {
-        fix:    { label: 'Needs fixing', badge: 'mbadge-loss',   order: 0 },
-        review: { label: 'Needs review', badge: 'mbadge-review', order: 1 },
-        ok:     { label: 'OK',           badge: 'mbadge-win',    order: 2 },
+        fix:    { label: 'Needs fixing', pill: 'is-bad',  order: 0 },
+        review: { label: 'Needs review', pill: 'is-warn', order: 1 },
+        ok:     { label: 'OK',           pill: '',        order: 2 },
     };
-    const deckReport = { requested: false, data: null, missing: [], updated: null, filter: 'all', query: '' };
+    const DECK_ROWS = 50;
+    const deckReport = { requested: false, data: null, missing: [], updated: null, filter: 'all', query: '', shown: DECK_ROWS };
 
     const deckState = d => ((d.errors || []).length ? 'fix' : (d.review || []).length ? 'review' : 'ok');
 
     async function loadDeckReport() {
         deckReport.requested = true;
-        const body = document.getElementById('decks-body');
-        body.innerHTML = '<div class="empty-state"><i class="fas fa-spinner fa-spin"></i>Loading report…</div>';
+        const body = $('decks-body');
+        body.innerHTML = loading;
         try {
             const [res, indexRes] = await Promise.all([
                 fetch(DECK_REPORT_URL, { cache: 'no-cache' }),
@@ -724,26 +643,33 @@
             renderDeckReport();
             const attention = Object.values(deckReport.data.decks || {}).filter(d => deckState(d) !== 'ok').length
                 + (deckReport.data.packages || []).length;
-            if (attention) setModeCount('decks', attention, `${attention} finding${attention === 1 ? '' : 's'} to look at`);
+            if (attention) setModeCount('decks', attention, `${plural(attention, 'finding')} to look at`);
             else if (deckReport.missing.length) setModeCount('decks', '!', 'The report is older than some test decks');
             else setModeCount('decks', 0);
         } catch (error) {
             deckReport.requested = false;
-            body.innerHTML = `<div class="empty-state"><i class="fas fa-exclamation-triangle"></i>Couldn't load report.json (${window.escapeHtml(error.message)}).</div>`;
+            body.innerHTML = `<p class="ac-none ac-error">report.json didn’t load (${esc(error.message)}).</p>`;
         }
     }
 
     // Re-reads report.json, e.g. after running the checker locally.
     window.reloadDeckReport = () => loadDeckReport();
 
-    window.filterDeckReport = function (filter, btn) {
+    window.filterDeckReport = function (filter) {
         deckReport.filter = filter;
-        document.querySelectorAll('.tab-btn[data-group="decks"]').forEach(b => b.classList.toggle('active', b === btn));
+        deckReport.shown = DECK_ROWS;
+        document.querySelectorAll('[data-deck-filter]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.deckFilter === filter)));
         renderDeckList();
     };
 
     window.searchDeckReport = function (value) {
         deckReport.query = value.trim().toLowerCase();
+        deckReport.shown = DECK_ROWS;
+        renderDeckList();
+    };
+
+    window.showMoreDecks = function () {
+        deckReport.shown += DECK_ROWS;
         renderDeckList();
     };
 
@@ -754,32 +680,21 @@
         decks.forEach(([, d]) => { counts[deckState(d)]++; });
         const drafts = decks.filter(([, d]) => d.status === 'draft').length;
 
-        const chip = (key, label) => `
-            <button class="tab-btn${deckReport.filter === key ? ' active' : ''}" data-group="decks" onclick="filterDeckReport('${key}', this)">
-                ${label}<span style="margin-left:0.35rem;opacity:0.6;">${counts[key]}</span>
-            </button>`;
+        const chip = (key, label) => `<button type="button" data-deck-filter="${key}" aria-pressed="${deckReport.filter === key}" onclick="filterDeckReport('${key}')">${label}<span class="ac-chip-count">${counts[key]}</span></button>`;
 
-        const meta = [
-            `Banlist of <span>${window.escapeHtml(data.banlist || 'unknown date')}</span>`,
-            `<span>${decks.length}</span> lists, ${drafts} still draft`,
-            updated ? `report file updated <span>${formatDate(updated)}</span>` : '',
-        ].filter(Boolean).join(' · ')
-            + ` <button class="deckrep-reload" onclick="reloadDeckReport()" title="Read report.json again"><i class="fas fa-sync-alt"></i> Reload</button>`;
+        const facts = `${plural(decks.length, 'list')}, ${drafts} of them still a draft. Checked against the banlist of ${esc(formatBanlistDate(data.banlist || 'an unknown date'))}${updated ? ` on ${shortDate(updated)}` : ''}.`;
 
         const missingNote = missing.length ? `
-            <div class="deckrep-notice deckrep-notice-warn">
-                <i class="fas fa-history"></i>
-                <div><strong>${missing.length} test deck${missing.length === 1 ? ' isn\'t' : 's aren\'t'} in this report yet</strong>, so the report is older than they are.
-                Run <code>node scripts/check-decklists.js --report assets/data/decklists/report.json</code>, or start the weekly workflow from the Actions tab.
-                <details class="deckrep-missing"><summary>Show the files</summary>${missing.map(f => window.escapeHtml(f)).join(', ')}</details></div>
+            <div class="ad-notice is-warn">
+                <p><strong>${missing.length === 1 ? 'One test deck isn’t' : `${missing.length} test decks aren’t`} in this report yet</strong>, so the report is older than ${missing.length === 1 ? 'it is' : 'they are'}. Run <code>node scripts/check-decklists.js --report assets/data/decklists/report.json</code>, or start the weekly workflow from the Actions tab.</p>
+                <details><summary>Show the ${missing.length === 1 ? 'file' : 'files'}</summary>${missing.map(esc).join(', ')}</details>
             </div>` : '';
 
         const packages = data.packages || [];
         const packageNote = packages.length ? `
-            <div class="deckrep-notice deckrep-notice-error">
-                <i class="fas fa-box-open"></i>
-                <div><strong>packages.json</strong> (generic staples shared by every list)
-                <ul class="deckrep-msgs">${packages.map(m => `<li class="deckrep-msg-error">${window.escapeHtml(m)}</li>`).join('')}</ul></div>
+            <div class="ad-notice is-bad">
+                <p><strong>packages.json</strong>, the generic staples that every list shares:</p>
+                <ul>${packages.map(m => `<li>${esc(m)}</li>`).join('')}</ul>
             </div>` : '';
 
         // What the weekly scripts/build-extra-packages.js run moved in or out of
@@ -787,33 +702,29 @@
         const generated = data.generated || {};
         const changed = Object.entries(generated.changes || {});
         const generatedNote = changed.length ? `
-            <div class="deckrep-notice">
-                <i class="fas fa-layer-group"></i>
-                <div><strong>Extra Deck packages changed</strong> in the run of ${window.escapeHtml(formatDate(generated.updated) || 'the last update')} (packages.generated.json, ordered by views this week)
-                <details class="deckrep-missing"><summary>Show the ${changed.length} package${changed.length === 1 ? '' : 's'}</summary>
-                <ul class="deckrep-msgs">${changed.map(([label, c]) => `<li><strong>${window.escapeHtml(label)}</strong>: ${[
-                    ...(c.added || []).map(n => `+ ${window.escapeHtml(n)}`),
-                    ...(c.removed || []).map(n => `− ${window.escapeHtml(n)}`)
-                ].join(', ')}</li>`).join('')}</ul></details>
-                Pin or exclude cards in the <code>generated</code> section of packages.json.</div>
+            <div class="ad-notice">
+                <p>The run of ${esc(shortDate(generated.updated) || 'an unknown date')} changed ${plural(changed.length, 'Extra Deck package')} (packages.generated.json, in order of views this week). Pin or exclude cards in the <code>generated</code> section of packages.json.</p>
+                <details><summary>Show the changes</summary><ul>${changed.map(([label, c]) => `<li><strong>${esc(label)}:</strong> ${[
+                    c.added?.length ? `in ${c.added.map(esc).join(', ')}` : '',
+                    c.removed?.length ? `out ${c.removed.map(esc).join(', ')}` : '',
+                ].filter(Boolean).join('; ')}</li>`).join('')}</ul></details>
             </div>` : '';
 
-        document.getElementById('decks-body').innerHTML = `
-            <div class="combo-admin-sub" style="margin-bottom:1rem;">${meta}</div>
+        $('decks-body').innerHTML = `
+            <div class="ac-head" style="justify-content:flex-start; margin-top:8px"><p class="ac-soft">${facts}</p><button type="button" class="ac-link" onclick="reloadDeckReport()" title="Read report.json again">Reload</button></div>
             ${missingNote}${packageNote}${generatedNote}
-            <div class="deckrep-toolbar">
-                ${chip('all', 'All')}${chip('fix', 'Needs fixing')}${chip('review', 'Needs review')}${chip('ok', 'OK')}
-                <input type="search" class="modnotes-input deckrep-search" placeholder="Search archetype or message…"
-                       value="${window.escapeHtml(deckReport.query)}" oninput="searchDeckReport(this.value)">
+            <div class="ad-tools">
+                <label class="ac-search"><span class="ac-sr">Search by deck or message</span>${icon('search')}<input type="search" class="ac-input" placeholder="Search by deck or message" autocomplete="off" value="${esc(deckReport.query)}" oninput="searchDeckReport(this.value)"></label>
+                <div class="ac-segment" role="group" aria-label="State">${chip('all', 'All')}${chip('fix', 'To fix')}${chip('review', 'To review')}${chip('ok', 'OK')}</div>
             </div>
             <div id="decks-list"></div>`;
         renderDeckList();
     }
 
     function renderDeckList() {
-        const list = document.getElementById('decks-list');
+        const list = $('decks-list');
         if (!list) return;
-        const { filter, query } = deckReport;
+        const { filter, query, shown } = deckReport;
         const rows = Object.entries(deckReport.data.decks || {})
             .map(([name, d]) => ({ name, d, state: deckState(d) }))
             .filter(r => filter === 'all' || r.state === filter)
@@ -821,77 +732,103 @@
                 .some(s => String(s).toLowerCase().includes(query)))
             .sort((a, b) => DECK_STATES[a.state].order - DECK_STATES[b.state].order || a.name.localeCompare(b.name));
 
-        if (!rows.length) {
-            list.innerHTML = `<div class="empty-state"><i class="fas fa-check-double"></i>${query ? 'No list matches that search.' : 'Nothing here.'}</div>`;
-            return;
-        }
-        list.innerHTML = rows.map(renderDeckCard).join('');
+        list.innerHTML = rows.length
+            ? `<ul class="ad-decks">${rows.slice(0, shown).map(renderDeckRow).join('')}</ul>${moreButton(rows.length - shown, DECK_ROWS, 'showMoreDecks()')}`
+            : `<div class="ad-decks">${nothing(query ? 'No list matches that search.' : 'No lists here.')}</div>`;
     }
 
-    function renderDeckCard({ name, d, state }) {
-        const page = findArchetypePageUrl(name);
-        const link = page
-            ? `<a class="pcs-admin-live-link" href="${window.escapeHtml(page)}#test-deck" target="_blank" rel="noopener"><i class="fas fa-external-link-alt"></i>Open test deck</a>`
-            : '';
-        const msgs = [
-            ...(d.errors || []).map(m => ['error', 'fa-times-circle', m]),
-            ...(d.review || []).map(m => ['review', 'fa-exclamation-circle', m]),
-            ...(d.warnings || []).map(m => ['warn', 'fa-info-circle', m]),
+    function renderDeckRow({ name, d, state }) {
+        const page = deckUrl(name), { label, pill } = DECK_STATES[state];
+        const messages = [
+            ...(d.errors || []).map(m => ['is-wrong', m]),
+            ...(d.review || []).map(m => ['is-waiting', m]),
+            ...(d.warnings || []).map(m => ['', m]),
         ];
-        const s = DECK_STATES[state];
         return `
-            <div class="combo-admin-card deckrep-card">
-                <div class="combo-admin-card-header">
-                    <div class="combo-admin-meta">
-                        <div class="combo-admin-title">${window.escapeHtml(name)}${link}</div>
-                        <div class="combo-admin-sub">
-                            <span>${window.escapeHtml(d.file)}</span> · ${d.status === 'reviewed' ? 'Reviewed' : 'Draft'}, review date <span>${window.escapeHtml(d.reviewed || '—')}</span>
-                            · Main <span>${d.main ?? '?'}</span> + Extra <span>${d.extra ?? '?'}</span>
-                        </div>
-                    </div>
-                    <span class="mbadge ${s.badge}">${s.label}</span>
+            <li class="ad-deck">
+                ${emblem(name, 36)}
+                <div class="ad-deck-name">
+                    ${page ? `<a href="${esc(page)}#test-deck" target="_blank" rel="noopener" title="Open the test deck">${esc(name)}</a>` : `<strong>${esc(name)}</strong>`}
+                    <span>${esc(d.file)}, ${d.main ?? '?'} + ${d.extra ?? '?'} cards, ${d.status === 'reviewed' ? 'reviewed' : 'draft, last reviewed'} ${shortDate(d.reviewed) || 'an unknown date'}</span>
                 </div>
-                ${msgs.length ? `<ul class="deckrep-msgs">${msgs.map(([level, icon, m]) =>
-                    `<li class="deckrep-msg-${level}"><i class="fas ${icon}"></i>${window.escapeHtml(m)}</li>`).join('')}</ul>` : ''}
-            </div>`;
+                <span class="ad-pill ${pill}">${label}</span>
+                ${messages.length ? `<ul class="ad-messages">${messages.map(([cls, m]) => `<li${cls ? ` class="${cls}"` : ''}>${esc(m)}</li>`).join('')}</ul>` : ''}
+            </li>`;
     }
 
     // ------------------------------------------------------------------
-    // Combo Audit: OCGCore Wasm Legality Verifier & DuelSimulator Inspector
-    // Loads assets/data/combos/engine-audit-report.json and provides an
-    // interactive board visualizer, failing step breakdown, engine diagnostics,
-    // and triage tagging persisted in localStorage.
+    // Combo audit: assets/data/combos/engine-audit-report.json, what the
+    // ocgcore engine refused, with the duel on a board (DuelSimulator), the
+    // step it stopped at, the engine's log, and a verdict and notes that are
+    // kept in this browser's localStorage.
     // ------------------------------------------------------------------
     const AUDIT_REPORT_URL = '../assets/data/combos/engine-audit-report.json';
     const AUDIT_TRIAGE_STORAGE_KEY = 'archetype_nexus_combo_audit_triage';
+    const AUDIT_ROWS = 30;
 
     const auditReport = {
         requested: false,
         data: null,
         triage: {}, // itemId -> { status, notes, updatedAt }
-        filterTriage: 'all', // 'all', 'untriaged', 'illegal', 'fp', 'resolved'
-        filterSource: 'all', // 'all', 'curated', 'html', 'drafts' (v2 replay drafts, not live yet)
-        filterVerdict: 'all', // 'all', 'LIKELY_ILLEGAL', 'NEEDS_REVIEW', 'UNVERIFIABLE' (engine verdicts on HTML items)
+        triageFilter: 'all', // 'all' or a key of AUDIT_TRIAGE
+        source: 'all', // 'all', 'curated', 'html', 'drafts' (v2 replay drafts, not live yet)
+        verdict: 'all', // 'all' or a key of AUDIT_VERDICTS (engine verdicts on HTML items)
         query: '',
-        shownCount: 30,
+        shownCount: AUDIT_ROWS,
         activeItemId: null,
         activeSimStep: 1,
         logMode: 'follow', // 'follow' or 'all'
+        isFocused: false, // the list is hidden to give the board its room
         simulatorInstance: null,
-        counts: { all: 0, untriaged: 0, illegal: 0, fp: 0, resolved: 0, curated: 0, html: 0, drafts: 0, verdicts: {} },
     };
+
+    // The moderator's verdict on a flagged combo, and its key on the keyboard
+    const AUDIT_TRIAGE = {
+        untriaged: { label: 'Untriaged' },
+        illegal: { label: 'Truly illegal', key: '1', pill: 'is-bad', done: 'Marked as truly illegal.' },
+        false_positive: { label: 'False positive', key: '2', pill: 'is-warn', done: 'Marked as a false positive.' },
+        resolved: { label: 'Resolved', key: '3', pill: 'is-good', done: 'Marked as resolved.' },
+    };
+    const AUDIT_SOURCES = { curated: 'Curated JSON', html: 'HTML guides', drafts: 'Replay drafts' };
+
+    // Engine verdict for HTML walkthrough items (curated JSON items have none)
+    const AUDIT_VERDICTS = {
+        LIKELY_ILLEGAL: { label: 'Likely illegal', pill: 'is-bad', header: 'Likely an illegal play', hint: 'The card was in place and the engine refused the action' },
+        NEEDS_REVIEW: { label: 'Needs review', pill: 'is-warn', header: 'Needs a look', hint: 'A card the step uses never reached the hand or field: a skipped step, or the harness picked differently' },
+        UNVERIFIABLE: { label: 'Not verifiable', pill: '', header: 'Could not be checked', hint: 'Stopped after a step the engine could not simulate from the prose' },
+    };
+    // Only HTML walkthrough items carry an engine verdict
+    const auditVerdictsApply = source => source === 'all' || source === 'html';
+
+    // How a v2 replay combo was checked (the report's `replay.recorded`)
+    const AUDIT_RECORDED = {
+        exact: { label: 'Recorded duel', pill: 'is-good', hint: "Replayed exactly from the export's own duel: its seed, decks and every recorded answer" },
+        diverged: { label: 'Step check', pill: 'is-warn', hint: "Today's card scripts refused one of the recorded answers, so the line was checked step by step instead" },
+        'old-seed': { label: 'Step check', pill: '', hint: "An EDOPro replay from before 2021 (one-part seed): today's ocgcore can't replay its recorded duel, so the line was checked step by step" },
+        none: { label: 'Step check', pill: '', hint: 'Exported before the converter recorded the duel, so the line was checked step by step' },
+    };
+
+    const pill = (label, cls = '', title = '') => `<span class="ad-pill ${cls}"${title ? ` title="${esc(title)}"` : ''}>${esc(label)}</span>`;
+    const auditItems = () => auditReport.data?.items || [];
+    const triageOf = id => (AUDIT_TRIAGE[auditReport.triage[id]?.status] ? auditReport.triage[id].status : 'untriaged');
+
+    function auditRecordedPill(recorded, extraTitle = '') {
+        const r = AUDIT_RECORDED[recorded] || AUDIT_RECORDED.none;
+        return pill(r.label, r.pill, extraTitle ? `${r.hint}. ${extraTitle}` : r.hint);
+    }
+
+    const auditLegacyPill = item => (item.legacy?.length
+        ? pill('Legacy', 'is-bad', `Legacy line, kept as archive. Forbidden in the TCG: ${item.legacy.join(', ')}`) : '');
 
     function loadSavedTriage() {
         try {
-            const raw = localStorage.getItem(AUDIT_TRIAGE_STORAGE_KEY);
-            return raw ? JSON.parse(raw) : {};
+            return JSON.parse(localStorage.getItem(AUDIT_TRIAGE_STORAGE_KEY)) || {};
         } catch {
             return {};
         }
     }
 
     function saveTriageRecord(itemId, status, notes = '') {
-        if (!auditReport.triage) auditReport.triage = {};
         if (status === 'untriaged' && !notes) {
             delete auditReport.triage[itemId];
         } else {
@@ -907,344 +844,129 @@
             console.error('Failed to save audit triage to localStorage', e);
         }
         updateAuditCounters();
+        renderAuditTools();
         renderAuditList();
         renderAuditInspector();
     }
 
+    function auditCounts() {
+        const counts = { all: auditItems().length };
+        const add = key => { counts[key] = (counts[key] || 0) + 1; };
+        auditItems().forEach(it => { add(triageOf(it.id)); add(it.source); if (it.verdict) add(it.verdict); });
+        return counts;
+    }
+
     function updateAuditCounters() {
-        if (!auditReport.data) return;
-        const items = auditReport.data.items || [];
-        const triage = auditReport.triage || {};
-        const counts = {
-            all: items.length,
-            untriaged: 0,
-            illegal: 0,
-            fp: 0,
-            resolved: 0,
-            curated: 0,
-            html: 0,
-            drafts: 0,
-            verdicts: {}
-        };
-        items.forEach(it => {
-            const tr = triage[it.id]?.status;
-            if (tr === 'illegal') counts.illegal++;
-            else if (tr === 'false_positive') counts.fp++;
-            else if (tr === 'resolved') counts.resolved++;
-            else counts.untriaged++;
-
-            if (it.source === 'curated') counts.curated++;
-            else if (it.source === 'html') counts.html++;
-            else if (it.source === 'drafts') counts.drafts++;
-
-            if (it.verdict) counts.verdicts[it.verdict] = (counts.verdicts[it.verdict] || 0) + 1;
-        });
-        auditReport.counts = counts;
-
-        // Update sidebar badge
-        setModeCount('audit', counts.untriaged || counts.all, `${counts.all} flagged combos (${counts.untriaged} untriaged)`);
+        const { all, untriaged = 0 } = auditCounts();
+        setModeCount('audit', untriaged || all, `${plural(all, 'flagged combo')}, ${untriaged} untriaged`);
     }
 
     async function loadAuditReport() {
         auditReport.requested = true;
-        const body = document.getElementById('audit-body');
-        if (body && !auditReport.data) {
-            body.innerHTML = '<div class="empty-state"><i class="fas fa-spinner fa-spin"></i>Loading engine audit report...</div>';
-        }
+        const body = $('audit-body');
         try {
             auditReport.triage = loadSavedTriage();
             const res = await fetch(AUDIT_REPORT_URL);
             if (!res.ok) throw new Error(`HTTP ${res.status}`);
             auditReport.data = await res.json();
             updateAuditCounters();
+            fitPage();
             renderAuditShell();
             setupAuditKeyboardShortcuts();
         } catch (error) {
             console.error('Failed to load audit report', error);
-            if (body) {
-                body.innerHTML = `<div class="empty-state"><i class="fas fa-exclamation-triangle"></i>Couldn't load engine-audit-report.json (${window.escapeHtml(error.message)}). Run <code>node scripts/build-engine-audit-report.mjs</code> to regenerate it.</div>`;
-            }
+            body.innerHTML = `<p class="ac-none ac-error">engine-audit-report.json didn’t load (${esc(error.message)}). Run <code>node scripts/build-engine-audit-report.mjs</code> to make it again.</p>`;
         }
     }
 
     function getFilteredAuditItems() {
-        if (!auditReport.data || !auditReport.data.items) return [];
-        const items = auditReport.data.items;
-        const triage = auditReport.triage || {};
+        const { triageFilter, source, verdict } = auditReport;
         const q = auditReport.query.toLowerCase();
-        const fTriage = auditReport.filterTriage;
-        const fSource = auditReport.filterSource;
-        const fVerdict = auditReport.filterVerdict;
-
-        return items.filter(it => {
-            // Source filter
-            if (fSource !== 'all' && it.source !== fSource) return false;
-
-            // Engine verdict filter (applies to HTML items; curated JSON and draft items have no verdict)
-            if (fVerdict !== 'all' && (!auditVerdictsApply(fSource) ? false : it.verdict !== fVerdict)) return false;
-
-            // Triage status filter
-            const st = triage[it.id]?.status || 'untriaged';
-            if (fTriage === 'untriaged' && st !== 'untriaged') return false;
-            if (fTriage === 'illegal' && st !== 'illegal') return false;
-            if (fTriage === 'fp' && st !== 'false_positive') return false;
-            if (fTriage === 'resolved' && st !== 'resolved') return false;
-
-            // Text search
-            if (q) {
-                const matchArch = (it.archetype || '').toLowerCase().includes(q);
-                const matchTitle = (it.comboTitle || '').toLowerCase().includes(q);
-                const matchErr = (it.engineError || '').toLowerCase().includes(q);
-                const matchText = (it.writtenText || '').toLowerCase().includes(q);
-                if (!matchArch && !matchTitle && !matchErr && !matchText) return false;
-            }
-
-            return true;
-        });
+        return auditItems().filter(it => (source === 'all' || it.source === source)
+            // Curated JSON and draft items have no verdict
+            && (verdict === 'all' || (auditVerdictsApply(source) && it.verdict === verdict))
+            && (triageFilter === 'all' || triageOf(it.id) === triageFilter)
+            && (!q || [it.archetype, it.comboTitle, it.engineError, it.writtenText].some(s => (s || '').toLowerCase().includes(q))));
     }
 
-    function getActiveAuditItem() {
-        if (!auditReport.data || !auditReport.data.items) return null;
-        if (!auditReport.activeItemId) return null;
-        return auditReport.data.items.find(it => it.id === auditReport.activeItemId) || null;
-    }
+    const getActiveAuditItem = () => auditItems().find(it => it.id === auditReport.activeItemId) || null;
 
-    // Engine verdict for HTML walkthrough items (curated JSON items have none and keep the old wording)
-    const AUDIT_VERDICTS = {
-        LIKELY_ILLEGAL: { pill: 'Likely illegal', header: 'Likely Illegal Play', color: '#fca5a5', bg: 'rgba(239,68,68,0.18)', hint: 'The card was in place and the engine refused the action' },
-        NEEDS_REVIEW: { pill: 'Needs review', header: 'Needs Review', color: '#fcd34d', bg: 'rgba(245,158,11,0.18)', hint: 'A card the step uses never reached the hand or field: a skipped step, or the harness picked differently' },
-        UNVERIFIABLE: { pill: 'Not verifiable', header: 'Could Not Verify', color: '#a3a3a3', bg: 'rgba(163,163,163,0.16)', hint: 'Stopped after a step the engine could not simulate from the prose' }
-    };
-
-    function auditVerdictPill(item) {
-        const v = AUDIT_VERDICTS[item.verdict];
-        if (!v) return '';
-        return `<span class="tag-pill" style="background:${v.bg}; color:${v.color};">${v.pill}</span>`;
-    }
-
-    function getOfferedCount(offered) {
-        if (!offered) return 0;
-        return (offered.summons?.length || 0) +
-               (offered.specialSummons?.length || 0) +
-               (offered.activates?.length || 0) +
-               (offered.chains?.length || 0) +
-               (offered.triggers?.length || 0) +
-               (offered.spellSets?.length || 0) +
-               (offered.monsterSets?.length || 0) +
-               (offered.repos?.length || 0);
-    }
-
-    function renderOfferedActionChips(offered) {
+    // What the engine would have allowed, as [kind, text]
+    function offeredActions(offered) {
         if (!offered) return [];
-        const chips = [];
-
-        const formatCard = (item) => {
-            if (!item) return 'Card';
-            if (typeof item === 'string') return item;
-            const name = item.name || (item.code ? `Card ${item.code}` : 'Card');
-            const codeStr = item.code ? ` (${item.code})` : '';
-            return `${name}${codeStr}`;
-        };
-
-        (offered.summons || []).forEach(s => {
-            chips.push(`<span class="audit-offered-chip" style="border-color:rgba(245,158,11,0.4);"><i class="fas fa-sun" style="color:#fbbf24;"></i> Normal: ${window.escapeHtml(formatCard(s))}</span>`);
-        });
-        (offered.specialSummons || []).forEach(s => {
-            chips.push(`<span class="audit-offered-chip" style="border-color:rgba(168,85,247,0.4);"><i class="fas fa-meteor" style="color:#c084fc;"></i> Special: ${window.escapeHtml(formatCard(s))}</span>`);
-        });
-        (offered.activates || []).forEach(a => {
-            const name = typeof a === 'string' ? a : (a.name || (a.code ? `Card ${a.code}` : 'Effect'));
-            const desc = (typeof a === 'object' && a?.desc) ? `: ${a.desc}` : '';
-            const codeStr = (typeof a === 'object' && a?.code) ? ` (${a.code})` : '';
-            chips.push(`<span class="audit-offered-chip" style="border-color:rgba(59,130,246,0.4);" title="${window.escapeHtml(name + desc)}"><i class="fas fa-bolt" style="color:#60a5fa;"></i> ${window.escapeHtml(name + codeStr + desc)}</span>`);
-        });
-        (offered.triggers || []).forEach(t => {
-            const name = typeof t === 'string' ? t : (t.name || (t.code ? `Card ${t.code}` : 'Trigger'));
-            const desc = (typeof t === 'object' && t?.desc) ? `: ${t.desc}` : '';
-            chips.push(`<span class="audit-offered-chip" style="border-color:rgba(236,72,153,0.4);" title="${window.escapeHtml(name + desc)}"><i class="fas fa-exclamation" style="color:#f472b6;"></i> Trigger: ${window.escapeHtml(name + desc)}</span>`);
-        });
-        (offered.chains || []).forEach(c => {
-            const name = typeof c === 'string' ? c : (c.name || (c.code ? `Card ${c.code}` : 'Chain'));
-            const desc = (typeof c === 'object' && c?.desc) ? `: ${c.desc}` : '';
-            chips.push(`<span class="audit-offered-chip" style="border-color:rgba(59,130,246,0.4);" title="${window.escapeHtml(name + desc)}"><i class="fas fa-link" style="color:#60a5fa;"></i> Chain: ${window.escapeHtml(name + desc)}</span>`);
-        });
-        (offered.spellSets || []).forEach(s => {
-            chips.push(`<span class="audit-offered-chip" style="border-color:rgba(34,197,94,0.4);"><i class="fas fa-scroll" style="color:#4ade80;"></i> Set: ${window.escapeHtml(formatCard(s))}</span>`);
-        });
-        (offered.monsterSets || []).forEach(m => {
-            chips.push(`<span class="audit-offered-chip"><i class="fas fa-shield-alt"></i> Set: ${window.escapeHtml(formatCard(m))}</span>`);
-        });
-        (offered.repos || []).forEach(r => {
-            chips.push(`<span class="audit-offered-chip"><i class="fas fa-sync-alt"></i> Change Pos: ${window.escapeHtml(formatCard(r))}</span>`);
-        });
-
-        return chips;
+        const card = item => (typeof item === 'string' ? item
+            : `${item?.name || (item?.code ? `Card ${item.code}` : 'Card')}${item?.code ? ` (${item.code})` : ''}`);
+        const effect = item => card(item) + (item?.desc ? `: ${item.desc}` : '');
+        return [
+            ['Normal Summon', 'summons', card], ['Special Summon', 'specialSummons', card], ['Activate', 'activates', effect],
+            ['Trigger', 'triggers', effect], ['Chain', 'chains', effect], ['Set', 'spellSets', card], ['Set', 'monsterSets', card],
+            ['Change position', 'repos', card],
+        ].flatMap(([kind, key, text]) => (offered[key] || []).map(item => [kind, text(item)]));
     }
 
     function parseEngineLogByStep(logArray, totalSteps, failedStepNum, engineError) {
         const stepMap = {};
-        for (let s = 1; s <= totalSteps; s++) {
-            stepMap[s] = [];
-        }
+        for (let s = 1; s <= totalSteps; s++) stepMap[s] = [];
 
         let currentStep = 1;
         (logArray || []).forEach(entry => {
             const match = entry.match(/^Step\s+(\d+):/i);
-            if (match) {
-                currentStep = parseInt(match[1], 10);
-            }
-            if (!stepMap[currentStep]) stepMap[currentStep] = [];
-
-            let type = 'general';
-            if (/Legal/i.test(entry)) type = 'action';
-            else if (/Trigger|Chain/i.test(entry)) type = 'trigger';
-            else if (/Selected/i.test(entry)) type = 'select';
-
-            stepMap[currentStep].push({
-                stepNum: currentStep,
-                raw: entry,
-                type
-            });
+            if (match) currentStep = parseInt(match[1], 10);
+            (stepMap[currentStep] ||= []).push({ raw: entry, isRefused: false });
         });
-
-        // Add engine rejection entry to failed step if applicable
+        // The engine's refusal belongs to the step it stopped at
         if (failedStepNum && engineError && stepMap[failedStepNum]) {
-            const hasRej = stepMap[failedStepNum].some(e => e.type === 'rejection');
-            if (!hasRej) {
-                stepMap[failedStepNum].push({
-                    stepNum: failedStepNum,
-                    raw: `Engine Rejection: ${engineError}`,
-                    type: 'rejection'
-                });
-            }
+            stepMap[failedStepNum].push({ raw: `Refused: ${engineError}`, isRefused: true });
         }
-
         return stepMap;
     }
 
-    function getArchetypePageLink(item) {
-        if (!item) return null;
-        let url = findArchetypePageUrl(item.archetype);
-        if (!url && typeof archetypes !== 'undefined' && Array.isArray(archetypes)) {
-            const slug = (item.archetypeSlug || item.archetype || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-            const match = archetypes.find(a => (a.name || '').toLowerCase().replace(/[^a-z0-9]/g, '') === slug);
-            if (match) url = `../${match.filepath}`;
-        }
-        return url;
-    }
-
-    // Only HTML walkthrough items carry an engine verdict
-    const auditVerdictsApply = (source) => source === 'all' || source === 'html';
-
-    // How a v2 replay combo was checked (the report's `replay.recorded`)
-    const AUDIT_RECORDED = {
-        exact: { label: 'Recorded duel', color: '#4ade80', bg: 'rgba(34,197,94,0.15)', hint: "Replayed exactly from the export's own duel: its seed, decks and every recorded answer" },
-        diverged: { label: 'Step check', color: '#fcd34d', bg: 'rgba(245,158,11,0.15)', hint: "Today's card scripts refused one of the recorded answers, so the line was checked step by step instead" },
-        'old-seed': { label: 'Step check', color: '#d4d4d4', bg: 'rgba(163,163,163,0.15)', hint: "An EDOPro replay from before 2021 (one-part seed): today's ocgcore can't replay its recorded duel, so the line was checked step by step" },
-        none: { label: 'Step check', color: '#d4d4d4', bg: 'rgba(163,163,163,0.15)', hint: 'Exported before the converter recorded the duel, so the line was checked step by step' }
-    };
-
-    function auditRecordedPill(recorded, extraTitle = '') {
-        const r = AUDIT_RECORDED[recorded] || AUDIT_RECORDED.none;
-        const title = extraTitle ? `${r.hint}. ${extraTitle}` : r.hint;
-        return `<span class="tag-pill" style="background:${r.bg}; color:${r.color};" title="${window.escapeHtml(title)}">${r.label}</span>`;
-    }
-
-    // Totals of the last engine run per source, and every v2 replay draft with how it was checked
+    // Totals of the last engine run per source, the v2 replay drafts with how each was
+    // checked, and the lines that are kept although they use Forbidden cards
     function renderAuditOverview() {
         const o = auditReport.data?.overview;
         if (!o) return '';
-        const tile = (icon, color, title, value, sub) => `
-            <div class="audit-overview-tile">
-                <div class="audit-overview-label"><i class="fas ${icon}" style="color:${color};"></i> ${title}</div>
-                <div class="audit-overview-value">${value}</div>
-                <div class="audit-overview-sub">${sub}</div>
-            </div>`;
-        const legalOf = stats => (stats ? `${stats.legal}<span>/${stats.tested} legal</span>` : '<span>not checked</span>');
-        const c = o.curated, h = o.html, d = o.drafts, l = o.legacy;
-        const tiles = [
-            tile('fa-database', '#60a5fa', 'Curated JSON (live)', legalOf(c),
-                c ? `${c.tested - c.legal} flagged${c.v2?.tested ? ` · ${c.v2.legal}/${c.v2.tested} v2 replays` : ''}` : 'Run verify-combo-jsons.mjs --all'),
-            tile('fa-book-open', '#c084fc', 'HTML guides (live)', legalOf(h),
-                h ? `${h.partial} partial · ${h.unverifiable} not verifiable · ${h.likelyIllegal + h.needsReview} flagged plays` : 'Run verify-html-combos-engine.mjs --all'),
-            tile('fa-film', '#2dd4bf', 'v2 replay drafts', legalOf(d),
-                d ? `${d.recorded} replayed exactly from the recorded duel` : 'Run verify-combo-jsons.mjs --dir=assets/data/combos/v2-drafts --all --v2-only'),
-            l ? tile('fa-ban', '#f87171', 'Legacy lines (live)', `${l.count}<span>/${l.lines} curated lines</span>`,
-                `Use TCG Forbidden cards${l.banlistDate ? ` (list of ${window.escapeHtml(formatBanlistDate(l.banlistDate))})` : ''} · kept as archive`) : ''
+        const total = (title, value, sub) => `<div><h2>${title}</h2><b>${value}</b><p>${sub}</p></div>`;
+        const legalOf = stats => (stats ? `${stats.legal} <span>of ${stats.tested} legal</span>` : '<span>not checked</span>');
+        const { curated: c, html: h, drafts: d, legacy: l } = o;
+        const totals = [
+            total('Curated JSON, live', legalOf(c), c ? `${c.tested - c.legal} flagged${c.v2?.tested ? `, ${c.v2.legal} of ${c.v2.tested} v2 replays legal` : ''}` : '<code>verify-combo-jsons.mjs --all</code>'),
+            total('HTML guides, live', legalOf(h), h ? `${h.likelyIllegal + h.needsReview} flagged, ${h.partial} partly checked, ${h.unverifiable} not verifiable` : '<code>verify-html-combos-engine.mjs --all</code>'),
+            total('v2 replay drafts', legalOf(d), d ? `${d.recorded} replayed exactly from the recorded duel` : '<code>verify-combo-jsons.mjs --dir=assets/data/combos/v2-drafts --all --v2-only</code>'),
+            l ? total('Legacy lines, live', `${l.count} <span>of ${l.lines} curated</span>`, `Use Forbidden cards${l.banlistDate ? ` (TCG list of ${esc(formatBanlistDate(l.banlistDate))})` : ''}, kept as an archive`) : '',
         ].join('');
 
-        let legacyTable = '';
-        if (l && l.results?.length) {
-            const rows = l.results.map(r => {
-                const pageLink = getArchetypePageLink({ archetype: r.archetype, archetypeSlug: r.slug });
-                const engine = r.legal === null
-                    ? '<span style="color:#737373;">not checked</span>'
-                    : r.legal
-                        ? '<i class="fas fa-check-circle" style="color:#4ade80;" title="Passes the OCGCore check"></i> Legal'
-                        : `<i class="fas fa-times-circle" style="color:#f87171;"></i> <a href="#" onclick="openAuditItem('${r.id}'); return false;" title="Inspect the failure">Flagged</a>`;
-                return `
-                    <tr>
-                        <td style="white-space:nowrap;">${pageLink ? `<a href="${window.escapeHtml(pageLink)}#combos" target="_blank" rel="noopener" title="Open the live guide">${window.escapeHtml(r.archetype)}</a>` : window.escapeHtml(r.archetype)}</td>
-                        <td>${window.escapeHtml(r.title)} <span style="color:#737373;">(${window.escapeHtml(r.comboKey)})</span></td>
-                        <td style="color:#fca5a5;">${window.escapeHtml(r.cards.join(', '))}</td>
-                        <td style="white-space:nowrap;">${engine}</td>
-                    </tr>`;
-            }).join('');
-            legacyTable = `
-                <details class="audit-overview-legacy">
-                    <summary>All legacy lines (${l.count}): the Forbidden cards each one uses</summary>
-                    <div class="audit-overview-table-wrap">
-                        <table class="audit-overview-table">
-                            <thead><tr><th>Page</th><th>Line</th><th>Forbidden cards</th><th>Engine</th></tr></thead>
-                            <tbody>${rows}</tbody>
-                        </table>
-                    </div>
-                </details>`;
-        }
+        const table = (summary, heads, rows) => `
+            <details class="ac-details"><summary>${summary}</summary>
+                <div class="ad-scroll"><table><thead><tr>${heads.map(t => `<th scope="col">${t}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>
+            </details>`;
+        const inspect = (id, label) => `<a href="#audit" onclick="openAuditItem('${id}'); return false;">${label}</a>`;
+        const lineName = r => `${esc(r.title)} <span class="ac-faint">(${esc(r.comboKey)})</span>`;
 
-        let draftsTable = '';
-        if (d && d.results?.length) {
-            const rows = d.results.map(r => {
-                const preview = `../dev/v2-draft-preview.html?arch=${encodeURIComponent(r.slug)}&combo=${encodeURIComponent(r.comboKey)}`;
-                const status = r.legal
-                    ? '<i class="fas fa-check-circle" style="color:#4ade80;" title="Legal"></i>'
-                    : `<i class="fas fa-times-circle" style="color:#f87171;" title="${window.escapeHtml(r.error || 'Not legal')}"></i>`;
-                return `
-                    <tr${r.legal ? '' : ' class="is-flagged"'}>
-                        <td>${status}</td>
-                        <td>${window.escapeHtml(r.slug)}</td>
-                        <td>${window.escapeHtml(r.title)} <span style="color:#737373;">(${window.escapeHtml(r.comboKey)})</span></td>
-                        <td>${auditRecordedPill(r.recorded, r.recordedFailure || '')}</td>
-                        <td style="white-space:nowrap;">${r.legal ? r.totalSteps : `${r.stepsCompleted}/${r.totalSteps}`}</td>
-                        <td style="white-space:nowrap;">
-                            <a href="${preview}" target="_blank" rel="noopener" title="Open the draft next to the live combo"><i class="fas fa-external-link-alt"></i> Preview</a>
-                            ${r.id ? ` · <a href="#" onclick="openAuditItem('${r.id}'); return false;" title="Inspect the failure">Inspect</a>` : ''}
-                        </td>
-                    </tr>`;
-            }).join('');
-            draftsTable = `
-                <details class="audit-overview-drafts">
-                    <summary>All v2 replay drafts (${d.tested}): how each was checked</summary>
-                    <div class="audit-overview-table-wrap">
-                        <table class="audit-overview-table">
-                            <thead><tr><th></th><th>Page</th><th>Draft</th><th>Checked by</th><th>Steps</th><th></th></tr></thead>
-                            <tbody>${rows}</tbody>
-                        </table>
-                    </div>
-                </details>`;
-        }
+        const drafts = d?.results?.length ? table(`All ${d.tested} v2 replay drafts, and how each was checked`, ['Draft', 'Page', 'Result', 'Checked by', 'Steps', ''], d.results.map(r => `
+            <tr>
+                <td>${lineName(r)}</td>
+                <td>${esc(r.slug)}</td>
+                <td class="is-short">${r.legal ? 'Legal' : `<span class="is-wrong" title="${esc(r.error || '')}">Refused</span>`}</td>
+                <td>${auditRecordedPill(r.recorded, r.recordedFailure || '')}</td>
+                <td class="is-short">${r.legal ? r.totalSteps : `${r.stepsCompleted} of ${r.totalSteps}`}</td>
+                <td class="is-short"><a href="../dev/v2-draft-preview.html?arch=${encodeURIComponent(r.slug)}&combo=${encodeURIComponent(r.comboKey)}" target="_blank" rel="noopener" title="Open the draft next to the live combo">Preview</a>${r.id ? `, ${inspect(r.id, 'inspect')}` : ''}</td>
+            </tr>`)) : '';
+        const legacy = l?.results?.length ? table(`All ${l.count} legacy lines, and the Forbidden cards each one uses`, ['Line', 'Page', 'Forbidden cards', 'Engine'], l.results.map(r => {
+            const url = deckUrl(r.archetype) || deckUrl(r.slug);
+            return `
+            <tr>
+                <td>${lineName(r)}</td>
+                <td>${url ? `<a href="${esc(url)}#combos" target="_blank" rel="noopener" title="Open the live guide">${esc(r.archetype)}</a>` : esc(r.archetype)}</td>
+                <td>${esc(r.cards.join(', '))}</td>
+                <td class="is-short">${r.legal === null ? '<span class="ac-faint">not checked</span>' : r.legal ? 'Legal' : inspect(r.id, 'Refused')}</td>
+            </tr>`;
+        })) : '';
 
         return `
-            <div class="audit-overview">
-                <div class="audit-overview-tiles">${tiles}</div>
-                <div class="audit-overview-note">
-                    <i class="fas fa-info-circle"></i> OCGCore engine check${auditReport.data.timestamp ? `, results last changed ${formatDate(auditReport.data.timestamp)}` : ''}.
-                    Drafts aren't live yet: they come from <code>npm run import:replays</code>.
-                    Legacy lines stay live as an archive; the combo selector marks them with a "Legacy" pill and a note.
-                </div>
-                ${draftsTable}
-                ${legacyTable}
-            </div>`;
+            <div class="ad-totals">${totals}</div>
+            <p class="ac-faint" style="margin-top:16px; max-width:80ch">${auditReport.data.timestamp ? `The results last changed on ${shortDate(auditReport.data.timestamp)}. ` : ''}Drafts come from <code>npm run import:replays</code> and aren’t live yet. Legacy lines have a “Legacy” mark in the combo selector.</p>
+            <div class="ad-tables">${drafts}${legacy}</div>`;
     }
 
     // banlist.json writes dates as "18/05/2026"
@@ -1254,492 +976,251 @@
         return new Date(Date.UTC(+m[3], +m[2] - 1, +m[1])).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
     }
 
-    function auditLegacyPill(item) {
-        if (!item.legacy?.length) return '';
-        return `<span class="tag-pill tag-pill-legacy" title="${window.escapeHtml(`Legacy line, kept as archive. Forbidden in the TCG: ${item.legacy.join(', ')}`)}"><i class="fas fa-ban"></i> Legacy</span>`;
-    }
-
     // The v2 replay check behind an item: the recorded duel, the step check, and what it had to guess
     function renderAuditReplayBox(item) {
         const r = item.replay;
         if (!r) return '';
         const answers = r.responsesTotal ? ` (${r.responsesUsed ?? 0} of ${r.responsesTotal} recorded answers)` : '';
-        const recordedLine = {
+        const recorded = {
             exact: `Replayed exactly${answers}.`,
             diverged: `Diverged${answers}: ${r.recordedFailure || ''}`,
-            'old-seed': AUDIT_RECORDED['old-seed'].hint + '.',
-            none: AUDIT_RECORDED.none.hint + '.'
+            'old-seed': `${AUDIT_RECORDED['old-seed'].hint}.`,
+            none: `${AUDIT_RECORDED.none.hint}.`,
         }[r.recorded] || '';
         return `
-            <div class="audit-replay-box">
-                <div class="audit-replay-title"><i class="fas fa-film"></i> v2 replay check ${auditRecordedPill(r.recorded)}</div>
-                <div><strong>Recorded duel:</strong> ${window.escapeHtml(recordedLine)}</div>
-                <div><strong>Step check:</strong> stopped at step ${item.failedStepNumber ?? '?'} of ${item.totalSteps}.</div>
-                ${r.unknownCards?.length ? `<div><strong>cards.cdb doesn't have:</strong> ${window.escapeHtml(r.unknownCards.join(', '))}</div>` : ''}
-                ${r.guesses?.length ? `
-                <details>
-                    <summary>Answers the export didn't record (${r.guesses.length})</summary>
-                    <ul>${r.guesses.map(g => `<li>${window.escapeHtml(g)}</li>`).join('')}</ul>
-                </details>` : ''}
-            </div>`;
+            <section class="audit-part ac-soft">
+                <h3>v2 replay check</h3>
+                <p><strong>Recorded duel:</strong> ${esc(recorded)}</p>
+                <p><strong>Step check:</strong> stopped at step ${item.failedStepNumber ?? '?'} of ${item.totalSteps}.</p>
+                ${r.unknownCards?.length ? `<p><strong>Not in cards.cdb:</strong> ${esc(r.unknownCards.join(', '))}</p>` : ''}
+                ${r.guesses?.length ? `<details><summary>${plural(r.guesses.length, 'answer')} the export didn’t record</summary><ul>${r.guesses.map(g => `<li>${esc(g)}</li>`).join('')}</ul></details>` : ''}
+            </section>`;
     }
 
     window.openAuditItem = function (id) {
-        const item = (auditReport.data?.items || []).find(it => it.id === id);
+        const item = auditItems().find(it => it.id === id);
         if (!item) return;
-        auditReport.filterTriage = 'all';
-        auditReport.filterSource = item.source;
-        auditReport.filterVerdict = 'all';
-        auditReport.query = '';
-        auditReport.activeItemId = id;
+        Object.assign(auditReport, { triageFilter: 'all', source: item.source, verdict: 'all', query: '', activeItemId: id, isFocused: false });
+        // The list has to reach it
+        auditReport.shownCount = Math.max(AUDIT_ROWS, getFilteredAuditItems().indexOf(item) + 1);
         renderAuditShell();
-        document.getElementById(`audit-card-${id}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        $(`audit-card-${id}`)?.scrollIntoView({ block: 'nearest' });
+        document.querySelector('.audit-layout')?.scrollIntoView();
     };
 
     function renderAuditShell() {
-        const body = document.getElementById('audit-body');
-        if (!body) return;
-        const counts = auditReport.counts || { all: 0, untriaged: 0, illegal: 0, fp: 0, resolved: 0, curated: 0, html: 0 };
-
-        body.innerHTML = `
+        const files = `
+            <div class="ac-buttons">
+                <button type="button" class="ac-link" onclick="exportAuditTriage()" title="Save your verdicts and notes as a JSON file">${icon('down')}Export triage</button>
+                <button type="button" class="ac-link" style="margin-left:12px" onclick="document.getElementById('audit-triage-file-input').click()" title="Read a triage JSON file">${icon('up')}Import triage</button>
+                <input type="file" id="audit-triage-file-input" hidden accept=".json" onchange="importAuditTriage(event)">
+            </div>`;
+        const isEmpty = !auditItems().length;
+        $('audit-body').innerHTML = `
             ${renderAuditOverview()}
-            <div style="display:flex; flex-direction:column; gap:0.75rem; margin-bottom:1rem;">
-                <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:0.75rem;">
-                    <div class="tab-bar" style="margin-bottom:0; flex-wrap:wrap;">
-                        <button class="tab-btn${auditReport.filterTriage === 'all' ? ' active' : ''}" onclick="filterAuditTriage('all', this)">
-                            All Flagged <span style="margin-left:0.35rem;opacity:0.6;">${counts.all}</span>
-                        </button>
-                        <button class="tab-btn${auditReport.filterTriage === 'untriaged' ? ' active' : ''}" onclick="filterAuditTriage('untriaged', this)">
-                            Untriaged <span style="margin-left:0.35rem;opacity:0.6;">${counts.untriaged}</span>
-                        </button>
-                        <button class="tab-btn${auditReport.filterTriage === 'illegal' ? ' active' : ''}" onclick="filterAuditTriage('illegal', this)">
-                            <i class="fas fa-ban" style="color:#f87171;margin-right:0.25rem;"></i> Truly Illegal <span style="margin-left:0.35rem;opacity:0.6;">${counts.illegal}</span>
-                        </button>
-                        <button class="tab-btn${auditReport.filterTriage === 'fp' ? ' active' : ''}" onclick="filterAuditTriage('fp', this)">
-                            <i class="fas fa-bug" style="color:#fbbf24;margin-right:0.25rem;"></i> False Positives <span style="margin-left:0.35rem;opacity:0.6;">${counts.fp}</span>
-                        </button>
-                        <button class="tab-btn${auditReport.filterTriage === 'resolved' ? ' active' : ''}" onclick="filterAuditTriage('resolved', this)">
-                            <i class="fas fa-check-circle" style="color:#4ade80;margin-right:0.25rem;"></i> Resolved <span style="margin-left:0.35rem;opacity:0.6;">${counts.resolved}</span>
-                        </button>
-                    </div>
-
-                    <div style="display:flex; gap:0.5rem; align-items:center;">
-                        <button class="tab-btn" onclick="toggleAuditQueue()" id="btn-toggle-audit-queue" title="Collapse or expand the combo list to maximize combo display">
-                            <i class="fas fa-expand-arrows-alt"></i> Maximize Display
-                        </button>
-                        <button class="tab-btn" onclick="exportAuditTriage()" title="Export triaged items and notes to JSON">
-                            <i class="fas fa-file-export"></i> Export Triage JSON
-                        </button>
-                        <button class="tab-btn" onclick="document.getElementById('audit-triage-file-input').click()" title="Import saved triage JSON file">
-                            <i class="fas fa-file-import"></i> Import Triage JSON
-                        </button>
-                        <input type="file" id="audit-triage-file-input" style="display:none;" accept=".json" onchange="importAuditTriage(event)">
-                    </div>
-                </div>
-
-                <div style="display:flex; flex-wrap:wrap; gap:0.75rem; align-items:center; justify-content:space-between;">
-                    <div style="display:flex; gap:0.4rem; align-items:center;">
-                        <span style="font-size:0.78rem; color:#a3a3a3; font-weight:600; text-transform:uppercase;">Source:</span>
-                        <button class="tab-btn${auditReport.filterSource === 'all' ? ' active' : ''}" style="padding:0.3rem 0.7rem; font-size:0.78rem;" onclick="filterAuditSource('all', this)">All</button>
-                        <button class="tab-btn${auditReport.filterSource === 'curated' ? ' active' : ''}" style="padding:0.3rem 0.7rem; font-size:0.78rem;" onclick="filterAuditSource('curated', this)">Curated JSON (${counts.curated})</button>
-                        <button class="tab-btn${auditReport.filterSource === 'html' ? ' active' : ''}" style="padding:0.3rem 0.7rem; font-size:0.78rem;" onclick="filterAuditSource('html', this)">HTML Guides (${counts.html})</button>
-                        ${counts.drafts ? `<button class="tab-btn${auditReport.filterSource === 'drafts' ? ' active' : ''}" style="padding:0.3rem 0.7rem; font-size:0.78rem;" onclick="filterAuditSource('drafts', this)" title="v2 replay drafts that aren't live yet">Replay Drafts (${counts.drafts})</button>` : ''}
-                    </div>
-
-                    ${Object.keys(counts.verdicts || {}).length > 0 ? `
-                    <div id="audit-verdict-filter-group" style="display:${auditVerdictsApply(auditReport.filterSource) ? 'flex' : 'none'}; gap:0.4rem; align-items:center; flex-wrap:wrap;">
-                        <span style="font-size:0.78rem; color:#a3a3a3; font-weight:600; text-transform:uppercase;">Verdict:</span>
-                        <button class="tab-btn${auditReport.filterVerdict === 'all' ? ' active' : ''}" style="padding:0.3rem 0.7rem; font-size:0.78rem;" onclick="filterAuditVerdict('all', this)">All</button>
-                        ${Object.entries(AUDIT_VERDICTS).filter(([key]) => counts.verdicts[key]).map(([key, v]) => `
-                        <button class="tab-btn${auditReport.filterVerdict === key ? ' active' : ''}" style="padding:0.3rem 0.7rem; font-size:0.78rem;" onclick="filterAuditVerdict('${key}', this)" title="${window.escapeHtml(v.hint)}">
-                            <span style="color:${v.color};">${v.pill}</span> (${counts.verdicts[key]})
-                        </button>`).join('')}
-                    </div>` : ''}
-
-                    <div style="flex:1; max-width:320px; position:relative;">
-                        <input type="search" class="modnotes-input" style="width:100%; padding-left:2rem;" placeholder="Search archetype, combo, error..." value="${window.escapeHtml(auditReport.query)}" oninput="searchAuditReport(this.value)">
-                        <i class="fas fa-search" style="position:absolute; left:0.75rem; top:50%; transform:translateY(-50%); color:#737373; font-size:0.8rem; pointer-events:none;"></i>
-                    </div>
-                </div>
-            </div>
-
-            <div class="audit-layout">
-                <div class="audit-sidebar-col" id="audit-list"></div>
-                <div class="audit-board-col" id="audit-board-pane"></div>
-                <div class="audit-details-col" id="audit-details-pane"></div>
-            </div>
-        `;
-
+            <section class="ac-section">
+                <div class="ac-head"><h2>Flagged combos</h2>${files}</div>
+                ${isEmpty ? nothing('Nothing is flagged: the engine accepts every line it could check.') : `
+                <div class="ad-tools" id="audit-tools" style="margin-top:8px"></div>
+                <div class="audit-layout">
+                    <div class="audit-list" id="audit-list"></div>
+                    <div class="audit-board" id="audit-board-pane"></div>
+                    <div class="audit-details" id="audit-details-pane"></div>
+                </div>`}
+            </section>`;
+        if (isEmpty) return;
+        renderAuditTools();
         renderAuditList();
         renderAuditInspector();
     }
 
-    function renderAuditList() {
-        const container = document.getElementById('audit-list');
-        if (!container) return;
+    // The filters. The search field stays out of a redraw while someone types in it.
+    function renderAuditTools() {
+        const tools = $('audit-tools');
+        if (!tools) return;
+        const counts = auditCounts();
+        const segment = (by, label, options) => `
+            <div class="ac-segment" role="group" aria-label="${label}">${options.map(([value, text, title = '']) => `<button type="button" data-audit-filter="${by}" aria-pressed="${auditReport[by] === value}"${title ? ` title="${esc(title)}"` : ''} onclick="filterAudit('${by}', '${value}')">${text}${value === 'all' && by !== 'triageFilter' ? '' : `<span class="ac-chip-count">${counts[value] || 0}</span>`}</button>`).join('')}</div>`;
+        const having = (map, of) => Object.entries(map).filter(([key]) => counts[key]).map(of);
+        const sources = having(AUDIT_SOURCES, ([key, label]) => [key, label]);
+        const verdicts = having(AUDIT_VERDICTS, ([key, v]) => [key, v.label, v.hint]);
+        tools.innerHTML = `
+            <label class="ac-search"><span class="ac-sr">Search by deck, combo or error</span>${icon('search')}<input type="search" class="ac-input" placeholder="Search by deck, combo or error" autocomplete="off" value="${esc(auditReport.query)}" oninput="searchAuditReport(this.value)"></label>
+            ${segment('triageFilter', 'Your verdict', [['all', 'All flagged'], ...Object.entries(AUDIT_TRIAGE).map(([key, t]) => [key, t.label])])}
+            ${sources.length > 1 ? segment('source', 'Source', [['all', 'Every source'], ...sources]) : ''}
+            ${verdicts.length && auditVerdictsApply(auditReport.source) ? segment('verdict', 'The engine’s verdict', [['all', 'Every verdict'], ...verdicts]) : ''}
+            <button type="button" class="ac-button" id="audit-focus" onclick="focusBoard()"></button>`;
+        focusBoard(auditReport.isFocused);
+    }
 
+    function renderAuditList() {
+        const container = $('audit-list');
+        if (!container) return;
         const filtered = getFilteredAuditItems();
         if (!filtered.length) {
-            container.innerHTML = '<div class="empty-state"><i class="fas fa-inbox"></i>No matching combos</div>';
+            container.innerHTML = nothing('No combo matches.');
             return;
         }
+        if (!filtered.some(it => it.id === auditReport.activeItemId)) auditReport.activeItemId = filtered[0].id;
 
-        if (!auditReport.activeItemId || !filtered.some(it => it.id === auditReport.activeItemId)) {
-            auditReport.activeItemId = filtered[0].id;
-        }
-
-        const visible = filtered.slice(0, auditReport.shownCount || 30);
-        const left = filtered.length - visible.length;
-
+        const visible = filtered.slice(0, auditReport.shownCount);
         container.innerHTML = visible.map(it => {
-            const isActive = it.id === auditReport.activeItemId;
-            const tr = auditReport.triage[it.id]?.status || 'untriaged';
-            let trLabel = 'Untriaged';
-            let trClass = 'tag-pill-untriaged';
-            if (tr === 'illegal') { trLabel = 'Truly Illegal'; trClass = 'tag-pill-illegal'; }
-            else if (tr === 'false_positive') { trLabel = 'False Positive'; trClass = 'tag-pill-fp'; }
-            else if (tr === 'resolved') { trLabel = 'Resolved'; trClass = 'tag-pill-resolved'; }
-
-            const srcClass = it.source === 'curated' ? 'tag-pill-curated' : it.source === 'drafts' ? 'tag-pill-draft' : 'tag-pill-html';
-            const errPreview = it.engineError || it.writtenText || 'Engine rejection';
-
+            const triage = triageOf(it.id), v = AUDIT_VERDICTS[it.verdict];
+            const error = it.engineError || it.writtenText || 'The engine refused it';
             return `
-                <div class="audit-card${isActive ? ' is-active' : ''}" onclick="selectAuditCombo('${it.id}')" id="audit-card-${it.id}">
-                    <div class="audit-card-title">
-                        <span>${window.escapeHtml(it.archetype || 'Archetype')}</span>
-                        <span class="tag-pill ${srcClass}">${window.escapeHtml(it.sourceLabel || it.source)}</span>
-                    </div>
-                    <div class="audit-card-sub">${window.escapeHtml(it.comboTitle)} · Step ${it.failedStepNumber ?? '?'}/${it.totalSteps}</div>
-                    <div class="audit-card-err" title="${window.escapeHtml(errPreview)}">
-                        <i class="fas fa-times-circle"></i> ${window.escapeHtml(errPreview)}
-                    </div>
-                    <div class="audit-badges">
-                        ${auditVerdictPill(it)}
+                <button type="button" class="audit-card" id="audit-card-${it.id}"${it.id === auditReport.activeItemId ? ' aria-current="true"' : ''} onclick="selectAuditCombo('${it.id}')">
+                    <strong>${esc(it.archetype || 'Archetype')}</strong>
+                    <span>${esc(it.comboTitle)}</span>
+                    <span class="audit-card-error" title="${esc(error)}">${esc(error)}</span>
+                    <span class="ad-pills">
+                        ${triage === 'untriaged' ? '' : pill(AUDIT_TRIAGE[triage].label, AUDIT_TRIAGE[triage].pill)}
+                        ${v ? pill(v.label, v.pill, v.hint) : ''}
                         ${auditLegacyPill(it)}
-                        ${it.replay ? auditRecordedPill(it.replay.recorded) : ''}
-                        <span class="tag-pill ${trClass}">${trLabel}</span>
-                        ${it.offeredActions ? `<span style="font-size:0.68rem;color:#a3a3a3;"><i class="fas fa-list-ul"></i> ${getOfferedCount(it.offeredActions)} actions</span>` : ''}
-                    </div>
-                </div>
-            `;
-        }).join('') + (left > 0 ? `
-            <button class="btn-more" onclick="showMoreAudit()">
-                Show ${Math.min(left, 30)} more <span>(${left} left)</span>
-            </button>
-        ` : '');
+                        ${pill(AUDIT_SOURCES[it.source] || it.sourceLabel || it.source)}
+                        <span class="ac-faint">Step ${it.failedStepNumber ?? '?'} of ${it.totalSteps}</span>
+                    </span>
+                </button>`;
+        }).join('') + moreButton(filtered.length - visible.length, AUDIT_ROWS, 'showMoreAudit()');
     }
 
     function renderAuditInspector() {
-        const boardPane = document.getElementById('audit-board-pane');
-        const detailsPane = document.getElementById('audit-details-pane');
+        const boardPane = $('audit-board-pane'), detailsPane = $('audit-details-pane');
         if (!boardPane || !detailsPane) return;
-
-        const item = getActiveAuditItem();
+        const item = getFilteredAuditItems().length ? getActiveAuditItem() : null;
+        detailsPane.hidden = !item;
         if (!item) {
-            boardPane.innerHTML = '<div class="empty-state"><i class="fas fa-microscope"></i>Select a combo to inspect board</div>';
-            detailsPane.innerHTML = '<div class="empty-state"><i class="fas fa-search"></i>Select a combo to view diagnostics</div>';
+            clearInterval(auditReport.simulatorInstance?.interval);
+            auditReport.simulatorInstance = null;
+            boardPane.innerHTML = nothing('Pick another filter to see a combo here.');
             return;
         }
 
-        const triageRecord = auditReport.triage[item.id] || {};
-        const trStatus = triageRecord.status;
-        const pageLink = getArchetypePageLink(item);
+        const record = auditReport.triage[item.id] || {}, triage = triageOf(item.id);
+        const url = deckUrl(item.archetype) || deckUrl(item.archetypeSlug);
+        const failed = item.failedStepNumber || 1;
+        auditReport.activeSimStep = failed;
 
-        const offeredCount = getOfferedCount(item.offeredActions);
-        const initialStep = item.failedStepNumber || 1;
-        auditReport.activeSimStep = initialStep;
-
-        // Steps list
-        const steps = item.comboData?.steps || [];
-        const stepsHtml = steps.map((s, idx) => {
-            const stepNum = idx + 1;
-            const isFail = stepNum === item.failedStepNumber;
-            const isInitialActive = stepNum === initialStep;
-            const stepText = s.text || s.title || (s.actions ? s.actions.map(a => `${a.card} -> ${a.to}`).join(', ') : `Step ${stepNum}`);
-            return `
-                <div class="audit-step-item${isFail ? ' is-failed-step' : ''}${isInitialActive ? ' is-active-step' : ''}" id="audit-step-item-${stepNum}" onclick="jumpAuditSimulatorToStep(${stepNum - 1})" title="Click to view board and logs at Step ${stepNum}">
-                    <div class="audit-step-item-header">
-                        <span class="audit-step-badge${isFail ? ' is-fail' : ''}">${isFail ? '<i class="fas fa-exclamation-triangle"></i> ' : ''}Step ${stepNum}</span>
-                        <span style="font-weight:600; color:${isFail ? '#fca5a5' : '#e5e5e5'}; flex:1;">${window.escapeHtml(stepText)}</span>
-                    </div>
-                    ${isFail ? `<div class="audit-step-err-detail"><i class="fas fa-microchip"></i> Engine rejection: ${window.escapeHtml(item.engineError || 'Action rejected')}</div>` : ''}
-                </div>
-            `;
+        const steps = (item.comboData?.steps || []).map((s, i) => {
+            const n = i + 1;
+            const text = s.text || s.title || (s.actions ? s.actions.map(a => `${a.card} -> ${a.to}`).join(', ') : `Step ${n}`);
+            return `<li><button type="button" class="audit-step${n === item.failedStepNumber ? ' is-failed' : ''}"${n === failed ? ' aria-current="step"' : ''} onclick="jumpAuditSimulatorToStep(${i})"><b>Step ${n}</b>${esc(text)}</button></li>`;
         }).join('');
 
-        // Pane 2: Failure Breakdown Box + Duel Simulator
+        const snap = item.fieldSnapshot;
+        const count = key => (snap[key] || []).length;
+        const pile = (key, sim, label) => (count(key) ? `<button type="button" class="ac-button" onclick="showAuditPile('${sim}')">${label}: ${count(key)}</button>` : '');
+        const snapshot = snap ? `
+            <p>${plural(count('monsters'), 'monster')}${count('monsters') ? ` (${snap.monsters.map(m => esc(m.zone.replace('zone-', '').toUpperCase())).join(', ')})` : ''} and ${plural(count('spells'), 'Spell/Trap', 'Spells/Traps')} on the field</p>
+            <div class="ac-buttons">${pile('hand', 'hand', 'Hand')}${pile('gy', 'gy', 'GY')}${pile('extra', 'extra', 'Extra Deck')}${pile('banish', 'banish', 'Banished')}</div>` : '';
+
         boardPane.innerHTML = `
-            <div class="audit-fail-box">
-                <div class="audit-fail-header">
-                    <span><i class="fas fa-exclamation-triangle"></i> ${AUDIT_VERDICTS[item.verdict]?.header || 'Identified Illegal Play'} at Step ${item.failedStepNumber ?? '?'} of ${item.totalSteps}</span>
-                    <button class="audit-jump-btn" onclick="jumpAuditSimulatorToFail()" title="Jump board state right before failure (Hotkey: J)">
-                        <i class="fas fa-crosshairs"></i> Jump to Failure <span class="kbd-hint">J</span>
-                    </button>
+            <section class="audit-fail">
+                <div class="ac-head">
+                    <h2>${AUDIT_VERDICTS[item.verdict]?.header || 'The engine refused this'}: step ${item.failedStepNumber ?? '?'} of ${item.totalSteps}</h2>
+                    <button type="button" class="ac-button" onclick="jumpAuditSimulatorToFail()">Go to this step <span class="audit-key">J</span></button>
                 </div>
-                <div class="audit-fail-steptext">
-                    "${window.escapeHtml(item.writtenText || item.comboTitle)}"
-                </div>
-                <div class="audit-fail-err">
-                    <strong>Rejection Cause:</strong> ${window.escapeHtml(item.engineError || 'Step action not permitted under OCGCore game state.')}
-                </div>
-                ${item.fieldSnapshot ? `
-                <div class="audit-fail-snapshot" style="display:flex; flex-wrap:wrap; gap:0.4rem; margin-top:0.6rem; font-size:0.75rem;">
-                    <span style="background:rgba(239,68,68,0.18); border:1px solid rgba(239,68,68,0.35); padding:0.2rem 0.55rem; border-radius:5px; color:#fca5a5; font-weight:600;">
-                        <i class="fas fa-dragon" style="margin-right:0.25rem;"></i>Field Monsters: ${(item.fieldSnapshot.monsters || []).length}
-                        ${(item.fieldSnapshot.monsters || []).length > 0 ? `(${(item.fieldSnapshot.monsters || []).map(m => m.zone.replace('zone-', '').toUpperCase()).join(', ')})` : ''}
-                    </span>
-                    <span style="background:rgba(59,130,246,0.18); border:1px solid rgba(59,130,246,0.35); padding:0.2rem 0.55rem; border-radius:5px; color:#93c5fd; font-weight:600;">
-                        <i class="fas fa-magic" style="margin-right:0.25rem;"></i>Field Spells: ${(item.fieldSnapshot.spells || []).length}
-                    </span>
-                    <button type="button" class="tab-btn" style="padding:0.2rem 0.55rem; font-size:0.75rem; background:rgba(168,85,247,0.18); border:1px solid rgba(168,85,247,0.35); color:#d8b4fe; font-weight:600; cursor:pointer;" onclick="showAuditPile('hand')" title="Click to inspect cards in Hand">
-                        <i class="fas fa-hand-holding" style="margin-right:0.25rem;"></i>In Hand: ${(item.fieldSnapshot.hand || []).length}
-                    </button>
-                    <button type="button" class="tab-btn" style="padding:0.2rem 0.55rem; font-size:0.75rem; background:rgba(100,116,139,0.25); border:1px solid rgba(148,163,184,0.35); color:#cbd5e1; font-weight:600; cursor:pointer;" onclick="showAuditPile('gy')" title="Click to inspect cards in Graveyard">
-                        <i class="fas fa-skull" style="margin-right:0.25rem;"></i>In GY: ${(item.fieldSnapshot.gy || []).length}
-                    </button>
-                    <button type="button" class="tab-btn" style="padding:0.2rem 0.55rem; font-size:0.75rem; background:rgba(192,132,252,0.18); border:1px solid rgba(192,132,252,0.35); color:#e9d5ff; font-weight:600; cursor:pointer;" onclick="showAuditPile('extra')" title="Click to inspect cards in Extra Deck">
-                        <i class="fas fa-layer-group" style="margin-right:0.25rem;"></i>Extra Deck: ${(item.fieldSnapshot.extra || []).length}
-                    </button>
-                    ${(item.fieldSnapshot.banish || []).length > 0 ? `
-                    <button type="button" class="tab-btn" style="padding:0.2rem 0.55rem; font-size:0.75rem; background:rgba(249,115,22,0.18); border:1px solid rgba(249,115,22,0.35); color:#fdba74; font-weight:600; cursor:pointer;" onclick="showAuditPile('banish')" title="Click to inspect Banished cards">
-                        <i class="fas fa-fire" style="margin-right:0.25rem;"></i>Banished: ${(item.fieldSnapshot.banish || []).length}
-                    </button>` : ''}
-                </div>` : ''}
-            </div>
+                <p class="ad-quote">“${esc(item.writtenText || item.comboTitle)}”</p>
+                <p>${esc(item.engineError || 'The game rules don’t allow this step here.')}</p>
+                ${snapshot}
+            </section>
+            <div class="audit-sim"><div id="audit-sim-mount"></div></div>
+            <p class="ac-faint">The board shows the duel right before the step that failed. Pick a step in the list to go there.</p>`;
 
-            <div class="audit-sim-wrap">
-                <div id="audit-sim-mount"></div>
-            </div>
-            <div class="audit-sim-hint">
-                <i class="fas fa-info-circle"></i> Board shows duel state before failed step. Click any step in the timeline on the right to jump.
-            </div>
-        `;
-
-        // Pane 3: Diagnostics, Timeline, Triage Toolbar & Notes
         detailsPane.innerHTML = `
-            <div class="audit-insp-header">
-                <div>
-                    <div class="audit-insp-title">
-                        <span>${window.escapeHtml(item.archetype)}: ${window.escapeHtml(item.comboTitle)}</span>
-                        ${pageLink ? `<a class="pcs-admin-live-link" href="${window.escapeHtml(pageLink)}#combos" target="_blank" rel="noopener"><i class="fas fa-external-link-alt"></i>Live guide</a>` : ''}
-                        ${item.source === 'drafts' ? `<a class="pcs-admin-live-link" href="../dev/v2-draft-preview.html?arch=${encodeURIComponent(item.archetypeSlug)}&combo=${encodeURIComponent(item.comboKey)}" target="_blank" rel="noopener"><i class="fas fa-film"></i>Draft preview</a>` : ''}
-                    </div>
-                    <div style="font-size:0.78rem; color:#a3a3a3; margin-top:0.25rem;">
-                        Source: <span style="color:#e5e5e5;">${window.escapeHtml(item.sourceLabel || item.source)}</span> (${window.escapeHtml(item.file)}) · Step ${item.failedStepNumber ?? '?'}/${item.totalSteps}
-                    </div>
-                    ${item.legacy?.length ? `
-                    <div class="audit-legacy-line">
-                        ${auditLegacyPill(item)} Kept as archive. Forbidden in the TCG: ${window.escapeHtml(item.legacy.join(', '))}
-                    </div>` : ''}
+            <div>
+                <h2>${esc(item.archetype)}: ${esc(item.comboTitle)}</h2>
+                <p class="ac-faint">${esc(item.sourceLabel || item.source)}, ${esc(item.file)}</p>
+                ${item.legacy?.length ? `<p class="ac-soft">Legacy line, kept as an archive. Forbidden in the TCG: ${esc(item.legacy.join(', '))}.</p>` : ''}
+                <div class="ac-buttons" style="column-gap:20px">
+                    ${url ? `<a class="ac-link" href="${esc(url)}#combos" target="_blank" rel="noopener">Open the live guide</a>` : ''}
+                    ${item.source === 'drafts' ? `<a class="ac-link" href="../dev/v2-draft-preview.html?arch=${encodeURIComponent(item.archetypeSlug)}&combo=${encodeURIComponent(item.comboKey)}" target="_blank" rel="noopener">Open the draft</a>` : ''}
                 </div>
-
-                <div class="audit-insp-actions">
-                    <button class="btn-triage btn-triage-illegal${trStatus === 'illegal' ? ' is-selected' : ''}" onclick="setAuditTriageStatus('${item.id}', 'illegal')" title="Mark Truly Illegal (Hotkey: 1)">
-                        <i class="fas fa-ban"></i> Truly Illegal <span class="kbd-hint">1</span>
-                    </button>
-                    <button class="btn-triage btn-triage-fp${trStatus === 'false_positive' ? ' is-selected' : ''}" onclick="setAuditTriageStatus('${item.id}', 'false_positive')" title="Mark False Positive (Hotkey: 2)">
-                        <i class="fas fa-bug"></i> False Positive <span class="kbd-hint">2</span>
-                    </button>
-                    <button class="btn-triage btn-triage-resolved${trStatus === 'resolved' ? ' is-selected' : ''}" onclick="setAuditTriageStatus('${item.id}', 'resolved')" title="Mark Resolved (Hotkey: 3)">
-                        <i class="fas fa-check-circle"></i> Resolved <span class="kbd-hint">3</span>
-                    </button>
-                    ${trStatus ? `
-                    <button class="btn-triage" style="background:rgba(255,255,255,0.06); color:#a3a3a3; border:1px solid rgba(255,255,255,0.12);" onclick="setAuditTriageStatus('${item.id}', 'untriaged')">
-                        <i class="fas fa-undo"></i> Clear
-                    </button>` : ''}
+                <div class="ac-buttons audit-triage" role="group" aria-label="Your verdict">
+                    ${Object.entries(AUDIT_TRIAGE).filter(([key]) => key !== 'untriaged').map(([key, t]) => `<button type="button" class="ac-button" aria-pressed="${triage === key}" onclick="setAuditTriageStatus('${item.id}', '${key}')">${t.label} <span class="audit-key">${t.key}</span></button>`).join('')}
+                    ${triage === 'untriaged' ? '' : `<button type="button" class="ac-button" onclick="setAuditTriageStatus('${item.id}', 'untriaged')">Clear</button>`}
                 </div>
+                <div class="ad-decide" style="margin-top:8px">
+                    <input type="text" class="ac-input" id="audit-triage-notes-input" value="${esc(record.notes || '')}" placeholder="Notes, such as what the parser missed" aria-label="Notes">
+                    <button type="button" class="ac-button" onclick="saveAuditCurrentNotes()">Save</button>
+                </div>
+                ${record.updatedAt ? `<p class="ac-faint" style="margin-top:6px">Last changed ${shortDate(record.updatedAt)}</p>` : ''}
             </div>
-
             ${renderAuditReplayBox(item)}
+            <section class="audit-part" id="audit-offered"></section>
+            <section class="audit-part" id="audit-log"></section>
+            ${steps ? `<section class="audit-part"><h3>All ${auditSteps(item)} steps</h3><ul class="audit-steps">${steps}</ul></section>` : ''}`;
 
-            <!-- Diagnostics: Engine Log & Offered Actions -->
-            <div class="audit-diag-grid">
-                <div class="audit-diag-card">
-                    <div class="audit-diag-title">
-                        <i class="fas fa-hand-paper" style="color:#f59e0b;"></i> Legal Actions OCGCore Allowed <span id="audit-diag-offered-count">(${offeredCount})</span>
-                    </div>
-                    <div id="audit-diag-offered-actions"></div>
-                </div>
-
-                <div class="audit-diag-card">
-                    <div class="audit-diag-title" id="audit-diag-log-header">
-                        <i class="fas fa-terminal" style="color:#22c55e;"></i> Engine Execution Log
-                    </div>
-                    <ul class="audit-diag-list" id="audit-diag-engine-log" style="max-height:190px;"></ul>
-                </div>
-            </div>
-
-            <!-- Steps Breakdown Timeline -->
-            ${stepsHtml ? `
-            <div class="audit-steps-section">
-                <div class="audit-steps-header">
-                    <span>Full Combo Step Timeline (${steps.length} Steps)</span>
-                    <span style="font-size:0.72rem; color:#737373;">Click any step to inspect board state</span>
-                </div>
-                <div class="audit-steps-list" style="max-height:220px;">
-                    ${stepsHtml}
-                </div>
-            </div>` : ''}
-
-            <!-- Moderator Notes -->
-            <div style="background:rgba(0,0,0,0.25); border:1px solid rgba(255,255,255,0.08); border-radius:0.65rem; padding:0.75rem 0.9rem;">
-                <div style="font-size:0.78rem; font-weight:700; color:#a3a3a3; text-transform:uppercase; margin-bottom:0.35rem; display:flex; justify-content:space-between; align-items:center;">
-                    <span><i class="fas fa-sticky-note" style="margin-right:0.35rem;"></i>Moderator Notes & Resolution Details</span>
-                    ${triageRecord.updatedAt ? `<span style="font-size:0.7rem; color:#737373;">Last updated ${formatDate(triageRecord.updatedAt)}</span>` : ''}
-                </div>
-                <div style="display:flex; gap:0.5rem;">
-                    <input type="text" id="audit-triage-notes-input" class="modnotes-input" style="flex:1;" placeholder="Add details (e.g. 'False positive: Cost missed by parser', 'Illegal: Once per turn violated')" value="${window.escapeHtml(triageRecord.notes || '')}">
-                    <button class="tab-btn" onclick="saveAuditCurrentNotes()"><i class="fas fa-save"></i> Save</button>
-                </div>
-            </div>
-        `;
-
-        renderAuditOfferedActions(item, initialStep);
-        renderAuditEngineLog(item, initialStep);
+        renderAuditOfferedActions(item);
+        renderAuditEngineLog(item, failed);
         mountAuditSimulator(item);
     }
 
+    const auditSteps = item => item.totalSteps || (item.comboData?.steps || []).length || 1;
+
     function renderAuditEngineLog(item, activeStep = 1) {
-        const container = document.getElementById('audit-diag-engine-log');
-        const headerEl = document.getElementById('audit-diag-log-header');
+        const container = $('audit-log');
         if (!container || !item) return;
+        const total = auditSteps(item), failed = item.failedStepNumber || 1;
+        const stepMap = parseEngineLogByStep(item.log, total, failed, item.engineError);
+        const isAll = auditReport.logMode === 'all';
 
-        const totalSteps = item.totalSteps || (item.comboData?.steps || []).length || 1;
-        const failedStepNum = item.failedStepNumber || 1;
-        const stepMap = parseEngineLogByStep(item.log, totalSteps, failedStepNum, item.engineError);
-        const mode = auditReport.logMode || 'follow';
-
-        const stepText = item.comboData?.steps?.[activeStep - 1]?.text || `Step ${activeStep}`;
-        if (headerEl) {
-            headerEl.innerHTML = `
-                <div style="display:flex; justify-content:space-between; align-items:center; width:100%; gap:0.5rem; flex-wrap:wrap;">
-                    <span><i class="fas fa-terminal" style="color:#22c55e;"></i> Engine Log · Step ${activeStep}/${totalSteps}</span>
-                    <div style="display:flex; gap:0.25rem;">
-                        <button type="button" class="audit-diag-filter-btn${mode === 'follow' ? ' active' : ''}" onclick="setAuditLogMode('follow', ${activeStep})">Follow Step</button>
-                        <button type="button" class="audit-diag-filter-btn${mode === 'all' ? ' active' : ''}" onclick="setAuditLogMode('all', ${activeStep})">All (${(item.log || []).length})</button>
-                    </div>
-                </div>
-            `;
-        }
-
-        if (mode === 'follow') {
-            const events = stepMap[activeStep] || [];
-            if (events.length > 0) {
-                container.innerHTML = events.map(e => {
-                    let cls = 'is-current-step-log ';
-                    if (e.type === 'action') cls += 'is-step-action';
-                    else if (e.type === 'trigger') cls += 'is-trigger';
-                    else if (e.type === 'select') cls += 'is-select';
-                    else if (e.type === 'rejection') cls += 'is-rejection';
-                    return `<li class="${cls}"><span class="audit-step-tag">Step ${e.stepNum}</span>${window.escapeHtml(e.raw)}</li>`;
-                }).join('');
-            } else if (activeStep === failedStepNum) {
-                container.innerHTML = `<li class="is-rejection"><span class="audit-step-tag">Step ${activeStep}</span><i class="fas fa-times-circle" style="margin-right:0.3rem;"></i><strong>Engine Rejection:</strong> ${window.escapeHtml(item.engineError || 'Step rejected by OCGCore rules.')}</li>`;
-            } else if (activeStep > failedStepNum) {
-                container.innerHTML = `<li class="is-unreached"><span class="audit-step-tag">Step ${activeStep}</span><i class="fas fa-ban" style="margin-right:0.3rem;"></i>Step ${activeStep} was not reached by the engine (halted at Step ${failedStepNum}: "${window.escapeHtml(item.engineError || 'Action rejected')}").</li>`;
-            } else {
-                container.innerHTML = `<li class="is-step-action"><span class="audit-step-tag">Step ${activeStep}</span><i class="fas fa-check-circle" style="margin-right:0.3rem;"></i>Step action "${window.escapeHtml(stepText)}" legally verified / transit resolution.</li>`;
-            }
+        const line = (step, e, isCurrent) => `<li class="${e.isRefused ? 'is-refused' : isCurrent ? 'is-current' : ''}"${isCurrent ? ' data-current' : ''}><b>Step ${step}</b>${esc(e.raw)}</li>`;
+        let lines;
+        if (isAll) {
+            lines = Object.keys(stepMap).flatMap(s => stepMap[s].map(e => line(s, e, Number(s) === activeStep)));
+            if (!lines.length) lines = ['<li>The engine wrote nothing down before it stopped.</li>'];
+        } else if (stepMap[activeStep]?.length) {
+            lines = stepMap[activeStep].map(e => line(activeStep, e, false));
+        } else if (activeStep === failed) {
+            lines = [line(activeStep, { raw: 'Refused by the game rules.', isRefused: true }, false)];
         } else {
-            // Mode: 'all'
-            const allHtml = [];
-            for (let s = 1; s <= totalSteps; s++) {
-                const sEvents = stepMap[s] || [];
-                const isCurrent = (s === activeStep);
-                if (sEvents.length > 0) {
-                    sEvents.forEach(e => {
-                        let cls = isCurrent ? 'is-current-step-log ' : '';
-                        if (e.type === 'action') cls += 'is-step-action';
-                        else if (e.type === 'trigger') cls += 'is-trigger';
-                        else if (e.type === 'select') cls += 'is-select';
-                        else if (e.type === 'rejection') cls += 'is-rejection';
-                        allHtml.push(`<li class="${cls}" data-step="${s}"><span class="audit-step-tag">Step ${s}</span>${window.escapeHtml(e.raw)}</li>`);
-                    });
-                } else if (s === failedStepNum) {
-                    allHtml.push(`<li class="${isCurrent ? 'is-current-step-log ' : ''}is-rejection" data-step="${s}"><span class="audit-step-tag">Step ${s}</span><strong>Engine Rejection:</strong> ${window.escapeHtml(item.engineError || 'Step rejected')}</li>`);
-                }
-            }
-            if (allHtml.length > 0) {
-                container.innerHTML = allHtml.join('');
-                setTimeout(() => {
-                    const curEl = container.querySelector('.is-current-step-log');
-                    if (curEl) curEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-                }, 50);
-            } else {
-                container.innerHTML = '<div style="font-size:0.78rem;color:#737373;padding:0.5rem 0;">No engine events logged prior to rejection.</div>';
-            }
+            lines = [line(activeStep, { raw: activeStep > failed ? `Not reached: the engine stopped at step ${failed}.` : 'Nothing written down for this step. The engine got past it.' }, false)];
         }
+        const mode = (key, label) => `<button type="button" aria-pressed="${isAll === (key === 'all')}" onclick="setAuditLogMode('${key}')">${label}</button>`;
+        container.innerHTML = `
+            <div class="ac-head"><h3>The engine’s log</h3><div class="ac-segment" role="group" aria-label="Lines">${mode('follow', `Step ${activeStep}`)}${mode('all', `All ${(item.log || []).length}`)}</div></div>
+            <ul class="audit-log">${lines.join('')}</ul>`;
+        if (isAll) showInside(container.querySelector('ul'), container.querySelector('[data-current]'));
     }
 
-    function renderAuditOfferedActions(item, activeStep = 1) {
-        const container = document.getElementById('audit-diag-offered-actions');
-        const countEl = document.getElementById('audit-diag-offered-count');
+    // Scrolls a list to one of its lines without moving the page
+    function showInside(list, el) {
+        if (!list || !el) return;
+        const top = el.getBoundingClientRect().top - list.getBoundingClientRect().top + list.scrollTop;
+        if (top < list.scrollTop || top + el.offsetHeight > list.scrollTop + list.clientHeight) list.scrollTop = top - list.clientHeight / 3;
+    }
+
+    function renderAuditOfferedActions(item) {
+        const container = $('audit-offered');
         if (!container || !item) return;
-
-        const offered = item.offeredActions;
-        const offeredCount = getOfferedCount(offered);
-        if (countEl) countEl.textContent = `(${offeredCount})`;
-
-        const chips = renderOfferedActionChips(offered);
-
-        if (chips.length > 0) {
-            container.innerHTML = `
-                ${activeStep !== item.failedStepNumber ? `<div style="font-size:0.72rem; color:#9ca3af; margin-bottom:0.35rem;"><i class="fas fa-info-circle"></i> Allowed actions at failure point (Step ${item.failedStepNumber ?? '?'}):</div>` : ''}
-                <div class="audit-offered-grid" style="max-height:190px; overflow-y:auto;">
-                    ${chips.join('')}
-                </div>
-            `;
-        } else {
-            const snap = item.fieldSnapshot;
-            let note = '';
-            if (snap) {
-                const monCount = (snap.monsters || []).length;
-                const handCount = (snap.hand || []).length;
-                const gyCount = (snap.gy || []).length;
-                note = ` (Field: ${monCount} monster${monCount !== 1 ? 's' : ''}, ${handCount} in hand, ${gyCount} in GY).`;
-            }
-            container.innerHTML = `<div style="font-size:0.78rem;color:#a3a3a3;padding:0.5rem 0;">No idle actions available${note} (engine awaiting trigger resolution, chain timing, or board locked).</div>`;
-        }
+        const actions = offeredActions(item.offeredActions);
+        container.innerHTML = `
+            <h3>What the engine allowed at step ${item.failedStepNumber ?? '?'}${actions.length ? ` <span class="ac-faint">${actions.length}</span>` : ''}</h3>
+            ${actions.length
+                ? `<ul class="is-chips">${actions.map(([kind, text]) => `<li class="ad-pill"><span><span class="ac-faint">${kind}</span> ${esc(text)}</span></li>`).join('')}</ul>`
+                : '<p class="ac-soft">Nothing on its own: it was waiting for an effect or a chain to resolve, or nothing could be played.</p>'}`;
     }
 
     function handleAuditSimStepChange(stepIdx, forceStepNum = null) {
         const item = getActiveAuditItem();
         if (!item) return;
-
-        const totalSteps = item.totalSteps || (item.comboData?.steps || []).length || 1;
-        const currentStepNum = forceStepNum !== null ? forceStepNum : (stepIdx === 0 ? 1 : Math.min(stepIdx, totalSteps));
-        auditReport.activeSimStep = currentStepNum;
-
-        // 1. Highlight Timeline
-        const stepItems = document.querySelectorAll('.audit-step-item');
-        stepItems.forEach((el, idx) => {
-            const sNum = idx + 1;
-            const isActive = (sNum === currentStepNum);
-            el.classList.toggle('is-active-step', isActive);
+        const step = forceStepNum !== null ? forceStepNum : (stepIdx === 0 ? 1 : Math.min(stepIdx, auditSteps(item)));
+        auditReport.activeSimStep = step;
+        document.querySelectorAll('.audit-step').forEach((el, i) => {
+            if (i + 1 === step) el.setAttribute('aria-current', 'step');
+            else el.removeAttribute('aria-current');
         });
-        const activeEl = document.querySelector('.audit-step-item.is-active-step');
-        if (activeEl) {
-            activeEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }
-
-        // 2. Update Engine Execution Log
-        renderAuditEngineLog(item, currentStepNum);
-
-        // 3. Update Offered Actions
-        renderAuditOfferedActions(item, currentStepNum);
+        showInside(document.querySelector('.audit-steps'), document.querySelector('.audit-step[aria-current]'));
+        renderAuditEngineLog(item, step);
     }
 
-    window.setAuditLogMode = function (mode, stepNum) {
+    window.setAuditLogMode = function (mode) {
         auditReport.logMode = mode;
-        const item = getActiveAuditItem();
-        if (item) {
-            const currentStep = stepNum || auditReport.activeSimStep || 1;
-            renderAuditEngineLog(item, currentStep);
-        }
+        renderAuditEngineLog(getActiveAuditItem(), auditReport.activeSimStep || 1);
     };
 
     function mountAuditSimulator(item) {
-        const mount = document.getElementById('audit-sim-mount');
+        const mount = $('audit-sim-mount');
         if (!mount || !item.comboData) return;
 
         if (auditReport.simulatorInstance) {
@@ -1759,7 +1240,7 @@
                 }
             });
 
-            // Automatically position the board right before the failure!
+            // Put the board right before the failure
             const target = Math.max(0, (item.failedStepNumber || 1) - 1);
             const sim = auditReport.simulatorInstance;
             sim.ready.then(() => setTimeout(() => {
@@ -1770,7 +1251,7 @@
             }, 120));
         } catch (e) {
             console.error('Failed to initialize DuelSimulator for audit', e);
-            mount.innerHTML = `<div class="empty-state"><i class="fas fa-exclamation-triangle"></i>Could not load DuelSimulator: ${window.escapeHtml(e.message)}</div>`;
+            mount.innerHTML = `<p class="ac-none ac-error">The board didn’t load: ${esc(e.message)}</p>`;
         }
     }
 
@@ -1786,99 +1267,63 @@
         const target = Math.max(0, (item.failedStepNumber || 1) - 1);
         auditReport.simulatorInstance.jumpToStep(target, item.fieldSnapshot);
         handleAuditSimStepChange(target, item.failedStepNumber || 1);
-        toast(`Board positioned at step ${target} (OCGCore state prior to failed step ${item.failedStepNumber})`);
+        say(`The board is at step ${target}, right before step ${item.failedStepNumber} failed.`);
     };
 
     window.showAuditPile = function (pileKey) {
-        if (!auditReport.simulatorInstance) return;
-        if (pileKey === 'gy') {
-            auditReport.simulatorInstance.showGraveyardContents();
-        } else if (pileKey === 'extra') {
-            auditReport.simulatorInstance.showExtraDeckContents();
-        } else if (pileKey === 'banish') {
-            auditReport.simulatorInstance.showBanishedContents();
-        } else if (pileKey === 'hand') {
-            auditReport.simulatorInstance.showHandContents();
-        }
+        const sim = auditReport.simulatorInstance;
+        if (!sim) return;
+        if (pileKey === 'gy') sim.showGraveyardContents();
+        else if (pileKey === 'extra') sim.showExtraDeckContents();
+        else if (pileKey === 'banish') sim.showBanishedContents();
+        else if (pileKey === 'hand') sim.showHandContents();
     };
+
+    const notesNow = id => $('audit-triage-notes-input')?.value.trim() ?? (auditReport.triage[id]?.notes || '');
 
     window.saveAuditCurrentNotes = function () {
         const item = getActiveAuditItem();
         if (!item) return;
-        const input = document.getElementById('audit-triage-notes-input');
-        const notes = input ? input.value.trim() : '';
-        const current = auditReport.triage[item.id] || { status: 'untriaged' };
-        saveTriageRecord(item.id, current.status || 'untriaged', notes);
-        toast('Notes saved.');
+        saveTriageRecord(item.id, triageOf(item.id), notesNow(item.id));
+        say('Notes saved.');
     };
 
     window.setAuditTriageStatus = function (itemId, status) {
-        const input = document.getElementById('audit-triage-notes-input');
-        const notes = input ? input.value.trim() : (auditReport.triage[itemId]?.notes || '');
-        saveTriageRecord(itemId, status, notes);
-        let msg = 'Triage cleared.';
-        if (status === 'illegal') msg = 'Marked as Truly Illegal.';
-        else if (status === 'false_positive') msg = 'Marked as False Positive / Parser issue.';
-        else if (status === 'resolved') msg = 'Marked as Resolved.';
-        toast(msg);
+        saveTriageRecord(itemId, status, notesNow(itemId));
+        say(AUDIT_TRIAGE[status].done || 'Verdict cleared.');
     };
 
-    window.filterAuditTriage = function (filter, btn) {
-        auditReport.filterTriage = filter;
-        auditReport.shownCount = 30;
-        document.querySelectorAll('.tab-btn[onclick*="filterAuditTriage"]').forEach(b => b.classList.toggle('active', b === btn));
-        renderAuditList();
-        renderAuditInspector();
-    };
-
-    window.filterAuditSource = function (source, btn) {
-        auditReport.filterSource = source;
-        if (!auditVerdictsApply(source) && auditReport.filterVerdict !== 'all') {
-            auditReport.filterVerdict = 'all';
-            document.querySelectorAll('.tab-btn[onclick*="filterAuditVerdict"]').forEach(b => {
-                b.classList.toggle('active', b.getAttribute('onclick')?.includes("'all'"));
-            });
-        }
-        const vg = document.getElementById('audit-verdict-filter-group');
-        if (vg) vg.style.display = auditVerdictsApply(source) ? 'flex' : 'none';
-        auditReport.shownCount = 30;
-        document.querySelectorAll('.tab-btn[onclick*="filterAuditSource"]').forEach(b => b.classList.toggle('active', b === btn));
-        renderAuditList();
-        renderAuditInspector();
-    };
-
-    window.filterAuditVerdict = function (verdict, btn) {
-        auditReport.filterVerdict = verdict;
-        if (verdict !== 'all' && auditReport.filterSource === 'curated') {
-            auditReport.filterSource = 'all';
-            document.querySelectorAll('.tab-btn[onclick*="filterAuditSource"]').forEach(b => {
-                b.classList.toggle('active', b.getAttribute('onclick')?.includes("'all'"));
-            });
-            const vg = document.getElementById('audit-verdict-filter-group');
-            if (vg) vg.style.display = 'flex';
-        }
-        auditReport.shownCount = 30;
-        document.querySelectorAll('.tab-btn[onclick*="filterAuditVerdict"]').forEach(b => b.classList.toggle('active', b === btn));
+    window.filterAudit = function (by, value) {
+        auditReport[by] = value;
+        if (by === 'source' && !auditVerdictsApply(value)) auditReport.verdict = 'all';
+        auditReport.shownCount = AUDIT_ROWS;
+        renderAuditTools();
+        document.querySelector(`[data-audit-filter="${by}"][aria-pressed="true"]`)?.focus({ preventScroll: true });
         renderAuditList();
         renderAuditInspector();
     };
 
     window.searchAuditReport = function (query) {
         auditReport.query = query.trim();
-        auditReport.shownCount = 30;
+        auditReport.shownCount = AUDIT_ROWS;
+        const before = auditReport.activeItemId;
         renderAuditList();
-        renderAuditInspector();
+        // Typing on doesn't restart the board of the same combo
+        if (before !== auditReport.activeItemId || !getFilteredAuditItems().length || $('audit-details-pane').hidden) renderAuditInspector();
     };
 
     window.selectAuditCombo = function (id) {
         if (auditReport.activeItemId === id) return;
         auditReport.activeItemId = id;
-        document.querySelectorAll('.audit-card').forEach(c => c.classList.toggle('is-active', c.id === `audit-card-${id}`));
+        document.querySelectorAll('.audit-card').forEach(c => {
+            if (c.id === `audit-card-${id}`) c.setAttribute('aria-current', 'true');
+            else c.removeAttribute('aria-current');
+        });
         renderAuditInspector();
     };
 
     window.showMoreAudit = function () {
-        auditReport.shownCount = (auditReport.shownCount || 30) + 30;
+        auditReport.shownCount += AUDIT_ROWS;
         renderAuditList();
     };
 
@@ -1887,98 +1332,56 @@
         if (_shortcutsInitialized) return;
         _shortcutsInitialized = true;
         window.addEventListener('keydown', (e) => {
-            if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
-            if (location.hash.slice(1) !== 'audit') return;
-
+            if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) return;
+            if (e.ctrlKey || e.metaKey || e.altKey || document.body.dataset.mode !== 'audit') return;
             const item = getActiveAuditItem();
-            if (!item) return;
+            if (!item || !getFilteredAuditItems().length) return;
 
-            if (e.key === '1') {
-                e.preventDefault();
-                window.setAuditTriageStatus(item.id, 'illegal');
-            } else if (e.key === '2') {
-                e.preventDefault();
-                window.setAuditTriageStatus(item.id, 'false_positive');
-            } else if (e.key === '3') {
-                e.preventDefault();
-                window.setAuditTriageStatus(item.id, 'resolved');
-            } else if (e.key === 'j' || e.key === 'J') {
-                e.preventDefault();
-                window.jumpAuditSimulatorToFail();
-            } else if (e.key === 'ArrowDown') {
-                e.preventDefault();
-                selectNextAuditCombo(1);
-            } else if (e.key === 'ArrowUp') {
-                e.preventDefault();
-                selectNextAuditCombo(-1);
-            }
+            const triage = Object.keys(AUDIT_TRIAGE).find(key => AUDIT_TRIAGE[key].key === e.key);
+            if (triage) window.setAuditTriageStatus(item.id, triage);
+            else if (e.key === 'j' || e.key === 'J') window.jumpAuditSimulatorToFail();
+            else if (e.key === 'ArrowDown') selectNextAuditCombo(1);
+            else if (e.key === 'ArrowUp') selectNextAuditCombo(-1);
+            else return;
+            e.preventDefault();
         });
     }
 
     function selectNextAuditCombo(delta) {
         const filtered = getFilteredAuditItems();
-        if (!filtered.length) return;
-        const curIdx = filtered.findIndex(it => it.id === auditReport.activeItemId);
-        let nextIdx = curIdx + delta;
-        if (nextIdx < 0) nextIdx = 0;
-        if (nextIdx >= filtered.length) nextIdx = filtered.length - 1;
-        const nextItem = filtered[nextIdx];
-        if (nextItem && nextItem.id !== auditReport.activeItemId) {
-            window.selectAuditCombo(nextItem.id);
-            const card = document.getElementById(`audit-card-${nextItem.id}`);
-            if (card) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-        }
+        const now = filtered.findIndex(it => it.id === auditReport.activeItemId);
+        const next = filtered[Math.min(filtered.length - 1, Math.max(0, now + delta))];
+        if (!next || next.id === auditReport.activeItemId) return;
+        window.selectAuditCombo(next.id);
+        $(`audit-card-${next.id}`)?.scrollIntoView({ block: 'nearest' });
     }
 
-    window.toggleModeBar = function (forceState) {
-        const bar = document.getElementById('admin-mode-bar');
-        if (!bar) return;
-        const collapsed = (typeof forceState === 'boolean')
-            ? (forceState ? bar.classList.add('is-collapsed') : bar.classList.remove('is-collapsed'), forceState)
-            : bar.classList.toggle('is-collapsed');
-        try {
-            localStorage.setItem('archetype_admin_sidebar_collapsed', collapsed ? '1' : '0');
-        } catch {}
-        setTimeout(() => {
+    // Hides the list, so the board and the details have the room; without an
+    // argument it switches
+    window.focusBoard = focusBoard;
+    function focusBoard(isFocused = !auditReport.isFocused) {
+        auditReport.isFocused = isFocused;
+        document.querySelector('.audit-layout')?.classList.toggle('is-focused', isFocused);
+        const button = $('audit-focus');
+        if (button) button.textContent = isFocused ? 'Show the list' : 'Hide the list';
+        requestAnimationFrame(() => {
             auditReport.simulatorInstance?.repositionCards();
             window.dispatchEvent(new Event('resize'));
-        }, 60);
-        setTimeout(() => {
-            auditReport.simulatorInstance?.repositionCards();
-        }, 240);
-    };
-
-    window.toggleAuditQueue = function () {
-        const layout = document.querySelector('.audit-layout');
-        const btn = document.getElementById('btn-toggle-audit-queue');
-        if (!layout) return;
-        const isCollapsed = layout.classList.toggle('queue-collapsed');
-        if (btn) {
-            btn.innerHTML = isCollapsed
-                ? '<i class="fas fa-compress-arrows-alt"></i> Restore Queue'
-                : '<i class="fas fa-expand-arrows-alt"></i> Maximize Display';
-        }
-        setTimeout(() => {
-            auditReport.simulatorInstance?.repositionCards();
-            window.dispatchEvent(new Event('resize'));
-        }, 60);
-        setTimeout(() => {
-            auditReport.simulatorInstance?.repositionCards();
-        }, 240);
-    };
+        });
+    }
 
     window.exportAuditTriage = function () {
         const records = auditReport.triage || {};
         const keys = Object.keys(records);
         if (!keys.length) {
-            toast('No triaged combos to export yet. Triage some combos first!');
+            say('There’s nothing to export yet: no combo has a verdict or notes.');
             return;
         }
         const exportData = {
             exportedAt: new Date().toISOString(),
             totalTriaged: keys.length,
             items: keys.map(id => {
-                const item = (auditReport.data?.items || []).find(it => it.id === id);
+                const item = auditItems().find(it => it.id === id);
                 return {
                     id,
                     status: records[id].status,
@@ -2003,44 +1406,37 @@
             document.body.removeChild(a);
             URL.revokeObjectURL(url);
         }, 200);
-        toast(`Exported ${keys.length} triaged items!`);
+        say(`Exported ${plural(keys.length, 'verdict')}.`);
     };
 
-    window.importAuditTriage = function (e) {
+    window.importAuditTriage = async function (e) {
         const file = e.target.files?.[0];
         if (!file) return;
-        const reader = new FileReader();
-        reader.onload = (evt) => {
-            try {
-                const data = JSON.parse(evt.target.result);
-                const items = data.items || (Array.isArray(data) ? data : []);
-                if (!items.length) {
-                    toast('No triage items found in JSON file.', true);
-                    return;
-                }
-                if (!auditReport.triage) auditReport.triage = {};
-                let imported = 0;
-                items.forEach(it => {
-                    if (it.id && (it.status || it.notes)) {
-                        auditReport.triage[it.id] = {
-                            status: it.status || 'untriaged',
-                            notes: it.notes || '',
-                            updatedAt: it.updatedAt || new Date().toISOString()
-                        };
-                        imported++;
-                    }
-                });
-                localStorage.setItem(AUDIT_TRIAGE_STORAGE_KEY, JSON.stringify(auditReport.triage));
-                updateAuditCounters();
-                renderAuditList();
-                renderAuditInspector();
-                toast(`Successfully imported ${imported} triaged items!`);
-            } catch (err) {
-                toast(`Failed to parse triage JSON: ${err.message}`, true);
+        try {
+            const data = JSON.parse(await file.text());
+            const items = (data.items || (Array.isArray(data) ? data : [])).filter(it => it.id && (it.status || it.notes));
+            if (!items.length) {
+                say('That file has no verdicts in it.', true);
+                return;
             }
-        };
-        reader.readAsText(file);
-        e.target.value = '';
+            items.forEach(it => {
+                auditReport.triage[it.id] = {
+                    status: it.status || 'untriaged',
+                    notes: it.notes || '',
+                    updatedAt: it.updatedAt || new Date().toISOString()
+                };
+            });
+            localStorage.setItem(AUDIT_TRIAGE_STORAGE_KEY, JSON.stringify(auditReport.triage));
+            updateAuditCounters();
+            renderAuditTools();
+            renderAuditList();
+            renderAuditInspector();
+            say(`Imported ${plural(items.length, 'verdict')}.`);
+        } catch (err) {
+            say(`That file couldn’t be read: ${err.message}`, true);
+        } finally {
+            e.target.value = '';
+        }
     };
 
     // ------------------------------------------------------------------
@@ -2063,7 +1459,6 @@
         'Warrior', 'Winged Beast', 'Wyrm', 'Zombie'];
     const GS_ATTRIBUTES = ['LIGHT', 'DARK', 'EARTH', 'WATER', 'FIRE', 'WIND', 'DIVINE'];
     const searcherState = { requested: false, candidates: [], listed: [], reviews: [], tableMissing: false, engine: new Map() };
-    const esc = s => window.escapeHtml(String(s == null ? '' : s));
 
     // "Adds a Level 4 or lower Warrior from the Deck." (same wording as find-generic-searchers.js)
     function gsDescribe(verb, target) {
@@ -2086,9 +1481,9 @@
 
     function gsArt(passcode, name) {
         const fallback = `https://images.ygoprodeck.com/images/cards_small/${passcode}.jpg`;
-        return `<img class="gs-art" src="${GCS_BASE}cards/${passcode}.png" data-fallback="${fallback}" alt="" loading="lazy"
-                     onerror="if (this.src !== this.dataset.fallback) this.src = this.dataset.fallback"
-                     data-name="${esc(name)}" onclick="gsShowCard(this.dataset.name, event)" title="Show ${esc(name)}">`;
+        return `<button type="button" class="ad-art" data-name="${esc(name)}" onclick="gsShowCard(this.dataset.name, event)" title="Show the card">
+                    <img src="${GCS_BASE}cards/${passcode}.png" data-fallback="${fallback}" alt="${esc(name)}" loading="lazy" onerror="if (this.src !== this.dataset.fallback) this.src = this.dataset.fallback">
+                </button>`;
     }
 
     window.gsShowCard = function (name, e) {
@@ -2102,10 +1497,12 @@
         return `${esc(text.slice(0, at))}<mark>${esc(sentence)}</mark>${esc(text.slice(at + sentence.length))}`;
     }
 
+    const failTabs = (group, error) => TABS.forEach(tab => {
+        $(`tab-${group}-${tab}`).innerHTML = `<p class="ac-none ac-error">This didn’t load: ${esc(error.message)}</p>`;
+    });
+
     async function loadSearchers() {
         searcherState.requested = true;
-        const pending = document.getElementById('tab-searchers-pending');
-        if (pending) pending.innerHTML = '<div class="empty-state"><i class="fas fa-spinner fa-spin"></i>Loading candidates…</div>';
         try {
             const optional = url => fetch(url, { cache: 'no-cache' }).then(r => (r.ok ? r.json() : null)).catch(() => null);
             const [candRes, listRes, reach] = await Promise.all([
@@ -2119,7 +1516,7 @@
             searcherState.engine = new Map(((reach && reach.searchers) || []).map(x => [Number(x.passcode), x]));
         } catch (error) {
             searcherState.requested = false;
-            if (pending) pending.innerHTML = `<div class="empty-state"><i class="fas fa-exclamation-triangle"></i>Couldn't load the candidates (${esc(error.message)}).</div>`;
+            failTabs('searchers', error);
             return;
         }
         await loadSearcherReviews();
@@ -2133,7 +1530,7 @@
         if (error) {
             searcherState.reviews = [];
             searcherState.tableMissing = ['PGRST205', '42P01'].includes(error.code) || /does not exist|Could not find/i.test(error.message || '');
-            if (!searcherState.tableMissing) toast(`Couldn't read the decisions: ${error.message}`, true);
+            if (!searcherState.tableMissing) say(`The decisions didn’t load: ${error.message}`, true);
             return;
         }
         searcherState.tableMissing = false;
@@ -2142,9 +1539,7 @@
 
     // One editable field of the target rule
     function gsSelect(id, label, options, value, extra = '') {
-        return `<label class="gs-field">${label}
-                    <select id="${id}" ${extra}>${options.map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(value) ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>
-                </label>`;
+        return `<label class="ad-field">${label}<select id="${id}" ${extra}>${options.map(([v, t]) => `<option value="${esc(v)}"${String(v) === String(value) ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select></label>`;
     }
 
     function gsRuleEditor(c) {
@@ -2154,19 +1549,19 @@
         const levelMode = t.levelMax !== undefined ? 'max' : t.levelMin !== undefined ? 'min' : t.level !== undefined ? 'eq' : '';
         const levelValue = t.levelMax ?? t.levelMin ?? t.level ?? '';
         return `
-            <div class="gs-rule">
-                ${gsSelect(`gs-${pc}-verb`, 'It', [['add', 'Adds'], ['summon', 'Special Summons']], c.verb, oninput)}
-                ${gsSelect(`gs-${pc}-kind`, 'Fetches', [['monster', 'a monster'], ['field', 'a Field Spell']], t.spell ? 'field' : 'monster', oninput)}
-                ${gsSelect(`gs-${pc}-race`, 'Type', [['', 'Any']].concat(GS_TYPES.map(x => [x, x])), t.race || '', oninput)}
-                ${gsSelect(`gs-${pc}-attribute`, 'Attribute', [['', 'Any']].concat(GS_ATTRIBUTES.map(x => [x, x])), t.attribute || '', oninput)}
-                ${gsSelect(`gs-${pc}-levelmode`, 'Level', [['', 'Any'], ['eq', 'Exactly'], ['max', 'Or lower'], ['min', 'Or higher']], levelMode, oninput)}
-                <label class="gs-field">&nbsp;<input type="number" min="1" max="12" id="gs-${pc}-level" value="${esc(levelValue)}" ${oninput} aria-label="Level"></label>
-                ${gsSelect(`gs-${pc}-frame`, 'Frame', [['', 'Any'], ['Normal', 'Normal Monster'], ['Ritual', 'Ritual Monster']], t.frame || '', oninput)}
-                ${gsSelect(`gs-${pc}-cost`, 'Cost', [['', 'None'], ['monster', 'Another monster in hand']], c.cost || '', oninput)}
-                <label class="gs-field gs-field-note">Note for the card browser
-                    <input type="text" id="gs-${pc}-note" value="${esc(c.note || '')}" data-auto="true" oninput="this.dataset.auto = 'false'">
-                </label>
-                <div class="gs-preview" id="gs-${pc}-preview">Saves as: <b>${esc(gsDescribe(c.verb, c.target))}</b></div>
+            <div class="ad-editor">
+                <div class="ad-fields">
+                    ${gsSelect(`gs-${pc}-verb`, 'It', [['add', 'Adds'], ['summon', 'Special Summons']], c.verb, oninput)}
+                    ${gsSelect(`gs-${pc}-kind`, 'Fetches', [['monster', 'a monster'], ['field', 'a Field Spell']], t.spell ? 'field' : 'monster', oninput)}
+                    ${gsSelect(`gs-${pc}-race`, 'Type', [['', 'Any']].concat(GS_TYPES.map(x => [x, x])), t.race || '', oninput)}
+                    ${gsSelect(`gs-${pc}-attribute`, 'Attribute', [['', 'Any']].concat(GS_ATTRIBUTES.map(x => [x, x])), t.attribute || '', oninput)}
+                    ${gsSelect(`gs-${pc}-levelmode`, 'Level', [['', 'Any'], ['eq', 'Exactly'], ['max', 'Or lower'], ['min', 'Or higher']], levelMode, oninput)}
+                    <label class="ad-field">Number<input type="number" min="1" max="12" id="gs-${pc}-level" value="${esc(levelValue)}" ${oninput}></label>
+                    ${gsSelect(`gs-${pc}-frame`, 'Frame', [['', 'Any'], ['Normal', 'Normal Monster'], ['Ritual', 'Ritual Monster']], t.frame || '', oninput)}
+                    ${gsSelect(`gs-${pc}-cost`, 'Cost', [['', 'None'], ['monster', 'Another monster in hand']], c.cost || '', oninput)}
+                    <label class="ad-field is-wide">Note for the card browser<input type="text" id="gs-${pc}-note" value="${esc(c.note || '')}" data-auto="true" oninput="this.dataset.auto = 'false'"></label>
+                </div>
+                <p class="ad-result" id="gs-${pc}-preview">Saves as: <strong>${esc(gsDescribe(c.verb, c.target))}</strong></p>
             </div>`;
     }
 
@@ -2199,7 +1594,7 @@
         const preview = document.getElementById(`gs-${pc}-preview`);
         const note = document.getElementById(`gs-${pc}-note`);
         if (rule && note && note.dataset.auto === 'true') note.value = gsDescribe(rule.verb, rule.target);
-        if (preview) preview.innerHTML = error ? `<span style="color:#f87171;">${esc(error)}</span>` : `Saves as: <b>${esc(gsDescribe(rule.verb, rule.target))}</b>`;
+        if (preview) preview.innerHTML = error ? `<span class="ac-error">${esc(error)}</span>` : `Saves as: <strong>${esc(gsDescribe(rule.verb, rule.target))}</strong>`;
     };
 
     // What a route needs first, in words: "with Harpie Lady or Harpie Dancer in hand"
@@ -2219,27 +1614,26 @@
     // starter (with the gain and what it needs), and where it reaches one only mid-combo
     function gsEngineHtml(c) {
         const probed = searcherState.engine.get(Number(c.passcode));
-        if (!probed) {
-            return `<div class="gs-engine gs-engine-none"><i class="fas fa-microchip"></i> Not checked in the game engine yet: the weekly run does it.</div>`;
-        }
+        if (!probed) return '<p class="ad-engine">Not checked in the game engine yet: the weekly run does it.</p>';
         const fetchIn = probed.fetchesIn || 0;
         const decks = probed.decks || [];
         const opens = decks.filter(d => (d.reaches || []).length);
         const later = decks.filter(d => !(d.reaches || []).length && (d.later || []).length);
+        const tried = `${plural(probed.probed, 'test deck')} tried`;
         const head = fetchIn
-            ? `Fetches in <strong>${fetchIn}</strong> of ${probed.probed} test deck${probed.probed === 1 ? '' : 's'} tried · opens a starter in <strong>${opens.length}</strong>`
-            : `Found no turn-one way to fetch anything in the ${probed.probed} test deck${probed.probed === 1 ? '' : 's'} tried`;
+            ? `fetches something in <strong>${fetchIn}</strong> of the ${tried}, and opens a starter in <strong>${opens.length}</strong>.`
+            : `no way to fetch anything on turn one in the ${tried}.`;
         const row = d => {
             const needs = gsNeedsText(d.needs);
-            const reach = d.reaches.slice(0, 3).join(', ') + (d.reaches.length > 3 ? ` +${d.reaches.length - 3}` : '');
-            return `<li><b>${esc(d.archetype || d.file)}</b> <span class="gs-up">${d.uplift > 0 ? '+' : ''}${esc(d.uplift)} pts</span> · ${esc(reach)}${needs ? ` · <span class="gs-needs">${esc(needs)}</span>` : ''}</li>`;
+            const reach = d.reaches.slice(0, 3).join(', ') + (d.reaches.length > 3 ? ` and ${d.reaches.length - 3} more` : '');
+            return `<li><strong>${esc(d.archetype || d.file)}</strong> <span class="is-live">${d.uplift > 0 ? '+' : ''}${esc(d.uplift)} points</span>, finds ${esc(reach)}${needs ? ` <span class="ac-faint">${esc(needs)}</span>` : ''}</li>`;
         };
         const laterText = later.slice(0, 4).map(d => `${d.archetype || d.file} (${(d.later[0].reaches || []).slice(0, 2).join(', ')}, ${gsNeedsText([d.later[0]])})`).join('; ');
         return `
-            <div class="gs-engine">
-                <div class="gs-engine-head"><i class="fas fa-microchip"></i> Engine check: ${head}</div>
-                ${opens.length ? `<ul class="gs-engine-decks">${opens.slice(0, 6).map(row).join('')}</ul>${opens.length > 6 ? `<div class="gs-engine-more">and ${opens.length - 6} more test decks</div>` : ''}` : ''}
-                ${later.length ? `<div class="gs-engine-more">Only mid-combo in ${later.length}: ${esc(laterText)}${later.length > 4 ? ' …' : ''}</div>` : ''}
+            <div class="ad-engine">
+                <p>In the game engine: ${head}</p>
+                ${opens.length ? `<ul>${opens.slice(0, 6).map(row).join('')}</ul>${opens.length > 6 ? `<p class="ac-faint">And ${plural(opens.length - 6, 'more test deck', 'more test decks')}.</p>` : ''}` : ''}
+                ${later.length ? `<p class="ac-faint">Only later in a combo in ${later.length}: ${esc(laterText)}${later.length > 4 ? ' …' : ''}</p>` : ''}
             </div>`;
     }
 
@@ -2249,43 +1643,47 @@
 
     function gsCandidateCard(c) {
         const reach = c.reaches
-            ? `By its rule: reaches a starter in <strong>${c.reaches}</strong> test deck${c.reaches === 1 ? '' : 's'}: ${esc(c.reachesIn.slice(0, 4).join(', '))}${c.reaches > 4 ? ` and ${c.reaches - 4} more` : ''}`
-            : 'By its rule: reaches no starter in any test deck yet';
+            ? `By its rule it reaches a starter in <strong>${plural(c.reaches, 'test deck')}</strong>: ${esc(c.reachesIn.slice(0, 4).join(', '))}${c.reaches > 4 ? ` and ${c.reaches - 4} more` : ''}`
+            : 'By its rule it reaches no starter in any test deck yet';
         const disabled = searcherState.tableMissing ? ' disabled title="Run scripts/sql/013_generic_searcher_reviews.sql first"' : '';
         return `
-            <div class="combo-admin-card" id="gs-card-${c.passcode}">
-                <div class="gs-card-top">
+            <article class="ac-panel ad-item" id="gs-card-${c.passcode}">
+                <div class="ad-card-top">
                     ${gsArt(c.passcode, c.name)}
-                    <div class="combo-admin-meta">
-                        <div class="combo-admin-title">${esc(c.name)}</div>
-                        <div class="gs-reach">${reach} · fits ${c.fits}</div>
-                        <div class="gs-text">${gsHighlight(c.text || '', c.sentence || '')}</div>
+                    <div class="ad-card-lines">
+                        <h2>${esc(c.name)}</h2>
+                        <p>${reach}. It fits ${c.fits}.</p>
+                        <p class="ad-card-text">${gsHighlight(c.text || '', c.sentence || '')}</p>
                     </div>
                 </div>
                 ${gsEngineHtml(c)}
                 ${gsRuleEditor(c)}
-                <div class="action-row">
-                    <button class="btn-approve" onclick="gsDecide(${c.passcode}, 'approved')"${disabled}><i class="fas fa-check"></i> Approve</button>
-                    <button class="btn-reject" onclick="gsDecide(${c.passcode}, 'rejected')"${disabled}><i class="fas fa-times"></i> Reject</button>
+                <div class="ac-buttons">
+                    <button type="button" class="ac-button is-primary" onclick="gsDecide(${c.passcode}, 'approved')"${disabled}>Approve</button>
+                    <button type="button" class="ac-button" onclick="gsDecide(${c.passcode}, 'rejected')"${disabled}>Reject</button>
                 </div>
-            </div>`;
+            </article>`;
     }
 
     // A decided or listed card: art, name, its rule and where it stands
     function gsDecidedCard({ passcode, name, rule, status, actions }) {
         return `
-            <div class="combo-admin-card" id="gs-card-${passcode}">
-                <div class="gs-card-top">
+            <article class="ac-panel ad-item" id="gs-card-${passcode}">
+                <div class="ad-card-top">
                     ${passcode ? gsArt(passcode, name) : ''}
-                    <div class="combo-admin-meta">
-                        <div class="combo-admin-title">${esc(name)}</div>
-                        ${rule ? `<div class="gs-reach">${esc(rule.note || gsDescribe(rule.verb, rule.target))}</div>` : ''}
-                        <div class="gs-reach">${status}</div>
+                    <div class="ad-card-lines">
+                        <h2>${esc(name)}</h2>
+                        ${rule ? `<p>${esc(rule.note || gsDescribe(rule.verb, rule.target))}</p>` : ''}
+                        <p>${status}</p>
                     </div>
                 </div>
-                ${actions ? `<div class="action-row">${actions}</div>` : ''}
-            </div>`;
+                <div class="ac-buttons">${actions}</div>
+            </article>`;
     }
+
+    // The table of a review queue isn't there yet
+    const noTable = (file, verbs) => `<p class="ad-notice is-warn" style="margin-top:0">The decisions table doesn’t exist yet. Run <code>scripts/sql/${file}</code> once in the Supabase SQL editor. Until then you can look through the cards, but not ${verbs} them.</p>`;
+    const undoButton = (action, label = 'Move back to pending') => `<button type="button" class="ac-button" onclick="${action}">${label}</button>`;
 
     function renderSearchers() {
         const { candidates, listed, reviews, tableMissing } = searcherState;
@@ -2297,28 +1695,20 @@
         const conditionalOpens = conditional.filter(gsOpensSomewhere)
             .sort((a, b) => gsDecksOf(b).filter(d => d.reaches.length).length - gsDecksOf(a).filter(d => d.reaches.length).length);
         const conditionalRest = conditional.filter(c => !gsOpensSomewhere(c));
-        const notice = tableMissing
-            ? `<div class="gs-notice"><i class="fas fa-database" style="margin-right:0.4rem;"></i>The decisions table doesn't exist yet. Run <code>scripts/sql/013_generic_searcher_reviews.sql</code> once in the Supabase SQL editor; until then you can look through the candidates but not approve or reject them.</div>`
-            : '';
-        const intro = `<p class="gs-intro">Spells that fetch a card by Type, Attribute, Level or kind, found in the card database every week. Check that the rule matches the highlighted text, correct it if needed, then approve: the next weekly run adds it to the card browser's "Generic searchers" strip and scores it in every test deck.</p>
-            <p class="gs-intro">Every candidate is also played out in the game engine (ocgcore) against each test deck, from a turn-one hand, with its real costs, conditions and targets. Where the engine has tried a searcher, what it found decides which decks it fits and what each opening needs (a card to pay with or reveal, a monster to Normal Summon first): the rule then only names it, and finds the cards it can fetch outside the test decks.</p>`;
+        const notice = tableMissing ? noTable('013_generic_searcher_reviews.sql', 'approve or reject') : '';
 
-        const pendingEl = document.getElementById('tab-searchers-pending');
-        if (pendingEl) {
-            pendingEl.innerHTML = notice + intro + (pending.length ? `
-                ${plain.map(gsCandidateCard).join('') || '<div class="empty-state"><i class="fas fa-inbox"></i>No clean candidates</div>'}
-                ${conditionalOpens.length ? `
-                <details class="gs-group" open>
-                    <summary>${conditionalOpens.length} with a condition or cost that the engine found an opening for <span>· see what each needs</span></summary>
-                    ${conditionalOpens.map(gsCandidateCard).join('')}
-                </details>` : ''}
-                ${conditionalRest.length ? `
-                <details class="gs-group">
-                    <summary>${conditionalRest.length} with a condition, cost or limit, and no opening with a starter in any test deck <span>· likely rejects</span></summary>
-                    ${conditionalRest.map(gsCandidateCard).join('')}
-                </details>` : ''}`
-                : '<div class="empty-state"><i class="fas fa-inbox"></i>No pending candidates</div>');
-        }
+        $('tab-searchers-pending').innerHTML = notice + (pending.length ? `
+            ${plain.map(gsCandidateCard).join('') || '<p class="ac-soft">Every candidate that’s left has a condition, cost or limit.</p>'}
+            ${conditionalOpens.length ? `
+            <details class="ad-group" open>
+                <summary>${conditionalOpens.length} with a condition or cost that the engine found an opening for</summary>
+                <div class="ad-list">${conditionalOpens.map(gsCandidateCard).join('')}</div>
+            </details>` : ''}
+            ${conditionalRest.length ? `
+            <details class="ad-group">
+                <summary>${conditionalRest.length} with a condition, cost or limit, and no opening with a starter in any test deck <span>(likely rejects)</span></summary>
+                <div class="ad-list">${conditionalRest.map(gsCandidateCard).join('')}</div>
+            </details>` : ''}` : nothing('Nothing is waiting here.'));
 
         // Approved: on the list now, or approved and waiting for the weekly run
         const approvedReviews = reviews.filter(r => r.status === 'approved');
@@ -2328,33 +1718,28 @@
             const review = reviewed.get(Number(s.passcode));
             if (review && review.status === 'rejected') return null; // shown under Rejected until the weekly run removes it
             const actions = review
-                ? `<button class="btn-unapprove" onclick="gsUndo(${s.passcode})"><i class="fas fa-undo"></i> Move back to pending</button>`
-                : `<button class="btn-reject" data-name="${esc(s.name)}" onclick="gsRemoveListed(${s.passcode}, this.dataset.name)"${tableMissing ? ' disabled' : ''}><i class="fas fa-times"></i> Take off the list</button>`;
-            return gsDecidedCard({ passcode: s.passcode, name: s.name, rule: s, status: '<span class="gs-live"><i class="fas fa-check-circle"></i> On the site</span>', actions });
+                ? undoButton(`gsUndo(${s.passcode})`)
+                : `<button type="button" class="ac-button" data-name="${esc(s.name)}" onclick="gsRemoveListed(${s.passcode}, this.dataset.name)"${tableMissing ? ' disabled' : ''}>Take off the list</button>`;
+            return gsDecidedCard({ passcode: s.passcode, name: s.name, rule: s, status: '<span class="is-live">On the site</span>', actions });
         }).filter(Boolean).concat(approvedReviews
             .filter(r => !listedCodes.has(Number(r.passcode)) && !listedNames.has(r.cardname))
             .map(r => gsDecidedCard({
                 passcode: r.passcode, name: r.cardname, rule: r.rule,
-                status: '<span class="gs-waiting"><i class="fas fa-clock"></i> Added on the next weekly run</span>',
-                actions: `<button class="btn-unapprove" onclick="gsUndo(${r.passcode})"><i class="fas fa-undo"></i> Move back to pending</button>`
+                status: '<span class="is-waiting">Added on the next weekly run</span>',
+                actions: undoButton(`gsUndo(${r.passcode})`)
             })));
-        const approvedEl = document.getElementById('tab-searchers-approved');
-        if (approvedEl) approvedEl.innerHTML = approvedCards.join('') || '<div class="empty-state"><i class="fas fa-inbox"></i>Nothing approved yet</div>';
+        $('tab-searchers-approved').innerHTML = approvedCards.join('') || nothing('Nothing approved yet.');
 
-        const rejectedEl = document.getElementById('tab-searchers-rejected');
         const rejected = reviews.filter(r => r.status === 'rejected');
-        if (rejectedEl) {
-            rejectedEl.innerHTML = rejected.map(r => gsDecidedCard({
-                passcode: r.passcode, name: r.cardname, rule: null,
-                status: listedCodes.has(Number(r.passcode)) || listedNames.has(r.cardname)
-                    ? '<span class="gs-waiting"><i class="fas fa-clock"></i> Taken off the list on the next weekly run</span>'
-                    : 'Won\'t be suggested again',
-                actions: `<button class="btn-unapprove" onclick="gsUndo(${r.passcode})"><i class="fas fa-undo"></i> Move back to pending</button>`
-            })).join('') || '<div class="empty-state"><i class="fas fa-inbox"></i>Nothing rejected</div>';
-        }
+        $('tab-searchers-rejected').innerHTML = rejected.map(r => gsDecidedCard({
+            passcode: r.passcode, name: r.cardname, rule: null,
+            status: listedCodes.has(Number(r.passcode)) || listedNames.has(r.cardname)
+                ? '<span class="is-waiting">Taken off the list on the next weekly run</span>'
+                : 'Won’t be suggested again',
+            actions: undoButton(`gsUndo(${r.passcode})`)
+        })).join('') || nothing('Nothing rejected yet.');
 
-        const countEl = document.getElementById('pending-count-searchers');
-        if (countEl) countEl.textContent = pending.length ? `(${pending.length})` : '';
+        setTabCounts('searchers', [pending.length, approvedCards.length, rejected.length]);
         setModeCount('searchers', plain.length, plain.length ? `${plain.length} clean candidate${plain.length === 1 ? '' : 's'} to review (${conditional.length} more to check)` : '');
     }
 
@@ -2369,16 +1754,16 @@
         let rule = null;
         if (status === 'approved') {
             const read = gsReadRule(passcode);
-            if (read.error) { toast(read.error, true); return; }
+            if (read.error) { say(read.error, true); return; }
             rule = read.rule;
         }
         try {
             await gsSave({ passcode: c.passcode, cardname: c.name, status, rule });
             await loadSearcherReviews();
             renderSearchers();
-            toast(status === 'approved' ? `Approved ${c.name}: it joins the card browser after the next weekly run.` : `Rejected ${c.name}: it won't be suggested again.`);
+            say(status === 'approved' ? `Approved ${c.name}: it joins the card browser after the next weekly run.` : `Rejected ${c.name}: it won't be suggested again.`);
         } catch (error) {
-            toast(`Couldn't save: ${error.message}`, true);
+            say(`That wasn’t saved: ${error.message}`, true);
         }
     };
 
@@ -2388,18 +1773,18 @@
             await gsSave({ passcode, cardname: name, status: 'rejected', rule: null });
             await loadSearcherReviews();
             renderSearchers();
-            toast(`${name} comes off the list on the next weekly run.`);
+            say(`${name} comes off the list on the next weekly run.`);
         } catch (error) {
-            toast(`Couldn't save: ${error.message}`, true);
+            say(`That wasn’t saved: ${error.message}`, true);
         }
     };
 
     window.gsUndo = async function (passcode) {
         const { error } = await client().from(GS_TABLE).delete().eq('passcode', passcode);
-        if (error) { toast(`Couldn't undo: ${error.message}`, true); return; }
+        if (error) { say(`That wasn’t undone: ${error.message}`, true); return; }
         await loadSearcherReviews();
         renderSearchers();
-        toast('Moved back to pending.');
+        say('Moved back to pending.');
     };
 
     // ------------------------------------------------------------------
@@ -2448,8 +1833,6 @@
 
     async function loadCounters() {
         counterState.requested = true;
-        const pending = document.getElementById('tab-counters-pending');
-        if (pending) pending.innerHTML = '<div class="empty-state"><i class="fas fa-spinner fa-spin"></i>Loading candidates…</div>';
         try {
             const get = async file => {
                 const res = await fetch(SDC_DIR + file, { cache: 'no-cache' });
@@ -2462,7 +1845,7 @@
             counterState.ignore = rules.ignore || {};
         } catch (error) {
             counterState.requested = false;
-            if (pending) pending.innerHTML = `<div class="empty-state"><i class="fas fa-exclamation-triangle"></i>Couldn't load the Side Deck counters (${esc(error.message)}).</div>`;
+            failTabs('counters', error);
             return;
         }
         await loadCounterReviews();
@@ -2476,7 +1859,7 @@
         if (error) {
             counterState.reviews = [];
             counterState.tableMissing = ['PGRST205', '42P01'].includes(error.code) || /does not exist|Could not find/i.test(error.message || '');
-            if (!counterState.tableMissing) toast(`Couldn't read the decisions: ${error.message}`, true);
+            if (!counterState.tableMissing) say(`The decisions didn’t load: ${error.message}`, true);
             return;
         }
         counterState.tableMissing = false;
@@ -2508,22 +1891,20 @@
         const select = (id, label, list, value) => gsSelect(`sdc-${pc}-${id}`, label, [['', label === 'or' ? '—' : 'Any']].concat(list.map(x => [x, x])), value || '', change);
         const auto = !note;
         return `
-            <div class="sdc-editor">
-                <div class="sdc-label">What it stops</div>
-                <div class="sdc-chips" role="group" aria-label="What it stops">
-                    ${SDC_HITS.map(([key, label, plain]) => `<button type="button" class="sdc-chip${key === 'general' ? ' sdc-chip-general' : ''}" data-hit="${key}" aria-pressed="${keys.includes(key)}" title="${esc(plain)}" onclick="sdcToggle(this, ${pc})">${esc(label)}</button>`).join('')}
+            <div class="ad-editor">
+                <div role="group" aria-label="What it stops">
+                    <p class="ac-label">What it stops</p>
+                    <div class="ac-chips">${SDC_HITS.map(([key, label, plain]) => `<button type="button" class="ac-chip" data-hit="${key}" aria-pressed="${keys.includes(key)}" title="${esc(plain)}" onclick="sdcToggle(this, ${pc})">${esc(label)}</button>`).join('')}</div>
                 </div>
-                <div class="gs-rule">
+                <div class="ad-fields">
                     ${select('race1', 'Only one Type', SDC_TYPES, races[0])}
                     ${select('race2', 'or', SDC_TYPES, races[1])}
                     ${select('attr1', 'Only one Attribute', SDC_ATTRIBUTES, attrs[0])}
                     ${select('attr2', 'or', SDC_ATTRIBUTES, attrs[1])}
-                    <label class="gs-field gs-field-note">The line readers see
-                        <input type="text" id="sdc-${pc}-note" value="${esc(note || sdcPlainNote(keys))}" data-auto="${auto}" oninput="this.dataset.auto = 'false'">
-                    </label>
-                    <label class="gs-field gs-field-note">Reason, if you ignore it (optional)
-                        <input type="text" id="sdc-${pc}-reason" placeholder="Archetype tech, not an answer for other decks">
-                    </label>
+                </div>
+                <div class="ad-fields">
+                    <label class="ad-field is-wide">The line readers see<input type="text" id="sdc-${pc}-note" value="${esc(note || sdcPlainNote(keys))}" data-auto="${auto}" oninput="this.dataset.auto = 'false'"></label>
+                    <label class="ad-field is-wide">Reason, if you ignore it (optional)<input type="text" id="sdc-${pc}-reason" placeholder="Only works in its own deck"></label>
                 </div>
             </div>`;
     }
@@ -2533,7 +1914,7 @@
         const card = document.getElementById(`sdc-card-${pc}`);
         if (!card) return [];
         const val = id => (document.getElementById(`sdc-${pc}-${id}`) || {}).value || '';
-        const hits = [...card.querySelectorAll('.sdc-chip[aria-pressed="true"]')].map(b => b.dataset.hit);
+        const hits = [...card.querySelectorAll('[data-hit][aria-pressed="true"]')].map(b => b.dataset.hit);
         const races = [...new Set([val('race1'), val('race2')].filter(Boolean))];
         const attrs = [...new Set([val('attr1'), val('attr2')].filter(Boolean))];
         if (races.length) hits.push(`race:${races.join('|')}`);
@@ -2554,30 +1935,37 @@
     // Art, name, a tag, one or two info lines and the official text
     function sdcCardTop({ passcode, name, tag, lines, text }) {
         return `
-            <div class="gs-card-top">
+            <div class="ad-card-top">
                 ${passcode ? gsArt(passcode, name) : ''}
-                <div class="combo-admin-meta">
-                    <div class="combo-admin-title">${esc(name)}${tag ? ` <span class="sdc-tag">${tag}</span>` : ''}</div>
-                    ${lines.filter(Boolean).map(l => `<div class="gs-reach">${l}</div>`).join('')}
-                    ${text ? `<div class="gs-text">${esc(text)}</div>` : ''}
+                <div class="ad-card-lines">
+                    <h2>${esc(name)}${tag ? ` <span class="ad-pill">${tag}</span>` : ''}</h2>
+                    ${lines.filter(Boolean).map(l => `<p>${l}</p>`).join('')}
+                    ${text ? `<p class="ad-card-text">${esc(text)}</p>` : ''}
                 </div>
             </div>`;
     }
 
-    function sdcCandidateCard(c) {
+    const capital = s => String(s || '').replace(/^./, c => c.toUpperCase());
+
+    function sdcButtons(passcode, approve, ignore) {
         const disabled = counterState.tableMissing ? ' disabled title="Run scripts/sql/014_side_counter_reviews.sql first"' : '';
+        return `
+            <div class="ac-buttons">
+                <button type="button" class="ac-button is-primary" onclick="sdcDecide(${passcode}, 'approved')"${disabled}>${approve}</button>
+                <button type="button" class="ac-button" onclick="sdcDecide(${passcode}, 'ignored')"${disabled}>${ignore}</button>
+            </div>`;
+    }
+
+    function sdcCandidateCard(c) {
         const sided = c.lists
-            ? `Sided in <strong>${c.lists}</strong> Side Decks from ${c.decks} decks · <strong>${c.share}%</strong> of the last four weeks`
+            ? `In <strong>${plural(c.lists, 'Side Deck')}</strong> from ${plural(c.decks, 'deck')}, <strong>${c.share}%</strong> of the last four weeks`
             : 'Nobody sides it yet';
         return `
-            <div class="combo-admin-card" id="sdc-card-${c.passcode}">
-                ${sdcCardTop({ passcode: c.passcode, name: c.name, tag: esc(SDC_KINDS[c.kind] || c.kind || ''), lines: [esc(c.why), `${sided}${c.tcg ? ` · TCG ${esc(c.tcg)}` : ''}`], text: c.text })}
+            <article class="ac-panel ad-item" id="sdc-card-${c.passcode}">
+                ${sdcCardTop({ passcode: c.passcode, name: c.name, tag: esc(SDC_KINDS[c.kind] || c.kind || ''), lines: [esc(capital(c.why)), `${sided}${c.tcg ? `. In the TCG since ${shortDate(c.tcg)}` : ''}`], text: c.text })}
                 ${sdcEditor(c.passcode, c.hits, '')}
-                <div class="action-row">
-                    <button class="btn-approve" onclick="sdcDecide(${c.passcode}, 'approved')"${disabled}><i class="fas fa-check"></i> Approve</button>
-                    <button class="btn-reject" onclick="sdcDecide(${c.passcode}, 'ignored')"${disabled}><i class="fas fa-eye-slash"></i> Ignore</button>
-                </div>
-            </div>`;
+                ${sdcButtons(c.passcode, 'Approve', 'Ignore')}
+            </article>`;
     }
 
     // A card in pool.json, or one approved here that the weekly run hasn't added yet
@@ -2585,30 +1973,22 @@
         const sameAsLive = review && p.live && JSON.stringify(review.hits || []) === JSON.stringify(p.hits || []) && (review.note || '') === (p.note || '');
         const tag = review ? 'Approved here' : p.auto ? 'Added by itself' : 'rules.json';
         const state = !p.live
-            ? '<span class="gs-waiting"><i class="fas fa-clock"></i> On the pages after the next weekly run (unless it\'s Forbidden or not out in the TCG yet)</span>'
-            : review && !sameAsLive
-                ? '<span class="gs-waiting"><i class="fas fa-clock"></i> Your change shows after the next weekly run</span>'
-                : '<span class="gs-live"><i class="fas fa-check-circle"></i> On the pages</span>';
+            ? '<span class="is-waiting">On the pages after the next weekly run, unless it’s Forbidden or not out in the TCG yet</span>'
+            : review && !sameAsLive ? '<span class="is-waiting">Your change shows after the next weekly run</span>' : '';
         const shown = review || p;
         const note = shown.note
             ? `“${esc(shown.note)}”`
-            : `<span class="sdc-muted">No line of its own; readers see “${esc(sdcPlainNote(shown.hits || []))}”</span>`;
-        const usage = p.live ? `${p.now}% of Side Decks now${p.before !== undefined ? `, ${p.before}% before` : ''}` : '';
-        const disabled = counterState.tableMissing ? ' disabled title="Run scripts/sql/014_side_counter_reviews.sql first"' : '';
-        const undo = review ? `<button class="btn-unapprove" onclick="sdcUndo(${p.passcode})"><i class="fas fa-undo"></i> Undo decision</button>` : '';
+            : `“${esc(sdcPlainNote(shown.hits || []))}” <span class="ac-faint">(the standard line, it has none of its own)</span>`;
+        const usage = p.live ? `, in ${p.now}% of Side Decks now${p.before !== undefined ? ` and ${p.before}% before` : ''}` : '';
         return `
-            <div class="combo-admin-card" id="sdc-card-${p.passcode}">
-                ${sdcCardTop({ passcode: p.passcode, name: p.name, tag: esc(tag), lines: [`Stops: <strong>${esc((shown.hits || []).map(sdcHitLabel).join(', '))}</strong>${usage ? ` · ${esc(usage)}` : ''}`, note, state] })}
-                <details class="sdc-edit">
+            <article class="ac-panel ad-item" id="sdc-card-${p.passcode}">
+                ${sdcCardTop({ passcode: p.passcode, name: p.name, tag: esc(tag), lines: [`Stops: <strong>${esc((shown.hits || []).map(sdcHitLabel).join(', '))}</strong>${esc(usage)}`, note, state] })}
+                <details class="ad-more" style="max-width:none">
                     <summary>Change its line or what it stops</summary>
-                    ${sdcEditor(p.passcode, shown.hits, shown.note || '')}
-                    <div class="action-row">
-                        <button class="btn-approve" onclick="sdcDecide(${p.passcode}, 'approved')"${disabled}><i class="fas fa-save"></i> Save</button>
-                        <button class="btn-reject" onclick="sdcDecide(${p.passcode}, 'ignored')"${disabled}><i class="fas fa-eye-slash"></i> Take off the pages</button>
-                    </div>
+                    <div class="ad-item">${sdcEditor(p.passcode, shown.hits, shown.note || '')}${sdcButtons(p.passcode, 'Save', 'Take off the pages')}</div>
                 </details>
-                ${undo ? `<div class="action-row">${undo}</div>` : ''}
-            </div>`;
+                ${review ? `<div class="ac-buttons">${undoButton(`sdcUndo(${p.passcode})`, 'Undo decision')}</div>` : ''}
+            </article>`;
     }
 
     function renderCounters() {
@@ -2617,23 +1997,15 @@
         const pending = candidates.filter(c => !reviewed.has(Number(c.passcode)));
         const sided = pending.filter(c => c.kind !== 'new');
         const fresh = pending.filter(c => c.kind === 'new');
-        const notice = tableMissing
-            ? `<div class="gs-notice"><i class="fas fa-database" style="margin-right:0.4rem;"></i>The decisions table doesn't exist yet. Run <code>scripts/sql/014_side_counter_reviews.sql</code> once in the Supabase SQL editor; until then you can look through the cards but not approve or ignore them.</div>`
-            : '';
-        const intro = `<p class="gs-intro">Cards that players side in TCG tournaments but that the weekly run can't put in the deck pages' "Counters" pop-up by itself: their text doesn't say clearly what they stop, names another card, or only hits one Type or Attribute. Pick what a card stops and write the line readers see, then approve it. Ignore keeps a card out of this list for good.</p>
-            <p class="gs-intro">The next weekly run (Sundays) applies your decisions. A decision overrides <code>rules.json</code> for that card, and Undo hands it back.</p>`;
+        const notice = tableMissing ? noTable('014_side_counter_reviews.sql', 'approve or ignore') : '';
 
-        const pendingEl = document.getElementById('tab-counters-pending');
-        if (pendingEl) {
-            pendingEl.innerHTML = notice + intro + (pending.length ? `
-                ${sided.map(sdcCandidateCard).join('') || '<div class="empty-state"><i class="fas fa-inbox"></i>No sided cards waiting</div>'}
-                ${fresh.length ? `
-                <details class="gs-group">
-                    <summary>${fresh.length} new release${fresh.length === 1 ? '' : 's'} whose text reads like an answer <span>· nobody sides ${fresh.length === 1 ? 'it' : 'them'} yet</span></summary>
-                    ${fresh.map(sdcCandidateCard).join('')}
-                </details>` : ''}`
-                : '<div class="empty-state"><i class="fas fa-inbox"></i>No cards waiting</div>');
-        }
+        $('tab-counters-pending').innerHTML = notice + (pending.length ? `
+            ${sided.map(sdcCandidateCard).join('') || '<p class="ac-soft">No card that players side is waiting.</p>'}
+            ${fresh.length ? `
+            <details class="ad-group">
+                <summary>${plural(fresh.length, 'new release')} whose text reads like an answer <span>(nobody sides ${fresh.length === 1 ? 'it' : 'them'} yet)</span></summary>
+                <div class="ad-list">${fresh.map(sdcCandidateCard).join('')}</div>
+            </details>` : ''}` : nothing('Nothing is waiting here.'));
 
         // On the pages: pool.json, plus approvals the weekly run hasn't applied yet; a card ignored here shows
         // under Ignored instead
@@ -2644,35 +2016,28 @@
             .map(r => ({ passcode: r.passcode, name: r.cardname, hits: r.hits, note: r.note, live: false }));
         // Waiting ones first, then the ones that got in by themselves (no line of their own), then by use
         const rows = waiting.concat(live.sort((a, b) => (!!b.auto - !!a.auto) || (b.now - a.now) || a.name.localeCompare(b.name)));
-        const approvedEl = document.getElementById('tab-counters-approved');
-        if (approvedEl) {
-            approvedEl.innerHTML = rows.length
-                ? `<p class="gs-intro">${live.length} card${live.length === 1 ? '' : 's'} on the pages now. Open "Change" to rewrite a card's line or what it stops, or to take it off the pages.</p>`
-                    + rows.map(p => sdcPoolCard(p, reviewed.get(Number(p.passcode)) || null)).join('')
-                : '<div class="empty-state"><i class="fas fa-inbox"></i>No cards on the pages</div>';
-        }
+        $('tab-counters-approved').innerHTML = rows.map(p => sdcPoolCard(p, reviewed.get(Number(p.passcode)) || null)).join('') || nothing('No cards on the pages.');
 
         // Ignored: decisions made here, then the hand-written list in rules.json (edited there)
         const approvedNames = new Set(reviews.filter(r => r.status === 'approved').map(r => r.cardname.toLowerCase()));
         const ignoredRows = reviews.filter(r => r.status === 'ignored').map(r => `
-            <div class="combo-admin-card" id="sdc-card-${r.passcode}">
+            <article class="ac-panel ad-item" id="sdc-card-${r.passcode}">
                 ${sdcCardTop({
                     passcode: r.passcode, name: r.cardname, tag: 'Ignored here',
-                    lines: [r.reason ? esc(r.reason) : '<span class="sdc-muted">No reason given</span>',
-                        inPool.has(Number(r.passcode))
-                            ? '<span class="gs-waiting"><i class="fas fa-clock"></i> Taken off the pages on the next weekly run</span>'
-                            : 'Won\'t be listed or suggested again']
+                    lines: [r.reason ? esc(r.reason) : '<span class="ac-faint">No reason given</span>',
+                        inPool.has(Number(r.passcode)) ? '<span class="is-waiting">Taken off the pages on the next weekly run</span>' : '']
                 })}
-                <div class="action-row"><button class="btn-unapprove" onclick="sdcUndo(${r.passcode})"><i class="fas fa-undo"></i> Undo decision</button></div>
-            </div>`).concat(Object.entries(ignore).filter(([name]) => !approvedNames.has(name.toLowerCase())).map(([name, why]) => `
-            <div class="combo-admin-card">
-                ${sdcCardTop({ name, tag: 'rules.json', lines: [esc(why), '<span class="sdc-muted">Edited in assets/data/side-deck-counters/rules.json</span>'] })}
-            </div>`));
-        const ignoredEl = document.getElementById('tab-counters-rejected');
-        if (ignoredEl) ignoredEl.innerHTML = ignoredRows.join('') || '<div class="empty-state"><i class="fas fa-inbox"></i>Nothing ignored</div>';
+                <div class="ac-buttons">${undoButton(`sdcUndo(${r.passcode})`, 'Undo decision')}</div>
+            </article>`);
+        const byHand = Object.entries(ignore).filter(([name]) => !approvedNames.has(name.toLowerCase()));
+        $('tab-counters-rejected').innerHTML = (ignoredRows.join('') || nothing('You haven’t ignored any cards here.')) + (byHand.length ? `
+            <section class="ac-section" style="margin-top:16px">
+                <h2>Ignored in rules.json</h2>
+                <p class="ac-faint" style="margin-bottom:10px">Change these in <code>assets/data/side-deck-counters/rules.json</code>.</p>
+                <ul>${byHand.map(([name, why]) => `<li class="ac-row"><span class="ac-row-text"><strong>${esc(name)}</strong><span>${esc(capital(why))}</span></span></li>`).join('')}</ul>
+            </section>` : '');
 
-        const countEl = document.getElementById('pending-count-counters');
-        if (countEl) countEl.textContent = pending.length ? `(${pending.length})` : '';
+        setTabCounts('counters', [pending.length, rows.length, ignoredRows.length + byHand.length]);
         setModeCount('counters', sided.length, sided.length ? `${sided.length} sided card${sided.length === 1 ? '' : 's'} to review (${fresh.length} new release${fresh.length === 1 ? '' : 's'} besides)` : '');
     }
 
@@ -2692,8 +2057,8 @@
         if (status === 'approved') {
             row.hits = sdcReadHits(passcode);
             row.note = ((document.getElementById(`sdc-${passcode}-note`) || {}).value || '').trim();
-            if (!row.hits.length) { toast('Pick at least one thing it stops (or a Type or Attribute).', true); return; }
-            if (!row.note) { toast('Write the line readers see.', true); return; }
+            if (!row.hits.length) { say('Pick at least one thing it stops (or a Type or Attribute).', true); return; }
+            if (!row.note) { say('Write the line readers see.', true); return; }
         } else {
             row.reason = ((document.getElementById(`sdc-${passcode}-reason`) || {}).value || '').trim() || null;
         }
@@ -2702,73 +2067,66 @@
             if (error) throw error;
             await loadCounterReviews();
             renderCounters();
-            toast(status === 'approved'
+            say(status === 'approved'
                 ? `Saved ${c.name}: the Counters pop-up gets it after the next weekly run.`
                 : `Ignored ${c.name}: it stays off the pages.`);
         } catch (error) {
-            toast(`Couldn't save: ${error.message}`, true);
+            say(`That wasn’t saved: ${error.message}`, true);
         }
     };
 
     window.sdcUndo = async function (passcode) {
         const { error } = await client().from(SDC_TABLE).delete().eq('passcode', passcode);
-        if (error) { toast(`Couldn't undo: ${error.message}`, true); return; }
+        if (error) { say(`That wasn’t undone: ${error.message}`, true); return; }
         await loadCounterReviews();
         renderCounters();
-        toast('Decision undone: rules.json and the weekly run decide again.');
+        say('Decision undone: rules.json and the weekly run decide again.');
     };
 
     // ------------------------------------------------------------------
     // Bootstrap
     // ------------------------------------------------------------------
     async function init() {
-        const session = await window.Auth.getSession();
+        const session = await window.Auth.getSession().catch(() => null);
         if (!session) {
-            window.location.href = '../index.html';
+            window.location.replace('My-Replays.html'); // the account page has the sign-in buttons
+            return;
+        }
+        if (!await window.Auth.isModerator()) {
+            document.body.dataset.state = 'denied';
             return;
         }
 
-        const isMod = await window.Auth.isModerator();
-        if (!isMod) {
-            document.getElementById('access-denied').style.display = '';
-            return;
-        }
+        drawFrame();
+        drawUser(session.user, await window.Auth.getProfile());
+        document.body.dataset.state = 'in';
+        $('ad-fold').addEventListener('click', toggleMenu);
+        $('ad-log-out').addEventListener('click', () => window.Auth.signOut());
+        window.addEventListener('hashchange', openAddress);
+        openAddress();
 
-        document.getElementById('admin-content').style.display = '';
-        const mobModes = document.getElementById('admin-mobile-modes');
-        if (mobModes) mobModes.style.display = '';
-        try {
-            if (localStorage.getItem('archetype_admin_sidebar_collapsed') === '1' || location.hash.slice(1) === 'audit') {
-                document.getElementById('admin-mode-bar')?.classList.add('is-collapsed');
-            }
-        } catch {}
-        if (window.innerWidth > 768 && window.CardLoader) {
-            window.CardLoader.initAmbientBackdropForCards('admin');
-        }
-        if (MODES.includes(location.hash.slice(1))) window.switchMode(location.hash.slice(1));
-        // report.json is a small static file: load it now so the sidebar badge
-        // shows decks needing attention before the mode is opened.
+        // Small files and tables: loaded now, so the menu says what's waiting
+        // before a queue is opened.
         if (!deckReport.requested) loadDeckReport();
         if (!auditReport.requested) loadAuditReport();
-        // Small static file plus one small table: load now for the sidebar badge
         if (!searcherState.requested) loadSearchers();
         if (!counterState.requested) loadCounters();
 
         groups.combos = createModerationTabGroup({
             group: 'combos', table: 'combos', pkColumn: 'comboid',
-            countBadgeId: 'pending-count-combos', fetchRows: fetchCombos, renderCard: renderComboCard,
+            fetchRows: fetchCombos, renderCard: renderComboCard,
         });
         groups.links = createModerationTabGroup({
             group: 'links', table: 'archetypelinks', pkColumn: 'linkid',
-            countBadgeId: 'pending-count-links', fetchRows: fetchLinks, renderCard: renderLinkCard,
+            fetchRows: fetchLinks, renderCard: renderLinkCard,
         });
         groups.reasons = createModerationTabGroup({
             group: 'reasons', table: 'archetypelinkreasons', pkColumn: 'reasonid',
-            countBadgeId: 'pending-count-reasons', fetchRows: fetchReasons, renderCard: renderReasonCard,
+            fetchRows: fetchReasons, renderCard: renderReasonCard,
         });
         groups.sections = createModerationTabGroup({
             group: 'sections', table: 'pagesections', pkColumn: 'sectionid',
-            countBadgeId: 'pending-count-sections', fetchRows: fetchSections, renderCard: renderSectionCard,
+            fetchRows: fetchSections, renderCard: renderSectionCard,
             afterRenderTab: sectionsAfterRenderTab,
             approveFn: async (id) => {
                 const { error } = await client().rpc('approve_pagesection', { p_sectionid: id });

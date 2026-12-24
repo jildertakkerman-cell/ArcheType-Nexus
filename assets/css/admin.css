@@ -1,0 +1,1131 @@
+/* ==========================================================================
+   Admin (pages/Admin.html, assets/js/admin.js). The frame, colours, type and
+   small parts are the account page's (my-account.css, "ac-"). Here is what only
+   this page has: the queues in the menu, the cards to decide on, the previews,
+   the rule editors and the Combo audit's workspace.
+   ========================================================================== */
+
+.ad-body {
+    --ad-bad: #ffb3bb;
+    --ad-bad-line: #8f4450;
+    --ad-bad-fill: #3a1f2b;
+    --ad-warn: #f5d28a;
+    --ad-warn-line: #7a6231;
+    --ad-warn-fill: #33291a;
+
+    /* The previews and the board read this; each deck page sets its own */
+    --accent-color: #a5b4fc;
+}
+
+.ad-body:not([data-state='denied']) .ad-denied,
+.ad-queues {
+    display: none;
+}
+
+.ad-denied {
+    max-width: 1328px;
+    margin: 0 auto;
+    padding: 60px 24px;
+}
+
+.ad-body code {
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: var(--ac-deep);
+    color: var(--ac-text);
+    font: 500 13px/20px ui-monospace, Consolas, monospace;
+    overflow-wrap: anywhere;
+}
+
+/* --- Menu ---------------------------------------------------------------- */
+
+.ad-body .ac-side {
+    top: 0;
+    box-sizing: border-box;
+    max-height: 100vh;
+    padding: 24px 0;
+    margin: -24px 0;
+    overflow: hidden auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ac-line) transparent;
+}
+
+.ad-body .ac-nav.ad-here {
+    color: #fff;
+    background: none;
+    font-weight: 600;
+    cursor: default;
+}
+
+.ad-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    margin-left: 32px;
+}
+
+.ad-menu .ac-nav {
+    gap: 10px;
+    min-height: 38px;
+    padding: 0 10px;
+    font-size: 14px;
+    white-space: nowrap;
+}
+
+.ad-menu .ac-icon {
+    display: none;
+}
+
+/* Icons only: the words stay for screen readers and in the tooltips */
+.ad-body[data-menu='small'] .ac-page {
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 28px;
+}
+
+.ad-body[data-menu='small'] .ac-side {
+    width: 56px;
+}
+
+.ad-body[data-menu='small'] :is(.ad-word, .ac-user > span:last-child:not(:first-child)) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
+.ad-body[data-menu='small'] .ac-user {
+    padding: 0 0 18px;
+}
+
+.ad-body[data-menu='small'] .ac-nav {
+    position: relative;
+    justify-content: center;
+    width: 44px;
+    padding: 0;
+}
+
+.ad-body[data-menu='small'] .ad-menu {
+    margin: 0;
+    padding-top: 6px;
+    border-top: 1px solid var(--ac-hair);
+}
+
+.ad-body[data-menu='small'] .ad-menu .ac-icon {
+    display: block;
+}
+
+.ad-body[data-menu='small'] .ac-nav-note {
+    position: absolute;
+    top: 0;
+    left: 27px;
+    margin: 0;
+    padding: 0 5px;
+    border-radius: 9px;
+    background: var(--ac-chosen);
+    color: #fff;
+    font-size: 11px;
+    line-height: 17px;
+}
+
+/* The Combo audit needs the whole window */
+.ad-body[data-wide='true'] :is(.ac-page, .ac-bar-inner) {
+    max-width: 1980px;
+}
+
+/* --- Queues and the cards in them ---------------------------------------- */
+
+.ad-tabs {
+    width: fit-content;
+    max-width: 100%;
+    margin-top: 20px;
+}
+
+.ad-body .ac-segment .ac-chip-count {
+    margin-left: 7px;
+}
+
+.ad-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 20px;
+}
+
+.ad-item {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+}
+
+.ad-item.is-busy {
+    opacity: 0.55;
+    pointer-events: none;
+}
+
+.ad-item-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 12px 14px;
+}
+
+.ad-pair {
+    display: flex;
+    flex: none;
+}
+
+.ad-pair > :last-child {
+    margin-left: -12px;
+    box-shadow: 0 0 0 3px var(--ac-panel);
+}
+
+.ad-item-text {
+    flex: 1 1 260px;
+    min-width: 0;
+}
+
+.ad-item h2 {
+    font-size: 17px;
+    line-height: 24px;
+    letter-spacing: 0;
+    overflow-wrap: anywhere;
+}
+
+.ad-quote {
+    max-width: 75ch;
+    color: #fff;
+    font-size: 16px;
+    line-height: 25px;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+}
+
+.ad-decide {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.ad-decide .ac-input {
+    flex: 1 1 260px;
+    width: auto;
+    min-height: 44px;
+}
+
+.ad-error {
+    padding: 10px 14px !important;
+    border: 1px solid var(--ad-bad-line);
+    border-radius: 9px;
+    background: var(--ad-bad-fill);
+    color: var(--ad-bad);
+    font-size: 14px;
+}
+
+.ad-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    box-sizing: border-box;
+    padding: 1px 9px;
+    border: 1px solid var(--ac-line);
+    border-radius: 12px;
+    color: var(--ac-soft);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    white-space: nowrap;
+}
+
+.ad-pill.is-bad {
+    border-color: var(--ad-bad-line);
+    background: var(--ad-bad-fill);
+    color: var(--ad-bad);
+}
+
+.ad-pill.is-warn {
+    border-color: var(--ad-warn-line);
+    background: var(--ad-warn-fill);
+    color: var(--ad-warn);
+}
+
+.ad-pill.is-good {
+    border-color: #35617f;
+    color: var(--ac-win);
+}
+
+/* Good, waiting and wrong, as text */
+.ad-body .is-live {
+    color: var(--ac-win);
+}
+
+.ad-body .is-waiting {
+    color: var(--ad-warn);
+}
+
+.ad-body .is-wrong {
+    color: var(--ad-bad);
+}
+
+.ad-notice {
+    margin-top: 20px;
+    padding: 14px 18px;
+    border: 1px solid var(--ac-line);
+    border-radius: 12px;
+    background: var(--ac-panel);
+    color: var(--ac-soft);
+    overflow-wrap: anywhere;
+}
+
+.ad-notice + .ad-notice {
+    margin-top: 12px;
+}
+
+.ad-notice.is-warn {
+    border-color: var(--ad-warn-line);
+    background: var(--ad-warn-fill);
+    color: #f8e6c0;
+}
+
+.ad-notice.is-bad {
+    border-color: var(--ad-bad-line);
+    background: var(--ad-bad-fill);
+    color: var(--ad-bad);
+}
+
+.ad-notice summary,
+.ad-more > summary {
+    color: var(--ac-text);
+    font-weight: 600;
+    line-height: 32px;
+    cursor: pointer;
+}
+
+.ad-more {
+    max-width: 72ch;
+    color: var(--ac-soft);
+}
+
+.ad-more > summary {
+    line-height: 44px;
+}
+
+/* Nothing on this page is indented like the rows of the account lists */
+.ad-body .ac-none {
+    padding-inline: 0 !important;
+}
+
+/* --- Section rewrites: now and suggested, side by side ------------------- */
+
+.ad-compare {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 16px;
+}
+
+.ad-compare h3 {
+    margin-bottom: 7px;
+    color: var(--ac-faint);
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.ad-compare > :last-child h3 {
+    color: #fff;
+    font-weight: 600;
+}
+
+/* Text drawn by page-sections.js with the deck pages' own classes */
+.ad-preview {
+    box-sizing: border-box;
+    padding: 14px 16px;
+    border: 1px solid var(--ac-line);
+    border-radius: 9px;
+    background: var(--ac-deep);
+    color: #d4dbe6;
+    font-size: 14px;
+    line-height: 22px;
+    overflow-wrap: anywhere;
+}
+
+.ad-preview p {
+    margin: 0 0 8px;
+}
+
+.ad-preview p:last-child {
+    margin-bottom: 0;
+}
+
+.ad-preview .ad-nothing {
+    color: var(--ac-faint);
+}
+
+/* --- Test decks ---------------------------------------------------------- */
+
+.ad-decks {
+    margin-top: 20px !important;
+}
+
+.ad-deck {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 4px 14px;
+    padding: 10px 0;
+    border-top: 1px solid var(--ac-hair);
+}
+
+.ad-deck-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.ad-deck-name a {
+    display: inline-block;
+    color: #fff;
+    font-weight: 600;
+    text-decoration: none;
+}
+
+.ad-deck-name a:hover {
+    color: var(--ac-link);
+    text-decoration: underline;
+}
+
+.ad-deck-name > span {
+    display: block;
+    color: var(--ac-faint);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.ad-messages {
+    grid-column: 2 / -1;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    color: var(--ac-soft);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+/* --- Generic searchers and Side Deck counters ---------------------------- */
+
+.ad-card-top {
+    display: flex;
+    align-items: flex-start;
+    gap: 16px;
+}
+
+.ad-art {
+    flex: none;
+    width: 68px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    line-height: 0;
+    cursor: pointer;
+}
+
+.ad-art img {
+    width: 100%;
+    aspect-ratio: 59 / 86;
+    border-radius: 5px;
+    background: var(--ac-deep);
+    object-fit: cover;
+}
+
+.ad-card-lines {
+    flex: 1 1 0;
+    min-width: 0;
+    color: var(--ac-soft);
+    font-size: 14px;
+}
+
+.ad-card-lines > * + * {
+    margin-top: 4px;
+}
+
+.ad-card-lines h2 {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 10px;
+}
+
+.ad-card-text {
+    max-width: 90ch;
+    color: var(--ac-faint);
+}
+
+.ad-card-text mark {
+    border-radius: 3px;
+    background: var(--ac-chosen);
+    color: #fff;
+}
+
+.ad-engine {
+    color: var(--ac-soft);
+    font-size: 14px;
+}
+
+.ad-engine ul {
+    margin-top: 4px;
+}
+
+.ad-editor {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding-top: 16px;
+    border-top: 1px solid var(--ac-hair);
+}
+
+.ad-editor .ac-chips {
+    gap: 6px;
+}
+
+.ad-editor .ac-chip {
+    min-height: 36px;
+    padding: 0 12px;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.ad-fields {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 12px;
+}
+
+.ad-field {
+    flex: 0 0 auto;
+    color: var(--ac-soft);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+}
+
+.ad-field.is-wide {
+    flex: 1 1 280px;
+}
+
+.ad-field :is(select, input) {
+    display: block;
+    box-sizing: border-box;
+    min-height: 42px;
+    margin-top: 4px;
+    padding: 0 12px;
+    border: 1px solid var(--ac-line);
+    border-radius: 9px;
+    background: var(--ac-deep);
+    color: #fff;
+    font: 400 14px/20px 'Inter', system-ui, sans-serif;
+}
+
+.ad-field select {
+    padding-right: 8px;
+}
+
+.ad-field input[type='number'] {
+    width: 68px;
+}
+
+.ad-field.is-wide input {
+    width: 100%;
+}
+
+.ad-result {
+    color: var(--ac-soft);
+    font-size: 14px;
+}
+
+.ad-group {
+    margin-top: 8px;
+}
+
+.ad-group > summary {
+    padding: 10px 0;
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 24px;
+    cursor: pointer;
+}
+
+.ad-group > .ad-list {
+    margin-top: 8px;
+}
+
+.ad-group > summary span {
+    color: var(--ac-faint);
+    font-weight: 400;
+}
+
+/* --- Combo audit --------------------------------------------------------- */
+
+.ad-totals {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 20px 28px;
+    margin-top: 24px;
+}
+
+.ad-totals h2 {
+    color: var(--ac-soft);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+    letter-spacing: 0;
+}
+
+.ad-totals b {
+    display: block;
+    margin: 2px 0;
+    font-size: 28px;
+    font-weight: 700;
+    line-height: 34px;
+    letter-spacing: -0.02em;
+}
+
+.ad-totals b span {
+    color: var(--ac-faint);
+    font-size: 16px;
+    font-weight: 500;
+    letter-spacing: 0;
+}
+
+.ad-totals p {
+    color: var(--ac-faint);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.ad-tables {
+    margin-top: 20px;
+}
+
+.ad-scroll {
+    max-height: 420px;
+    overflow: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ac-edge) transparent;
+}
+
+.ad-scroll table {
+    width: 100%;
+    border-collapse: collapse;
+    color: var(--ac-soft);
+    font-size: 14px;
+    line-height: 20px;
+}
+
+.ad-scroll :is(th, td) {
+    padding: 8px 14px 8px 0;
+    text-align: left;
+    vertical-align: top;
+}
+
+.ad-scroll th {
+    position: sticky;
+    top: 0;
+    background: var(--ac-bg);
+    color: var(--ac-faint);
+    font-weight: 500;
+}
+
+.ad-scroll td {
+    border-top: 1px solid var(--ac-hair);
+}
+
+.ad-scroll .is-short {
+    white-space: nowrap;
+}
+
+.ad-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-top: 24px;
+}
+
+.ad-tools .ac-segment {
+    flex-shrink: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.audit-layout {
+    display: grid;
+    grid-template-columns: 300px minmax(740px, 1.45fr) minmax(370px, 1fr);
+    align-items: start;
+    gap: 20px;
+    margin-top: 20px;
+}
+
+.audit-layout.is-focused {
+    grid-template-columns: minmax(740px, 1.7fr) minmax(370px, 1fr);
+}
+
+.audit-layout.is-focused .audit-list {
+    display: none;
+}
+
+.audit-list,
+.audit-details {
+    max-height: calc(100vh - 32px);
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ac-edge) transparent;
+}
+
+.audit-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.audit-board,
+.audit-details {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    box-sizing: border-box;
+    min-width: 0;
+}
+
+.audit-details {
+    padding: 20px;
+    border: 1px solid var(--ac-line);
+    border-radius: 12px;
+    background: var(--ac-panel);
+}
+
+.audit-card {
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    gap: 5px;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 12px 14px;
+    border: 1px solid var(--ac-line);
+    border-radius: 10px;
+    background: var(--ac-panel);
+    color: var(--ac-soft);
+    font: 400 14px/20px 'Inter', system-ui, sans-serif;
+    text-align: left;
+    cursor: pointer;
+}
+
+.audit-card:hover {
+    border-color: var(--ac-edge);
+}
+
+.audit-card[aria-current] {
+    border-color: #7486b3;
+    background: var(--ac-raised);
+}
+
+.audit-card strong {
+    font-size: 15px;
+    line-height: 20px;
+}
+
+.audit-card-error {
+    overflow: hidden;
+    color: var(--ad-bad);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.ad-pills {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.audit-fail {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 16px 20px;
+    border: 1px solid var(--ad-bad-line);
+    border-radius: 12px;
+    background: var(--ad-bad-fill);
+    color: var(--ad-bad);
+}
+
+.audit-fail .ac-head {
+    min-height: 0;
+}
+
+.audit-fail h2 {
+    font-size: 17px;
+    line-height: 24px;
+}
+
+.audit-fail .ad-quote {
+    max-width: none;
+}
+
+.audit-fail .ac-button {
+    min-height: 38px;
+    padding: 0 12px;
+}
+
+.audit-key {
+    display: inline-block;
+    min-width: 20px;
+    box-sizing: border-box;
+    padding: 0 5px;
+    border: 1px solid var(--ac-edge);
+    border-radius: 5px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+    text-align: center;
+}
+
+.audit-details h2 {
+    font-size: 18px;
+    line-height: 26px;
+}
+
+.audit-details h3 {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 22px;
+}
+
+.audit-triage {
+    margin-top: 14px;
+}
+
+.audit-triage .ac-button {
+    min-height: 40px;
+    padding: 0 12px;
+}
+
+.audit-triage .ac-button[aria-pressed='true'] {
+    border-color: var(--ac-edge);
+    background: var(--ac-chosen);
+    color: #fff;
+}
+
+.audit-part {
+    padding-top: 14px;
+    border-top: 1px solid var(--ac-hair);
+}
+
+.audit-part > * + * {
+    margin-top: 8px;
+}
+
+.audit-part ul {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 200px;
+    overflow-y: auto;
+    color: var(--ac-soft);
+    font-size: 14px;
+    line-height: 20px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--ac-edge) transparent;
+}
+
+.audit-part .is-chips {
+    flex-flow: row wrap;
+    gap: 6px;
+}
+
+.audit-part .is-chips .ad-pill {
+    flex: 0 1 auto;
+    white-space: normal;
+}
+
+.audit-part .ac-segment button {
+    min-height: 32px;
+    padding: 0 10px;
+}
+
+.audit-log li {
+    padding: 5px 9px;
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+}
+
+.audit-log li.is-current {
+    background: var(--ac-chosen);
+    color: #fff;
+}
+
+.audit-log li.is-refused {
+    background: var(--ad-bad-fill);
+    color: var(--ad-bad);
+}
+
+.audit-log b,
+.audit-step b {
+    margin-right: 8px;
+    color: var(--ac-faint);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.audit-part ul.audit-steps {
+    max-height: 260px;
+    gap: 2px;
+}
+
+.audit-step {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    padding: 7px 9px;
+    border: 0;
+    border-radius: 6px;
+    background: none;
+    color: var(--ac-text);
+    font: 400 14px/20px 'Inter', system-ui, sans-serif;
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+
+.audit-step:hover {
+    background: var(--ac-raised);
+}
+
+.audit-step.is-failed {
+    color: var(--ad-bad);
+}
+
+.audit-step[aria-current] {
+    background: var(--ac-chosen);
+    color: #fff;
+}
+
+.audit-step[aria-current].is-failed {
+    background: var(--ad-bad-fill);
+}
+
+/* Its "Full duel" button is a link */
+.ad-body .audit-sim a {
+    color: #fff;
+}
+
+/* The board (combo-system.js, Visualizer_Styles.css), sized for the middle column */
+.audit-sim {
+    padding: 14px;
+    border: 1px solid var(--ac-line);
+    border-radius: 12px;
+    background: var(--ac-deep);
+    overflow: hidden;
+}
+
+.audit-sim .duel-board-wrapper {
+    max-width: 100%;
+    margin: 0 auto;
+}
+
+.audit-sim .sim-controls {
+    flex-wrap: wrap;
+}
+
+/* On phones and small tablets the board keeps the size it has on the deck pages */
+@media (min-width: 861px) {
+    .audit-sim .duel-board {
+        --card-w: 100px;
+        --card-h: 145px;
+
+        max-width: 100%;
+        height: 620px;
+    }
+
+    .audit-sim .field-grid {
+        grid-template-rows: 105px var(--card-h) var(--card-h);
+        grid-template-columns: 95px 1fr 95px;
+        gap: 6px;
+        padding: 10px;
+    }
+
+    .audit-sim .hand-area {
+        height: calc(var(--card-h) + 10px);
+    }
+
+    .audit-sim .card-token {
+        width: var(--card-w);
+        height: var(--card-h);
+    }
+}
+
+/* --- Narrower windows ---------------------------------------------------- */
+
+@media (max-width: 1560px) {
+    .audit-layout {
+        grid-template-columns: 250px minmax(690px, 1.3fr) minmax(320px, 1fr);
+        gap: 16px;
+    }
+
+    .audit-layout.is-focused {
+        grid-template-columns: minmax(690px, 1.7fr) minmax(320px, 1fr);
+    }
+
+    .audit-details {
+        padding: 16px;
+    }
+}
+
+@media (min-width: 1421px) and (max-width: 1560px) {
+    .audit-layout:not(.is-focused) .duel-board {
+        --card-w: 82px;
+        --card-h: 119px;
+
+        height: 566px;
+    }
+}
+
+@media (max-width: 1420px) {
+    .audit-layout {
+        grid-template-columns: 290px minmax(0, 1fr);
+    }
+
+    .audit-layout.is-focused {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .audit-list {
+        position: sticky;
+        top: 16px;
+        grid-row: span 2;
+    }
+
+    .audit-details {
+        max-height: none;
+    }
+}
+
+@media (max-width: 1060px) {
+    .audit-layout,
+    .audit-layout.is-focused {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .audit-list {
+        position: static;
+        grid-row: auto;
+        max-height: 260px;
+    }
+}
+
+@media (max-width: 860px) {
+    .ad-denied {
+        padding: 36px 16px;
+    }
+
+    .ad-body .ac-phone[aria-current] {
+        border-color: var(--ac-edge);
+        background: var(--ac-chosen);
+    }
+
+    .ad-body[data-state='in'] .ad-queues {
+        position: sticky;
+        z-index: 30;
+        top: 0;
+        display: flex;
+        gap: 8px;
+        padding: 10px 16px;
+        border-bottom: 1px solid var(--ac-hair);
+        background: var(--ac-bg);
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+
+    .ad-queues .ac-chip {
+        min-height: 40px;
+        text-decoration: none;
+    }
+
+    .ad-body .ad-queues .ac-chip {
+        color: var(--ac-soft);
+    }
+
+    .ad-body .ad-queues .ac-chip[aria-current] {
+        border-color: var(--ac-edge);
+        background: var(--ac-chosen);
+        color: #fff;
+    }
+
+    .ad-field :is(select, input) {
+        font-size: 16px;
+    }
+
+    .audit-sim {
+        padding: 10px;
+    }
+}
+
+@media (max-width: 640px) {
+    .ad-tabs {
+        width: auto;
+    }
+
+    .ad-tabs button {
+        flex: 1 1 auto;
+        padding: 0 8px;
+    }
+
+    .ad-item {
+        padding: 16px;
+    }
+
+    .ad-compare {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .ad-decide .ac-input {
+        flex-basis: 100%;
+    }
+
+    .ad-decide .ac-button {
+        flex: 1 1 0;
+    }
+
+    .ad-field:not(.is-wide) {
+        flex: 1 1 130px;
+    }
+
+    .ad-field select {
+        width: 100%;
+    }
+
+    .ad-card-top {
+        gap: 12px;
+    }
+
+    .ad-art {
+        width: 56px;
+    }
+
+    .ad-tools .ac-search {
+        flex-basis: 100%;
+    }
+
+    .ad-deck {
+        grid-template-columns: 32px minmax(0, 1fr) auto;
+        column-gap: 12px;
+    }
+
+    .ad-messages {
+        grid-column: 1 / -1;
+    }
+}

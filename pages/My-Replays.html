@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <meta name="robots" content="noindex, follow">
     <title>My Account | Archetype Nexus</title>
 
@@ -15,1623 +15,276 @@
     <script src="../assets/js/text-utils.js"></script>
     <script src="../assets/js/follow-archetype.js"></script>
 
-    <!-- Fonts & Icons -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
-    <!-- Reuse analyzer CSS variables + base styles -->
-    <link rel="stylesheet" href="../assets/css/replay-analyzer.css">
     <link rel="stylesheet" href="../assets/css/cookie-consent.css">
-
-    <style>
-        body {
-            font-family: 'Inter', sans-serif;
-            background: var(--bg-color, #0a0a0a);
-            color: var(--text-color, #f5f5f5);
-            min-height: 100vh;
-            margin: 0;
-            padding: 3rem 1rem 3rem;
-        }
-
-        .container {
-            max-width: 1140px;
-            margin: 0 auto;
-        }
-
-        /* ── Account Layout (Google-Account style: sidebar + content) ── */
-        .account-layout {
-            display: flex;
-            gap: 2rem;
-            align-items: flex-start;
-        }
-        .account-nav {
-            flex: 0 0 230px;
-            display: flex;
-            flex-direction: column;
-            gap: 0.35rem;
-            position: sticky;
-            top: 1.5rem;
-        }
-        .account-nav-item {
-            display: flex;
-            align-items: center;
-            gap: 0.8rem;
-            padding: 0.45rem 1rem 0.45rem 0.5rem;
-            border: none;
-            background: none;
-            border-radius: 999px;
-            color: #e5e5e5;
-            font-size: 0.9rem;
-            font-weight: 600;
-            font-family: inherit;
-            cursor: pointer;
-            text-decoration: none;
-            text-align: left;
-            transition: background 0.15s;
-            width: 100%;
-        }
-        .account-nav-item:hover { background: rgba(255, 255, 255, 0.06); }
-        .account-nav-item.active {
-            background: rgba(59, 88, 152, 0.35);
-            color: #bfdbfe;
-        }
-        .account-nav-icon {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            width: 38px;
-            height: 38px;
-            border-radius: 50%;
-            font-size: 0.95rem;
-            flex-shrink: 0;
-            color: #0f172a;
-        }
-        .nav-icon-home      { background: #93c5fd; }
-        .nav-icon-settings  { background: #86efac; }
-        .nav-icon-replays   { background: #c4b5fd; }
-        .nav-icon-synergies { background: #67e8f9; }
-        .nav-icon-contributions { background: #fdba74; }
-        .nav-icon-followed  { background: #fde68a; }
-        .nav-icon-admin     { background: #fcd34d; }
-        .nav-icon-logout    { background: #fda4af; }
-
-        /* ── Synergy Activity panel ── */
-        .activity-section {
-            background: rgba(23, 23, 23, 0.85);
-            border: 1px solid rgba(255, 255, 255, 0.07);
-            border-radius: 0.875rem;
-            padding: 1rem 1.25rem 1.1rem;
-            margin-bottom: 1rem;
-            backdrop-filter: blur(8px);
-        }
-        .activity-heading {
-            font-size: 0.85rem; font-weight: 700; color: #f5f5f5; margin-bottom: 0.75rem;
-        }
-        .activity-heading i { color: #67e8f9; margin-right: 0.45rem; }
-        .activity-empty { font-size: 0.78rem; color: #737373; padding: 0.3rem 0; }
-
-        /* Summary counts bar (e.g. "3 pending · 5 approved") — plain text
-           reusing the status-chip color tokens so it reads consistently
-           with the chips below it, without another chip shape competing
-           for attention above the toolbar. */
-        .contribution-summary {
-            display: flex; flex-wrap: wrap; gap: 0.4rem 0.9rem;
-            font-size: 0.75rem; color: #a3a3a3; margin-bottom: 0.75rem;
-        }
-        .contribution-summary .count-pending    { color: #fbbf24; font-weight: 600; }
-        .contribution-summary .count-approved   { color: #4ade80; font-weight: 600; }
-        .contribution-summary .count-rejected   { color: #f87171; font-weight: 600; }
-        .contribution-summary .count-superseded { color: #94a3b8; font-weight: 600; }
-
-        /* Grouped-by-pairing layout: one header per pairing, sub-rows beneath */
-        .activity-group { padding: 0.85rem 0; border-top: 1px solid rgba(255,255,255,0.06); }
-        .activity-group:first-child { border-top: none; padding-top: 0.25rem; }
-        .activity-group-header {
-            display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
-            font-size: 0.9rem; margin-bottom: 0.45rem;
-        }
-        .activity-group-header .status-chip { margin-top: 0; }
-        .activity-group-meta { margin-left: auto; font-size: 0.7rem; color: #737373; white-space: nowrap; }
-        .activity-group-notes { font-size: 0.72rem; color: #b0847a; margin: -0.2rem 0 0.4rem; }
-        .activity-subrow {
-            display: grid; grid-template-columns: 18px 1fr auto;
-            gap: 0.55rem; align-items: start;
-            padding: 0.3rem 0 0.3rem 0.35rem;
-            font-size: 0.8rem; color: #d4d4d4; line-height: 1.5;
-        }
-        .activity-subrow .subrow-glyph {
-            text-align: center; font-size: 0.75rem; padding-top: 0.1rem;
-        }
-        .subrow-glyph.glyph-reason { color: #67e8f9; }
-        .activity-subrow .subrow-content { min-width: 0; }
-        .activity-subrow .subrow-meta {
-            display: flex; align-items: center; gap: 0.45rem;
-            font-size: 0.7rem; color: #737373; white-space: nowrap; padding-top: 0.15rem;
-        }
-        .status-chip {
-            font-size: 0.62rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em;
-            padding: 0.12rem 0.45rem; border-radius: 999px; flex-shrink: 0; margin-top: 0.15rem;
-        }
-        .status-chip.pending    { background: rgba(245,158,11,0.15); color: #fbbf24; border: 1px solid rgba(245,158,11,0.35); }
-        .status-chip.approved   { background: rgba(34,197,94,0.15);  color: #4ade80; border: 1px solid rgba(34,197,94,0.35); }
-        .status-chip.rejected   { background: rgba(239,68,68,0.15);  color: #f87171; border: 1px solid rgba(239,68,68,0.35); }
-        .status-chip.superseded { background: rgba(148,163,184,0.15); color: #94a3b8; border: 1px solid rgba(148,163,184,0.35); }
-        .vote-dir { font-weight: 800; flex-shrink: 0; margin-top: 0.1rem; }
-        .vote-dir.up { color: #FF4500; }
-        .vote-dir.down { color: #7193FF; }
-        .activity-arch {
-            display: inline-flex; align-items: center; gap: 0.3rem;
-            color: inherit; text-decoration: none; font-weight: 600;
-        }
-        a.activity-arch { color: #a5b4fc; }
-        a.activity-arch:hover { text-decoration: underline; }
-        .activity-arch-icon {
-            display: inline-flex; width: 16px; height: 16px; border-radius: 50%;
-            overflow: hidden; background: #111827; flex-shrink: 0; vertical-align: middle;
-        }
-        .activity-arch-icon svg { width: 100%; height: 100%; }
-        .activity-pair-sep { color: #67e8f9; font-weight: 400; margin: 0 0.1rem; }
-        .activity-score { font-size: 0.72rem; color: #a3a3a3; white-space: nowrap; flex-shrink: 0; margin-top: 0.2rem; }
-
-        /* Filter/sort toolbar */
-        .activity-toolbar {
-            display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem;
-            margin-bottom: 0.85rem; padding-bottom: 0.75rem;
-            border-bottom: 1px solid rgba(255,255,255,0.06);
-        }
-        .activity-filter-group { display: flex; flex-wrap: wrap; gap: 0.35rem; }
-        .activity-filter-btn {
-            font-size: 0.72rem; font-weight: 600; color: #a3a3a3;
-            background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);
-            border-radius: 999px; padding: 0.3rem 0.7rem; cursor: pointer;
-            transition: background .15s, color .15s, border-color .15s;
-        }
-        .activity-filter-btn:hover { color: #e5e5e5; border-color: rgba(255,255,255,0.18); }
-        .activity-filter-btn.active {
-            background: rgba(103,232,249,0.15); color: #67e8f9;
-            border-color: rgba(103,232,249,0.4);
-        }
-        .activity-toolbar-right { display: flex; gap: 0.5rem; margin-left: auto; }
-        .activity-select {
-            font-size: 0.72rem; color: #d4d4d4; background: #18181b;
-            border: 1px solid rgba(255,255,255,0.14); border-radius: 0.5rem;
-            padding: 0.3rem 0.5rem;
-        }
-        /* Most browsers paint the dropdown popup using these, not the
-           translucent .activity-select background, so without them the
-           option list falls back to the OS's light default. */
-        .activity-select option {
-            background: #18181b; color: #e5e5e5;
-        }
-        .activity-clear-filters {
-            background: none; border: none; color: #67e8f9; text-decoration: underline;
-            cursor: pointer; font-size: inherit; padding: 0;
-        }
-        .activity-show-more {
-            display: block; margin: 0.3rem 0 0 0.35rem; background: none; border: none;
-            color: #67e8f9; font-size: 0.75rem; cursor: pointer; padding: 0.15rem 0;
-        }
-        .activity-show-more:hover { text-decoration: underline; }
-
-        /* Vote-score sign coloring — a bare "+0" reads as ambiguous (no votes
-           vs. a tie), so zero gets a neutral color and no plus sign. */
-        .activity-score-val.zero { color: #737373; }
-        .activity-score-val.pos  { color: #4ade80; }
-        .activity-score-val.neg  { color: #f87171; }
-
-        .subrow-kind {
-            font-size: 0.68rem; color: #67e8f9; font-weight: 700;
-            text-transform: uppercase; letter-spacing: 0.02em;
-            display: block; margin-bottom: 0.1rem;
-        }
-
-        /* Followed Archetypes panel */
-        .followed-row {
-            display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;
-            padding: 0.7rem 0; border-top: 1px solid rgba(255,255,255,0.06);
-        }
-        .followed-row:first-child { border-top: none; padding-top: 0.25rem; }
-        .followed-row-meta { font-size: 0.72rem; color: #737373; margin-left: 0.2rem; }
-        .followed-new-badge {
-            font-size: 0.62rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em;
-            padding: 0.12rem 0.5rem; border-radius: 999px;
-            background: rgba(251,191,36,0.15); color: #fbbf24; border: 1px solid rgba(251,191,36,0.4);
-        }
-        .followed-row-actions { margin-left: auto; }
-        .btn-unfollow {
-            background: none; border: 1px solid rgba(255,255,255,0.14); color: #a3a3a3;
-            font-size: 0.72rem; font-weight: 600; padding: 0.3rem 0.7rem; border-radius: 999px;
-            cursor: pointer; transition: color .15s, border-color .15s;
-        }
-        .btn-unfollow:hover { color: #f87171; border-color: rgba(248,113,113,0.4); }
-
-        .account-nav-logout { margin-top: 1rem; }
-        .account-content { flex: 1; min-width: 0; }
-        .account-panel { animation: panelIn 0.2s ease-out; }
-        @keyframes panelIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
-
-        /* ── Profile Banner ── */
-        .profile-banner {
-            position: relative;
-            background: linear-gradient(135deg, #1e1b4b 0%, #0f172a 50%, #1e1b4b 100%);
-            border: 1px solid rgba(99, 102, 241, 0.2);
-            border-radius: 1.25rem;
-            padding: 2rem 2rem 1.75rem;
-            margin-bottom: 1rem;
-            overflow: hidden;
-        }
-
-        .profile-banner::before {
-            content: '';
-            position: absolute;
-            top: -60px;
-            right: -60px;
-            width: 280px;
-            height: 280px;
-            border-radius: 50%;
-            background: radial-gradient(circle, rgba(99, 102, 241, 0.12) 0%, transparent 70%);
-            pointer-events: none;
-        }
-
-        .profile-banner::after {
-            content: '';
-            position: absolute;
-            bottom: -40px;
-            left: 10%;
-            width: 200px;
-            height: 200px;
-            border-radius: 50%;
-            background: radial-gradient(circle, rgba(139, 92, 246, 0.08) 0%, transparent 70%);
-            pointer-events: none;
-        }
-
-        .profile-identity {
-            display: flex;
-            align-items: center;
-            gap: 1.25rem;
-            position: relative;
-            z-index: 1;
-        }
-
-        .profile-avatar {
-            width: 72px;
-            height: 72px;
-            border-radius: 50%;
-            object-fit: cover;
-            box-shadow: 0 0 0 2px rgba(99, 102, 241, 0.5), 0 0 20px rgba(99, 102, 241, 0.25);
-            flex-shrink: 0;
-            background: rgba(99, 102, 241, 0.15);
-        }
-
-        .profile-avatar-fallback {
-            width: 72px;
-            height: 72px;
-            border-radius: 50%;
-            background: linear-gradient(135deg, rgba(99,102,241,0.3), rgba(139,92,246,0.3));
-            border: 2px solid rgba(99, 102, 241, 0.5);
-            box-shadow: 0 0 20px rgba(99, 102, 241, 0.25);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 1.75rem;
-            color: rgba(165, 180, 252, 0.8);
-            flex-shrink: 0;
-        }
-
-        .profile-info {
-            flex: 1;
-            min-width: 0;
-        }
-
-        .profile-name {
-            font-size: 1.35rem;
-            font-weight: 700;
-            color: #f5f5f5;
-            margin-bottom: 0.35rem;
-            white-space: nowrap;
-            overflow: hidden;
-            text-overflow: ellipsis;
-        }
-
-        .discord-badge {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.35rem;
-            background: rgba(88, 101, 242, 0.18);
-            border: 1px solid rgba(88, 101, 242, 0.35);
-            color: #a5b4fc;
-            font-size: 0.76rem;
-            font-weight: 600;
-            padding: 0.2rem 0.6rem;
-            border-radius: 999px;
-            margin-bottom: 0.4rem;
-        }
-
-        .discord-badge i {
-            color: #7289da;
-            font-size: 0.78rem;
-        }
-
-        .profile-meta {
-            font-size: 0.78rem;
-            color: var(--text-muted, #a3a3a3);
-            margin-top: 0.1rem;
-        }
-
-        /* ── Duelist Summary ── */
-        .summary-card {
-            display: flex;
-            gap: 2rem;
-            background: rgba(23, 23, 23, 0.85);
-            border: 1px solid rgba(255, 255, 255, 0.07);
-            border-radius: 0.875rem;
-            padding: 1.25rem 1.5rem;
-            margin-bottom: 1.75rem;
-            backdrop-filter: blur(8px);
-        }
-        .summary-winrate {
-            flex: 0 0 160px;
-            text-align: center;
-            border-right: 1px solid rgba(255, 255, 255, 0.07);
-            padding-right: 2rem;
-        }
-        .summary-winrate .stat-value { font-size: 2.2rem; }
-        .summary-sub { font-size: 0.75rem; color: var(--text-muted, #a3a3a3); margin-top: 0.35rem; line-height: 1.5; }
-        .summary-most-played { flex: 1; min-width: 0; }
-        .summary-heading {
-            font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em;
-            color: var(--text-muted, #a3a3a3); font-weight: 700; margin-bottom: 0.6rem;
-        }
-        .summary-arch-row {
-            display: flex; align-items: center; gap: 0.6rem;
-            padding: 0.35rem 0; font-size: 0.85rem;
-        }
-        .summary-arch-icon {
-            display: inline-flex; width: 22px; height: 22px; border-radius: 50%;
-            overflow: hidden; background: #111827; flex-shrink: 0;
-            align-items: center; justify-content: center;
-        }
-        .summary-arch-icon svg,
-        .summary-arch-icon img { width: 100%; height: 100%; display: block; }
-        .summary-arch-meta { margin-left: auto; font-size: 0.72rem; color: var(--text-muted, #a3a3a3); white-space: nowrap; }
-
-        /* ── Profile Settings ── */
-        .settings-card {
-            background: rgba(23, 23, 23, 0.85);
-            border: 1px solid rgba(255, 255, 255, 0.07);
-            border-radius: 0.875rem;
-            margin-bottom: 1.75rem;
-            backdrop-filter: blur(8px);
-            overflow: hidden;
-        }
-        .settings-heading {
-            padding: 0.9rem 1.25rem 0.4rem;
-            color: #f5f5f5; font-size: 0.9rem; font-weight: 700;
-        }
-        .settings-body { padding: 0.25rem 1.25rem 1.25rem; }
-        .settings-field { margin-bottom: 1.1rem; }
-        .settings-field label {
-            display: block; font-size: 0.72rem; text-transform: uppercase;
-            letter-spacing: 0.05em; color: #a3a3a3; margin-bottom: 0.4rem; font-weight: 700;
-        }
-        .settings-field input[type="text"] {
-            width: 100%; max-width: 320px; background: rgba(255,255,255,0.05);
-            border: 1px solid rgba(255,255,255,0.12); border-radius: 0.5rem;
-            color: #f5f5f5; font-size: 0.85rem; padding: 0.5rem 0.7rem; font-family: inherit;
-        }
-        .settings-field input[type="text"]:focus { outline: none; border-color: #f59e0b; }
-        .settings-name-row { display: flex; align-items: center; gap: 0.6rem; }
-        .settings-counter { font-size: 0.7rem; color: #737373; }
-        .settings-hint { font-size: 0.7rem; color: #737373; margin-top: 0.35rem; }
-        .settings-fav-row {
-            display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem;
-            background: rgba(245,158,11,0.07); border: 1px solid rgba(245,158,11,0.3);
-            border-radius: 0.5rem; padding: 0.4rem 0.65rem; width: fit-content;
-            font-size: 0.85rem; color: #f5f5f5; font-weight: 600;
-        }
-        .settings-fav-icon, .settings-fav-result-icon {
-            display: inline-flex; width: 22px; height: 22px; border-radius: 50%;
-            overflow: hidden; background: #111827; align-items: center; justify-content: center;
-            flex-shrink: 0;
-        }
-        .settings-fav-icon svg, .settings-fav-result-icon svg,
-        .settings-fav-icon img, .settings-fav-result-icon img { width: 100%; height: 100%; display: block; }
-        .settings-fav-clear { color: #737373; cursor: pointer; font-size: 0.8rem; margin-left: 0.25rem; }
-        .settings-fav-clear:hover { color: #f87171; }
-        .settings-fav-results { display: flex; flex-direction: column; gap: 0.3rem; margin-top: 0.45rem; max-width: 320px; }
-        .settings-fav-result {
-            display: flex; align-items: center; gap: 0.55rem; padding: 0.4rem 0.6rem;
-            background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);
-            border-radius: 0.5rem; cursor: pointer; font-size: 0.82rem; color: #d4d4d4;
-        }
-        .settings-fav-result:hover { border-color: #f59e0b; color: #f5f5f5; }
-        .settings-check { display: flex; align-items: center; gap: 0.5rem; font-size: 0.82rem; color: #d4d4d4; cursor: pointer; text-transform: none; letter-spacing: 0; font-weight: 500; }
-        .settings-check input { accent-color: #f59e0b; width: 1rem; height: 1rem; }
-        .settings-actions { display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem; }
-        .settings-status { font-size: 0.75rem; }
-        .settings-status.ok { color: #4ade80; }
-        .settings-status.err { color: #f87171; }
-        .btn-save-settings {
-            background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.4);
-            color: #f59e0b; font-size: 0.82rem; font-weight: 700;
-            padding: 0.45rem 1.1rem; border-radius: 0.5rem; cursor: pointer; font-family: inherit;
-        }
-        .btn-save-settings:disabled { opacity: 0.5; cursor: default; }
-
-        /* Account info block */
-        .account-info-row {
-            display: flex; gap: 1rem; padding: 0.4rem 0;
-            border-top: 1px solid rgba(255,255,255,0.05);
-            font-size: 0.82rem; color: #d4d4d4;
-        }
-        .account-info-row:first-child { border-top: none; }
-        .account-info-label {
-            flex: 0 0 130px; font-size: 0.72rem; text-transform: uppercase;
-            letter-spacing: 0.05em; color: var(--text-muted, #a3a3a3); font-weight: 700;
-            padding-top: 0.1rem;
-        }
-        .provider-chip {
-            display: inline-flex; align-items: center; gap: 0.4rem;
-            font-size: 0.78rem; font-weight: 700; color: #fff;
-            padding: 0.2rem 0.6rem; border-radius: 999px;
-        }
-        .provider-discord { background: linear-gradient(to right, #5865F2, #4752C4); }
-        .provider-google  { background: linear-gradient(to right, #4285F4, #2563EB); }
-        .role-chip {
-            display: inline-flex; font-size: 0.7rem; font-weight: 800; text-transform: uppercase;
-            letter-spacing: 0.04em; color: #f59e0b; background: rgba(245,158,11,0.12);
-            border: 1px solid rgba(245,158,11,0.35); padding: 0.15rem 0.55rem; border-radius: 999px;
-        }
-
-        /* Live chip preview */
-        .chip-preview-wrap { display: flex; align-items: center; margin-bottom: 0.75rem; }
-        .chip-preview {
-            display: inline-flex; align-items: center; gap: 0.625rem;
-            background: rgba(23,23,23,0.88);
-            border: 1px solid rgba(255,255,255,0.12); border-radius: 0.75rem;
-            padding: 0.4rem 0.875rem;
-            font-size: 0.82rem; font-weight: 600; color: #f5f5f5;
-        }
-        .chip-preview .chip-avatar {
-            display: inline-flex; width: 26px; height: 26px; border-radius: 50%;
-            overflow: hidden; background: #111827; border: 1px solid rgba(255,255,255,0.25);
-            align-items: center; justify-content: center;
-        }
-        .chip-preview .chip-avatar svg { width: 100%; height: 100%; }
-        .chip-preview .chip-avatar img { width: 100%; height: 100%; object-fit: cover; }
-
-        /* Danger zone */
-        .danger-zone { border-color: rgba(239, 68, 68, 0.35); }
-        .danger-zone input[type="text"] {
-            background: rgba(255,255,255,0.05); border: 1px solid rgba(239,68,68,0.35);
-            border-radius: 0.5rem; color: #f5f5f5; font-size: 0.8rem;
-            padding: 0.45rem 0.7rem; font-family: inherit;
-        }
-        .danger-zone input[type="text"]:focus { outline: none; border-color: #f87171; }
-        .btn-danger {
-            background: rgba(239,68,68,0.12); border: 1px solid rgba(239,68,68,0.4);
-            color: #f87171; font-size: 0.82rem; font-weight: 700;
-            padding: 0.45rem 1rem; border-radius: 0.5rem; cursor: pointer; font-family: inherit;
-        }
-        .btn-danger:disabled { opacity: 0.4; cursor: not-allowed; }
-        .btn-danger:hover:not(:disabled) { background: rgba(239,68,68,0.22); }
-
-        /* ── Stats Bar ── */
-        .stats-bar {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-            gap: 0.75rem;
-            margin-bottom: 1.75rem;
-        }
-
-        .stat-card {
-            background: rgba(23, 23, 23, 0.85);
-            border: 1px solid rgba(255, 255, 255, 0.07);
-            border-radius: 0.875rem;
-            padding: 1rem 1.25rem;
-            text-align: center;
-            backdrop-filter: blur(8px);
-            transition: border-color 0.2s, transform 0.2s;
-        }
-
-        .stat-card:hover {
-            border-color: rgba(99, 102, 241, 0.25);
-            transform: translateY(-2px);
-        }
-
-        .stat-value {
-            font-size: 1.6rem;
-            font-weight: 700;
-            background: linear-gradient(135deg, #6366f1, #a78bfa);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
-            line-height: 1.1;
-            margin-bottom: 0.3rem;
-        }
-
-        .stat-label {
-            font-size: 0.72rem;
-            font-weight: 600;
-            text-transform: uppercase;
-            letter-spacing: 0.06em;
-            color: var(--text-muted, #a3a3a3);
-        }
-
-        /* ── Section bar above the list ── */
-        .list-header {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 0.75rem 0;
-            margin-bottom: 1rem;
-            border-bottom: 1px solid rgba(255, 255, 255, 0.07);
-        }
-
-        .list-header-title {
-            font-size: 0.8rem;
-            font-weight: 600;
-            color: var(--text-muted, #a3a3a3);
-            text-transform: uppercase;
-            letter-spacing: 0.06em;
-        }
-
-        #replay-count {
-            font-size: 0.78rem;
-            color: var(--text-muted, #a3a3a3);
-        }
-
-        /* ── Replay cards ── */
-        .replay-card {
-            background: var(--glass-bg, rgba(23, 23, 23, 0.85));
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            border-radius: 1rem;
-            padding: 1.25rem 1.5rem;
-            margin-bottom: 0.75rem;
-            backdrop-filter: blur(8px);
-            transition: border-color 0.2s;
-        }
-
-        .replay-card:hover {
-            border-color: rgba(99, 102, 241, 0.25);
-        }
-
-        .replay-card--win {
-            border-left: 4px solid #22c55e;
-            background: linear-gradient(90deg, rgba(34, 197, 94, 0.09), rgba(34, 197, 94, 0) 45%), var(--glass-bg, rgba(23, 23, 23, 0.85));
-        }
-        .replay-card--loss {
-            border-left: 4px solid #ef4444;
-            background: linear-gradient(90deg, rgba(239, 68, 68, 0.08), rgba(239, 68, 68, 0) 45%), var(--glass-bg, rgba(23, 23, 23, 0.85));
-        }
-        .replay-card--win:hover  { border-left-color: #4ade80; }
-        .replay-card--loss:hover { border-left-color: #f87171; }
-
-        /* Bold leading result badge (replaces the small inline chip) */
-        .replay-result-badge {
-            flex-shrink: 0;
-            align-self: flex-start;
-            min-width: 56px;
-            text-align: center;
-            font-size: 0.74rem;
-            font-weight: 800;
-            letter-spacing: 0.04em;
-            padding: 0.32rem 0.5rem;
-            border-radius: 0.5rem;
-            margin-top: 0.05rem;
-        }
-        .replay-result-badge.result-win  { background: rgba(34,197,94,0.16);  color: #4ade80; border: 1px solid rgba(34,197,94,0.4); }
-        .replay-result-badge.result-loss { background: rgba(239,68,68,0.16);  color: #f87171; border: 1px solid rgba(239,68,68,0.4); }
-
-        .replay-card--clickable { cursor: pointer; }
-        .replay-card--clickable.loading { opacity: 0.6; pointer-events: none; }
-
-        .replay-card-header {
-            display: flex;
-            align-items: flex-start;
-            gap: 0.875rem;
-            margin-bottom: 1rem;
-        }
-
-        .replay-card-header-content {
-            flex: 1;
-            min-width: 0;
-        }
-
-        .replay-icon {
-            width: 46px;
-            height: 46px;
-            border-radius: 50%;
-            overflow: hidden;
-            flex-shrink: 0;
-            background: rgba(255, 255, 255, 0.04);
-            border: 1px solid rgba(255, 255, 255, 0.12);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-        }
-
-        .replay-icon svg,
-        .replay-icon img {
-            width: 100%;
-            height: 100%;
-            display: block;
-        }
-
-        .replay-icon-fallback {
-            font-size: 1.25rem;
-            color: rgba(165, 180, 252, 0.3);
-        }
-
-        .replay-arc {
-            font-size: 1rem;
-            font-weight: 700;
-            color: var(--text-color, #f5f5f5);
-            margin-bottom: 0.25rem;
-        }
-
-        .replay-names {
-            font-size: 0.8rem;
-            color: var(--text-muted, #a3a3a3);
-        }
-
-        /* Details block — small label-over-value stats, mirroring a
-           table's "Date / Turns" column pair without needing real columns */
-        .replay-side {
-            display: flex;
-            align-items: flex-start;
-            gap: 1.25rem;
-            flex-shrink: 0;
-            padding-top: 0.05rem;
-        }
-
-        .replay-detail-item {
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            min-width: 46px;
-        }
-
-        .replay-detail-label {
-            font-size: 0.6rem;
-            font-weight: 700;
-            text-transform: uppercase;
-            letter-spacing: 0.06em;
-            color: var(--text-muted, #a3a3a3);
-            opacity: 0.7;
-            margin-bottom: 0.15rem;
-        }
-
-        .replay-detail-value {
-            font-size: 0.85rem;
-            font-weight: 700;
-            color: var(--text-color, #f5f5f5);
-            white-space: nowrap;
-        }
-
-        .otk-flag {
-            color: #f87171;
-            font-weight: 800;
-            font-size: 0.68rem;
-            margin-left: 0.3rem;
-        }
-
-        .replay-card-footer {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            flex-wrap: wrap;
-            gap: 0.75rem;
-        }
-
-        .replay-footer-actions {
-            display: flex;
-            align-items: center;
-            gap: 0.5rem;
-            flex-wrap: wrap;
-        }
-
-        /* Prominent primary action — the image's bold "WATCH REPLAY" pill */
-        .btn-watch-replay {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.5rem;
-            background: linear-gradient(135deg, #3b82f6, #2563eb);
-            border: 1px solid rgba(147, 197, 253, 0.4);
-            color: #fff;
-            font-size: 0.82rem;
-            font-weight: 700;
-            letter-spacing: 0.02em;
-            padding: 0.55rem 1.15rem;
-            border-radius: 999px;
-            cursor: pointer;
-            font-family: inherit;
-            box-shadow: 0 0 0 rgba(59, 130, 246, 0);
-            transition: box-shadow 0.2s, transform 0.15s, filter 0.15s;
-        }
-
-        .btn-watch-replay:hover:not(:disabled) {
-            filter: brightness(1.1);
-            box-shadow: 0 0 18px rgba(59, 130, 246, 0.45);
-            transform: translateY(-1px);
-        }
-
-        .btn-watch-replay:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
-
-        .btn-watch-replay i { font-size: 0.72rem; }
-
-        .replay-noanalysis {
-            color: var(--text-muted, #a3a3a3);
-            font-size: 0.8rem;
-        }
-
-        /* Quiet ghost button for secondary actions (PDF export, etc.) */
-        .btn-reanalyze,
-        .btn-pdf {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.4rem;
-            background: none;
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            color: var(--text-muted, #a3a3a3);
-            font-size: 0.76rem;
-            font-weight: 600;
-            padding: 0.35rem 0.6rem;
-            border-radius: 0.5rem;
-            cursor: pointer;
-            font-family: inherit;
-            transition: color 0.15s, background 0.15s, border-color 0.15s;
-        }
-
-        .btn-reanalyze:hover:not(:disabled) {
-            color: #a5b4fc;
-            background: rgba(99, 102, 241, 0.1);
-            border-color: rgba(99, 102, 241, 0.3);
-        }
-
-        .btn-reanalyze:disabled,
-        .btn-pdf:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
-
-        .vis-select {
-            background: transparent;
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            color: var(--text-muted, #a3a3a3);
-            font-size: 0.72rem;
-            padding: 0.3rem 0.5rem;
-            border-radius: 0.5rem;
-            cursor: pointer;
-            outline: none;
-        }
-        .vis-select:hover { border-color: rgba(255, 255, 255, 0.25); }
-
-        .btn-delete {
-            background: none;
-            border: 1px solid rgba(255, 255, 255, 0.08);
-            color: var(--text-muted, #a3a3a3);
-            width: 30px;
-            height: 30px;
-            border-radius: 0.5rem;
-            cursor: pointer;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 0.8rem;
-            transition: color 0.2s, border-color 0.2s;
-        }
-
-        .btn-delete:hover:not(:disabled) {
-            color: #f87171;
-            border-color: rgba(248, 113, 113, 0.4);
-        }
-
-        /* ── Replay meta strip ── */
-        .replay-meta-strip {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 0.4rem;
-            padding: 0.55rem 0 0;
-            margin: 0.35rem 0 0.7rem;
-            border-top: 1px solid rgba(255, 255, 255, 0.05);
-        }
-
-        .replay-badge {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.25rem;
-            font-size: 0.71rem;
-            font-weight: 600;
-            padding: 0.18rem 0.5rem;
-            border-radius: 999px;
-            white-space: nowrap;
-            font-family: inherit;
-        }
-
-        .badge-win  { background: rgba(34,197,94,0.12);  color: #4ade80; border: 1px solid rgba(34,197,94,0.3); }
-        .badge-loss { background: rgba(239,68,68,0.12);  color: #f87171; border: 1px solid rgba(239,68,68,0.3); }
-        .badge-otk  { background: rgba(239,68,68,0.12);  color: #f87171; border: 1px solid rgba(239,68,68,0.25); }
-        .badge-stat { background: rgba(255,255,255,0.05); color: #a3a3a3; border: 1px solid rgba(255,255,255,0.08); }
-        .badge-tag  { background: rgba(139,92,246,0.12); color: #c4b5fd; border: 1px solid rgba(139,92,246,0.2); }
-        .badge-more { background: rgba(255,255,255,0.05); color: #a3a3a3; border: 1px solid rgba(255,255,255,0.1); cursor: help; }
-
-        .rbadge-sep {
-            width: 1px;
-            height: 12px;
-            background: rgba(255, 255, 255, 0.1);
-            flex-shrink: 0;
-        }
-
-        /* ── Upload button ── */
-        .btn-upload {
-            display: inline-flex;
-            align-items: center;
-            gap: 0.4rem;
-            background: rgba(99, 102, 241, 0.12);
-            border: 1px solid rgba(99, 102, 241, 0.3);
-            color: #a5b4fc;
-            font-size: 0.78rem;
-            font-weight: 600;
-            padding: 0.35rem 0.75rem;
-            border-radius: 0.5rem;
-            cursor: pointer;
-            font-family: inherit;
-            transition: background 0.2s, border-color 0.2s;
-        }
-
-        .btn-upload:hover:not(:disabled) {
-            background: rgba(99, 102, 241, 0.22);
-            border-color: rgba(99, 102, 241, 0.5);
-        }
-
-        .btn-upload:disabled {
-            opacity: 0.5;
-            cursor: not-allowed;
-        }
-
-        /* Base sizing/border shared with .btn-reanalyze; only the hover tint differs */
-        .btn-pdf:hover:not(:disabled) {
-            color: #f87171;
-            background: rgba(239, 68, 68, 0.1);
-            border-color: rgba(239, 68, 68, 0.3);
-        }
-
-        /* ── Login gate (unauthenticated state) ── */
-        .login-gate {
-            text-align: center;
-            padding: 2.5rem 1rem;
-        }
-
-        .login-gate i {
-            font-size: 2.5rem;
-            color: #a3a3a3;
-            margin-bottom: 1rem;
-            display: block;
-        }
-
-        .login-gate p {
-            font-size: 1rem;
-            color: var(--text-color, #f5f5f5);
-            margin-bottom: 1.5rem;
-        }
-
-        /* Mobile-only elements remain hidden on desktop (> 768px) */
-        .mobile-account-header,
-        .mobile-account-dock,
-        .mobile-activity-switcher,
-        .mobile-settings-topbar,
-        .mobile-edit-profile-btn {
-            display: none;
-        }
-
-        /* Placed after all base rules so mobile overrides win equal-specificity ties */
-        @media (max-width: 768px) {
-            html, body {
-                overflow-x: clip;
-                background: #111827;
-            }
-
-            body[data-page="my-replays"] {
-                padding: 0 0 calc(6.5rem + env(safe-area-inset-bottom)) 0;
-            }
-
-            .home-button {
-                display: none !important;
-            }
-
-            .account-nav {
-                display: none !important;
-            }
-
-            .container {
-                padding: 1rem 0.9rem 0;
-            }
-
-            /* Clean Sticky Mobile Top Header */
-            .mobile-account-header {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 0.75rem;
-                position: sticky;
-                top: 0;
-                z-index: 45;
-                height: 54px;
-                padding: 0 1rem;
-                background: #111827;
-                border-bottom: 1px solid #1e293b;
-                transform: translateZ(0);
-            }
-            .mobile-brand-link {
-                display: flex;
-                align-items: center;
-                gap: 0.6rem;
-                text-decoration: none;
-                min-width: 0;
-            }
-            .mobile-brand-mark {
-                width: 28px;
-                height: 28px;
-                border-radius: 0.5rem;
-                background: linear-gradient(135deg, #4f46e5, #6d28d9);
-                border: 1px solid rgba(129, 140, 248, 0.35);
-                display: flex;
-                align-items: center;
-                justify-content: center;
-                flex-shrink: 0;
-                color: #fff;
-            }
-            .mobile-brand-title {
-                font-size: 0.95rem;
-                font-weight: 800;
-                color: #ffffff;
-                letter-spacing: -0.01em;
-                white-space: nowrap;
-            }
-            .mobile-header-actions {
-                display: flex;
-                align-items: center;
-                gap: 0.45rem;
-                flex-shrink: 0;
-            }
-            .mobile-mod-pill {
-                display: inline-flex;
-                align-items: center;
-                gap: 0.35rem;
-                padding: 0.38rem 0.65rem;
-                border-radius: 0.7rem;
-                background: rgba(245, 158, 11, 0.12);
-                border: 1px solid rgba(245, 158, 11, 0.32);
-                color: #fcd34d;
-                font-size: 0.75rem;
-                font-weight: 700;
-                text-decoration: none;
-                white-space: nowrap;
-            }
-            .mobile-icon-btn {
-                width: 36px;
-                height: 36px;
-                border-radius: 0.75rem;
-                background: #1b2434;
-                border: 1px solid #334155;
-                color: #cbd5e1;
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                cursor: pointer;
-                padding: 0;
-            }
-            .mobile-icon-btn.active {
-                background: rgba(79, 70, 229, 0.22);
-                border-color: rgba(129, 140, 248, 0.55);
-                color: #a5b4fc;
-            }
-
-            /* Clean 4-Tab Mobile Bottom Dock (12px labels, zero mid-word wrapping) */
-            .mobile-account-dock {
-                display: grid;
-                grid-template-columns: repeat(4, minmax(0, 1fr));
-                gap: 0.25rem;
-                position: fixed;
-                left: 0;
-                right: 0;
-                bottom: 0;
-                z-index: 50;
-                padding: 0.35rem 0.5rem calc(0.35rem + env(safe-area-inset-bottom));
-                background: #0f172a;
-                border-top: 1px solid #1e293b;
-                transform: translateZ(0);
-            }
-            .mobile-dock-btn {
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: center;
-                gap: 0.22rem;
-                padding: 0.38rem 0.25rem;
-                border-radius: 0.75rem;
-                border: none;
-                background: transparent;
-                color: #94a3b8;
-                font-family: inherit;
-                font-size: 0.75rem;
-                font-weight: 600;
-                line-height: 1.1;
-                white-space: nowrap;
-                cursor: pointer;
-            }
-            .mobile-dock-btn.active {
-                background: rgba(79, 70, 229, 0.2);
-                color: #a5b4fc;
-                font-weight: 700;
-            }
-            .mobile-dock-btn svg {
-                width: 17px;
-                height: 17px;
-                flex-shrink: 0;
-            }
-
-            /* Mobile Activity Sub-Switcher (Synergies vs Contributions) */
-            .mobile-activity-switcher {
-                display: grid;
-                grid-template-columns: 1fr 1fr;
-                gap: 0.25rem;
-                padding: 0.25rem;
-                border-radius: 0.85rem;
-                background: #161e2e;
-                border: 1px solid #1e293b;
-                margin-bottom: 0.85rem;
-            }
-            .mobile-activity-tab {
-                padding: 0.45rem 0.5rem;
-                border-radius: 0.65rem;
-                border: none;
-                background: transparent;
-                color: #94a3b8;
-                font-family: inherit;
-                font-size: 0.75rem;
-                font-weight: 700;
-                cursor: pointer;
-                white-space: nowrap;
-            }
-            .mobile-activity-tab.active {
-                background: #4f46e5;
-                color: #ffffff;
-            }
-
-            /* Mobile Settings Top Row (with safe Sign Out button) */
-            .mobile-settings-topbar {
-                display: flex;
-                align-items: center;
-                justify-content: space-between;
-                gap: 0.75rem;
-                margin-bottom: 0.85rem;
-            }
-            .mobile-settings-title {
-                font-size: 1rem;
-                font-weight: 800;
-                color: #ffffff;
-            }
-            .mobile-logout-btn {
-                display: inline-flex;
-                align-items: center;
-                gap: 0.35rem;
-                padding: 0.4rem 0.75rem;
-                border-radius: 0.7rem;
-                background: rgba(239, 68, 68, 0.12);
-                border: 1px solid rgba(239, 68, 68, 0.32);
-                color: #fca5a5;
-                font-family: inherit;
-                font-size: 0.75rem;
-                font-weight: 700;
-                cursor: pointer;
-                white-space: nowrap;
-            }
-
-            .mobile-edit-profile-btn {
-                display: inline-flex;
-                align-items: center;
-                margin-top: 0.75rem;
-                padding: 0.42rem 0.85rem;
-                border-radius: 0.65rem;
-                background: rgba(15, 23, 42, 0.85);
-                border: 1px solid #334155;
-                color: #e2e8f0;
-                font-family: inherit;
-                font-size: 0.75rem;
-                font-weight: 600;
-                cursor: pointer;
-            }
-
-            /* Cohesive, zero-blur mobile surfaces */
-            .activity-section,
-            .summary-card,
-            .settings-card,
-            .stat-card,
-            .replay-card {
-                background: #1b2434;
-                border-color: #1e293b;
-                backdrop-filter: none;
-                -webkit-backdrop-filter: none;
-            }
-            .replay-card--win {
-                background: linear-gradient(90deg, rgba(34, 197, 94, 0.1), rgba(27, 36, 52, 0) 45%), #1b2434;
-            }
-            .replay-card--loss {
-                background: linear-gradient(90deg, rgba(239, 68, 68, 0.09), rgba(27, 36, 52, 0) 45%), #1b2434;
-            }
-
-            .stats-bar {
-                grid-template-columns: repeat(2, minmax(0, 1fr));
-                gap: 0.65rem;
-                margin-bottom: 1rem;
-            }
-            .stat-card {
-                text-align: left;
-                padding: 0.9rem 1rem;
-                border-radius: 1rem;
-            }
-            .stat-value {
-                background: none;
-                -webkit-text-fill-color: #ffffff;
-                color: #ffffff;
-                font-size: 1.35rem;
-                font-variant-numeric: tabular-nums;
-            }
-            .summary-winrate .stat-value {
-                -webkit-text-fill-color: #34d399;
-                color: #34d399;
-            }
-
-            .activity-toolbar { flex-direction: column; align-items: stretch; }
-            .activity-toolbar-right { margin-left: 0; }
-            .account-layout { flex-direction: column; gap: 1rem; align-items: stretch; }
-            .replay-card-header { flex-wrap: wrap; }
-            .replay-arc, .replay-names { overflow-wrap: anywhere; }
-            .replay-side { flex-basis: 100%; margin-top: 0.5rem; padding-left: calc(46px + 0.875rem); }
-            .profile-name { white-space: normal; overflow-wrap: anywhere; }
-
-            .cc-icon-btn {
-                bottom: calc(70px + env(safe-area-inset-bottom));
-                left: 0.75rem;
-                width: 34px;
-                height: 34px;
-                opacity: 0.75;
-                box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
-            }
-        }
-
-        /* This block must stay last in the stylesheet: every selector here
-           also has a same-specificity base rule earlier in the file, and
-           equal-specificity ties go to source order, not to which @media
-           condition is narrower. Placed earlier, these overrides silently
-           lose to the base rules on real mobile viewports. */
-        @media (max-width: 640px) {
-            .summary-card { flex-direction: column; gap: 1.25rem; }
-            .summary-winrate { flex: none; border-right: none; padding-right: 0; border-bottom: 1px solid rgba(255,255,255,0.07); padding-bottom: 1rem; }
-
-            /* Compact profile banner */
-            .profile-banner { padding: 1.25rem 1rem; }
-            .profile-identity { gap: 0.9rem; }
-            .profile-avatar, .profile-avatar-fallback { width: 56px; height: 56px; }
-            .profile-avatar-fallback { font-size: 1.35rem; }
-            .profile-name { font-size: 1.15rem; white-space: normal; }
-
-            .replay-card { padding: 1rem; }
-            .list-header { flex-wrap: wrap; gap: 0.5rem; }
-
-            /* Finger-sized action row on replay cards */
-            .btn-watch-replay { padding: 0.6rem 1rem; font-size: 0.85rem; width: 100%; justify-content: center; }
-            .replay-card-footer { flex-direction: column; align-items: stretch; }
-            .replay-footer-actions { justify-content: center; }
-            .btn-reanalyze, .btn-pdf { padding: 0.5rem 0.65rem; font-size: 0.82rem; }
-            .btn-delete { width: 38px; height: 38px; font-size: 0.9rem; }
-            .btn-upload { padding: 0.5rem 0.85rem; }
-            .vis-select { padding: 0.45rem 0.5rem; }
-
-            /* Account info rows stack instead of cramping */
-            .account-info-row { flex-direction: column; gap: 0.2rem; }
-            .account-info-label { flex: none; padding-top: 0; }
-
-            /* 16px stops iOS Safari from auto-zooming these on focus */
-            .settings-field input[type="text"],
-            .danger-zone input[type="text"],
-            .vis-select { font-size: 16px; }
-
-            /* Settings cards: full-width fields and a Save row that wraps
-               instead of overflowing when the status message is long */
-            .settings-field input[type="text"] { max-width: none; }
-            .settings-fav-results { max-width: none; }
-            .settings-actions { flex-wrap: wrap; justify-content: space-between; }
-            .chip-preview-wrap { flex-wrap: wrap; row-gap: 0.4rem; }
-        }
-    </style>
+    <link rel="stylesheet" href="../assets/css/my-account.css?v=2026-12-23f">
 </head>
 
-<body data-page="my-replays">
-    <!-- Desktop Home Button (hidden on mobile) -->
-    <a href="../index.html" class="home-button" title="Return to Archetype Nexus">
-        <i class="fas fa-home"></i>
-    </a>
+<!-- data-state is what the page shows: loading, out (signed out) or in. data-duel is "open" when a
+     duel has its own screen in a narrow window. Both are set by my-replays.js. -->
+<body class="ac-body" data-page="my-replays" data-state="loading">
+    <svg hidden xmlns="http://www.w3.org/2000/svg">
+        <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+        <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8z"/></symbol>
+        <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/></symbol>
+        <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3l-5.6 2.9 1.1-6.2L3 9.600l6.200-.9z"/></symbol>
+        <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
+        <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></symbol>
+        <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></symbol>
+        <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></symbol>
+        <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></symbol>
+        <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+        <symbol id="i-right" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+        <symbol id="i-left" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+        <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+        <symbol id="i-check" viewBox="0 0 24 24"><path d="M4 12l6 6L20 6"/></symbol>
+        <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+        <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4"/></symbol>
+        <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-4 8-8 9-4-1-8-4-8-9V6z"/></symbol>
+        <symbol id="i-out" viewBox="0 0 24 24"><path d="M10 4H5v16h5M15 8l4 4-4 4M19 12H9"/></symbol>
+        <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 8V5a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h2"/></symbol>
+    </svg>
 
-    <!-- Mobile Sticky Top Header (<= 768px only) -->
-    <header class="mobile-account-header" id="mobile-account-header">
-        <a href="../index.html" class="mobile-brand-link">
-            <span class="mobile-brand-mark">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                    <path d="M12 2L20 7v10l-8 5-8-5V7l8-5z" />
-                </svg>
-            </span>
-            <span class="mobile-brand-title">Archetype Nexus</span>
-        </a>
-        <div class="mobile-header-actions">
-            <a href="../pages/Admin.html" class="mobile-mod-pill" id="mobile-admin-link" style="display:none;">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
-                </svg>
-                <span>Mod</span>
-            </a>
-            <button type="button" class="mobile-icon-btn" id="mobile-settings-btn" title="Profile &amp; Privacy Settings" aria-label="Open profile settings">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="12" cy="12" r="3" />
-                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-                </svg>
-            </button>
+    <header class="ac-bar">
+        <div class="ac-bar-inner">
+            <a href="../index.html" class="ac-square" aria-label="Home" title="Return to Archetype Nexus"><svg class="ac-icon" aria-hidden="true"><use href="#i-home"/></svg></a>
+            <span class="ac-crumbs">Archetype Nexus <span aria-hidden="true">/</span> <strong>My account</strong></span>
+            <a href="#overview" class="ac-bar-user ac-in" id="ac-bar-user" aria-label="Overview"></a>
+            <div class="ac-bar-actions ac-in">
+                <a href="Admin.html" class="ac-square ac-phone" data-mod hidden aria-label="Admin"><svg class="ac-icon" aria-hidden="true"><use href="#i-shield"/></svg></a>
+                <a href="#settings" class="ac-square ac-phone" aria-label="Settings"><svg class="ac-icon" aria-hidden="true"><use href="#i-gear"/></svg></a>
+                <button type="button" class="ac-button is-primary ac-upload" data-act="upload" aria-label="Upload a replay"><svg class="ac-icon" aria-hidden="true"><use href="#i-up"/></svg><span class="ac-upload-label">Upload a replay</span></button>
+            </div>
         </div>
     </header>
 
-    <div class="container">
-      <div class="account-layout">
+    <p class="ac-loading" role="status">Loading your account…</p>
 
-        <!-- Sidebar navigation (Google-Account style) -->
-        <nav class="account-nav" id="account-nav">
-            <button class="account-nav-item active" data-panel="home" type="button">
-                <span class="account-nav-icon nav-icon-home"><i class="fas fa-home"></i></span>
-                <span class="account-nav-label">Home</span>
-            </button>
-            <button class="account-nav-item" data-panel="settings" type="button">
-                <span class="account-nav-icon nav-icon-settings"><i class="fas fa-user-cog"></i></span>
-                <span class="account-nav-label">Profile settings</span>
-            </button>
-            <button class="account-nav-item" data-panel="replays" type="button">
-                <span class="account-nav-icon nav-icon-replays"><i class="fas fa-history"></i></span>
-                <span class="account-nav-label">Replays</span>
-            </button>
-            <button class="account-nav-item" data-panel="synergies" type="button">
-                <span class="account-nav-icon nav-icon-synergies"><i class="fas fa-link"></i></span>
-                <span class="account-nav-label">Synergy Activity</span>
-            </button>
-            <button class="account-nav-item" data-panel="contributions" type="button">
-                <span class="account-nav-icon nav-icon-contributions"><i class="fas fa-pen-to-square"></i></span>
-                <span class="account-nav-label">Contributions</span>
-            </button>
-            <button class="account-nav-item" data-panel="followed" type="button">
-                <span class="account-nav-icon nav-icon-followed"><i class="fas fa-star"></i></span>
-                <span class="account-nav-label">Followed</span>
-            </button>
-            <a class="account-nav-item" id="account-nav-admin" href="../pages/Admin.html" style="display:none;">
-                <span class="account-nav-icon nav-icon-admin"><i class="fas fa-shield-alt"></i></span>
-                <span class="account-nav-label">Admin</span>
-            </a>
-            <button class="account-nav-item account-nav-logout" id="account-nav-logout" type="button">
-                <span class="account-nav-icon nav-icon-logout"><i class="fas fa-sign-out-alt"></i></span>
-                <span class="account-nav-label">Logout</span>
-            </button>
+    <!-- ── Signed out ─────────────────────────────────────────────────── -->
+    <main class="ac-out">
+        <div>
+            <h1>Keep the duels you play</h1>
+            <p class="ac-lead">Sign in to save your replays and see how your decks are doing. It’s free, and new replays start out private.</p>
+            <div class="ac-signin">
+                <button type="button" data-act="sign-in" data-with="Discord"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><path d="M19 5.2A16 16 0 0 0 15 4l-.5 1a14 14 0 0 0-5 0L9 4a16 16 0 0 0-4 1.200C2.500 9 1.800 12.700 2.100 16.300A16 16 0 0 0 7 18.800l1-1.700a10 10 0 0 1-1.600-.8l.4-.3a11.500 11.500 0 0 0 10.400 0l.4.3a10 10 0 0 1-1.600.8l1 1.700a16 16 0 0 0 4.900-2.500c.4-4.200-.7-7.900-2.900-11.100zM8.700 14.200c-1 0-1.800-.9-1.800-2s.8-2 1.800-2 1.800.9 1.800 2-.8 2-1.800 2zm6.600 0c-1 0-1.800-.9-1.800-2s.8-2 1.800-2 1.800.9 1.800 2-.8 2-1.800 2z"/></svg>Continue with Discord</button>
+                <button type="button" class="is-google" data-act="sign-in" data-with="Google"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 48 48"><path fill="currentColor" d="M43.6 20H24v8h11.300C33.700 32.800 29.300 36 24 36c-6.600 0-12-5.400-12-12s5.400-12 12-12c3.100 0 5.800 1.100 7.900 3l5.700-5.700C34.100 6.500 29.300 4 24 4 12.900 4 4 12.900 4 24s8.900 20 20 20c11 0 20-9 20-20 0-1.300-.1-2.700-.4-4z"/></svg>Continue with Google</button>
+            </div>
+            <ul class="ac-why">
+                <li><svg class="ac-icon" aria-hidden="true"><use href="#i-play"/></svg><span class="ac-soft"><strong>Watch any duel again</strong>Every replay you upload opens on the board, move by move.</span></li>
+                <li><svg class="ac-icon" aria-hidden="true"><use href="#i-send"/></svg><span class="ac-soft"><strong>Share a good line</strong>Turn a replay into a combo guide on the deck’s page.</span></li>
+                <li><svg class="ac-icon" aria-hidden="true"><use href="#i-star"/></svg><span class="ac-soft"><strong>Follow decks</strong>See it here when they get new cards.</span></li>
+            </ul>
+            <p class="ac-out-foot"><a class="ac-link" href="Replay-Analyzer.html">Open one replay without an account<svg class="ac-icon is-small" aria-hidden="true"><use href="#i-right"/></svg></a></p>
+        </div>
+        <section class="ac-example" id="ac-example" aria-label="Example account"></section>
+    </main>
+
+    <!-- ── Signed in ──────────────────────────────────────────────────── -->
+    <div class="ac-page">
+        <nav class="ac-side" aria-label="My account">
+            <div class="ac-user" id="ac-user"></div>
+            <a class="ac-nav" data-panel="overview" href="#overview"><svg class="ac-icon" aria-hidden="true"><use href="#i-home"/></svg>Overview</a>
+            <a class="ac-nav" data-panel="replays" href="#replays"><svg class="ac-icon" aria-hidden="true"><use href="#i-play"/></svg>Replays<span class="ac-nav-note" data-note="replays"></span></a>
+            <a class="ac-nav" data-panel="submissions" href="#submissions"><svg class="ac-icon" aria-hidden="true"><use href="#i-send"/></svg>Submissions<span class="ac-nav-note is-call" data-note="submissions"></span></a>
+            <a class="ac-nav" data-panel="followed" href="#followed"><svg class="ac-icon" aria-hidden="true"><use href="#i-star"/></svg>Followed<span class="ac-nav-note is-call" data-note="followed"></span></a>
+            <a class="ac-nav" data-panel="settings" href="#settings"><svg class="ac-icon" aria-hidden="true"><use href="#i-gear"/></svg>Settings</a>
+            <a class="ac-nav" data-mod hidden href="Admin.html"><svg class="ac-icon" aria-hidden="true"><use href="#i-shield"/></svg>Admin</a>
+            <div class="ac-logout"><button type="button" class="ac-nav" data-act="log-out"><svg class="ac-icon" aria-hidden="true"><use href="#i-out"/></svg>Log out</button></div>
         </nav>
 
-        <!-- Content panels -->
-        <div class="account-content">
+        <main class="ac-main" id="ac-main" tabindex="-1">
+            <section id="panel-overview" data-show="overview" hidden></section>
 
-        <!-- ── Panel: Home ── -->
-        <div class="account-panel" id="panel-home">
-        <!-- Profile Banner -->
-        <div class="profile-banner" id="profile-banner">
-            <div class="profile-identity">
-                <!-- avatar and info rendered by JS -->
-                <div class="profile-avatar-fallback" id="profile-avatar-wrap">
-                    <i class="fab fa-discord"></i>
-                </div>
-                <div class="profile-info">
-                    <div class="profile-name" id="profile-name">Loading…</div>
-                    <div class="discord-badge" id="profile-discord-badge" style="display:none;">
-                        <i class="fab fa-discord"></i>
-                        <span id="profile-discord-tag"></span>
+            <section id="panel-replays" data-show="replays" hidden>
+                <div class="ac-list-screen">
+                    <div class="ac-title-line">
+                        <h1>Replays</h1>
+                        <p id="rp-summary" aria-live="polite"></p>
                     </div>
-                    <div class="profile-meta" id="profile-since"></div>
-                    <div class="profile-meta" id="profile-favorite" style="display:none;"></div>
-                    <button type="button" class="mobile-edit-profile-btn" id="mobile-edit-profile-btn">Edit Profile</button>
-                </div>
-            </div>
-        </div>
-
-        <!-- Stats Bar -->
-        <div class="stats-bar" id="stats-bar" style="display:none;">
-            <div class="stat-card">
-                <div class="stat-value" id="stat-total">—</div>
-                <div class="stat-label">Replays</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-value" id="stat-public">—</div>
-                <div class="stat-label">Public</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-value" id="stat-archetypes">—</div>
-                <div class="stat-label">Archetypes</div>
-            </div>
-            <div class="stat-card">
-                <div class="stat-value" id="stat-latest">—</div>
-                <div class="stat-label">Latest Upload</div>
-            </div>
-        </div>
-
-        <!-- Duelist Summary (win rate + most played, from replay metadata) -->
-        <div class="summary-card" id="duelist-summary" style="display:none;">
-            <div class="summary-block summary-winrate">
-                <div class="stat-value" id="summary-winrate">—</div>
-                <div class="stat-label">Win rate</div>
-                <div class="summary-sub" id="summary-record"></div>
-            </div>
-            <div class="summary-block summary-most-played">
-                <div class="summary-heading">Most played</div>
-                <div id="summary-archetypes"></div>
-            </div>
-        </div>
-        </div>
-
-        <!-- ── Panel: Profile Settings ── -->
-        <div class="account-panel" id="panel-settings" style="display:none;">
-        <div class="mobile-settings-topbar">
-            <span class="mobile-settings-title">Settings</span>
-            <button type="button" class="mobile-logout-btn" id="mobile-logout-btn">
-                <i class="fas fa-sign-out-alt"></i>
-                <span>Sign out</span>
-            </button>
-        </div>
-
-        <!-- Account info (read-only) -->
-        <div class="settings-card" id="account-info-card" style="display:none;">
-            <div class="settings-heading">
-                <i class="fas fa-id-card" style="margin-right:0.5rem;color:#93c5fd;"></i>Account
-            </div>
-            <div class="settings-body">
-                <div class="account-info-row"><span class="account-info-label">Signed in with</span><span id="account-provider">—</span></div>
-                <div class="account-info-row"><span class="account-info-label">Email</span><span id="account-email">—</span></div>
-                <div class="account-info-row"><span class="account-info-label">Member since</span><span id="account-since">—</span></div>
-                <div class="account-info-row" id="account-role-row" style="display:none;"><span class="account-info-label">Role</span><span id="account-role"></span></div>
-                <div class="account-info-row"><span class="account-info-label">Name change</span><span id="account-namechange">—</span></div>
-            </div>
-        </div>
-
-        <div class="settings-card" id="settings-card" style="display:none;">
-            <div class="settings-heading">
-                <i class="fas fa-user-cog" style="margin-right:0.5rem;color:#f59e0b;"></i>Profile Settings
-            </div>
-            <div class="chip-preview-wrap">
-                <span class="settings-hint" style="margin:0 0.5rem 0 1.25rem;">Preview:</span>
-                <span class="chip-preview" id="chip-preview"></span>
-            </div>
-            <div class="settings-body" id="settings-body">
-                <div class="settings-field">
-                    <label for="setting-displayname">Display name</label>
-                    <div class="settings-name-row">
-                        <input type="text" id="setting-displayname" maxlength="24" autocomplete="off">
-                        <span class="settings-counter" id="setting-name-counter"></span>
+                    <div class="ac-filters" id="rp-filters">
+                        <label class="ac-search">
+                            <span class="ac-sr">Search by deck or opponent</span>
+                            <svg class="ac-icon" aria-hidden="true"><use href="#i-search"/></svg>
+                            <input type="search" class="ac-input" id="rp-search" placeholder="Search by deck or opponent" autocomplete="off">
+                        </label>
+                        <div class="ac-segment" role="group" aria-label="Result" id="rp-result"></div>
+                        <div class="ac-segment" role="group" aria-label="Turn order" id="rp-order"></div>
                     </div>
-                    <div class="settings-hint">3–24 characters · can be changed once per week · shown on all your submissions</div>
+                    <div class="ac-chips ac-deck-chips" role="group" aria-label="Your deck" id="rp-decks"></div>
                 </div>
-
-                <div class="settings-field">
-                    <label for="setting-favorite-search">Favorite archetype</label>
-                    <div class="settings-fav-row" id="setting-fav-selected" style="display:none;">
-                        <span class="settings-fav-icon" id="setting-fav-icon"></span>
-                        <span id="setting-fav-name"></span>
-                        <span class="settings-fav-clear" id="setting-fav-clear" title="Clear favorite">✕</span>
+                <div class="ac-split" id="rp-split">
+                    <div class="ac-list-screen">
+                        <div class="ac-duel-head" aria-hidden="true" id="rp-head"><span></span><span>Decks</span><span>Opponent</span><span>You went</span><span>Turns</span><span>Uploaded</span></div>
+                        <ul id="rp-list"></ul>
+                        <div id="rp-foot"></div>
                     </div>
-                    <input type="text" id="setting-favorite-search" placeholder="Search archetypes…" autocomplete="off">
-                    <div class="settings-fav-results" id="setting-fav-results"></div>
+                    <aside class="ac-card" id="rp-card" aria-label="Selected duel"></aside>
                 </div>
+            </section>
 
-                <div class="settings-field">
-                    <label class="settings-check">
-                        <input type="checkbox" id="setting-archetype-avatar">
-                        Use my favorite archetype's icon as my avatar
-                    </label>
-                </div>
+            <section id="panel-submissions" data-show="submissions" hidden></section>
 
-                <div class="settings-field">
-                    <label class="settings-check">
-                        <input type="checkbox" id="setting-hide-badge">
-                        Hide my favorite archetype on public submissions
-                    </label>
-                </div>
-
-                <div class="settings-actions">
-                    <span class="settings-status" id="setting-status"></span>
-                    <button class="btn-save-settings" id="btn-save-settings" type="button">
-                        <i class="fas fa-save" style="margin-right:0.35rem;"></i>Save
-                    </button>
-                </div>
-            </div>
-        </div>
-
-        <!-- Replay privacy (bulk) -->
-        <div class="settings-card" id="replay-privacy-card" style="display:none;">
-            <div class="settings-heading">
-                <i class="fas fa-eye" style="margin-right:0.5rem;color:#86efac;"></i>Replay Privacy
-            </div>
-            <div class="settings-body">
-                <div class="settings-hint" id="privacy-summary" style="margin-bottom:0.7rem;">—</div>
-                <div style="display:flex;gap:0.6rem;flex-wrap:wrap;">
-                    <button class="btn-save-settings" id="btn-all-public" type="button">
-                        <i class="fas fa-globe" style="margin-right:0.35rem;"></i>Make all public
-                    </button>
-                    <button class="btn-save-settings" id="btn-all-private" type="button">
-                        <i class="fas fa-lock" style="margin-right:0.35rem;"></i>Make all private
-                    </button>
-                    <span class="settings-status" id="privacy-status"></span>
-                </div>
-            </div>
-        </div>
-
-        <!-- Danger zone -->
-        <div class="settings-card danger-zone" id="danger-zone-card" style="display:none;">
-            <div class="settings-heading" style="color:#f87171;">
-                <i class="fas fa-triangle-exclamation" style="margin-right:0.5rem;"></i>Danger Zone
-            </div>
-            <div class="settings-body">
-                <div class="settings-hint" style="margin-bottom:0.7rem;">
-                    Permanently delete <strong id="danger-count">all</strong> of your replays. This cannot be undone.
-                    Combo guides you've already submitted stay published — they just lose their linked replay.
-                </div>
-                <div style="display:flex;gap:0.6rem;flex-wrap:wrap;align-items:center;">
-                    <input type="text" id="danger-confirm" placeholder='Type "DELETE" to confirm' autocomplete="off"
-                           style="max-width:220px;">
-                    <button class="btn-danger" id="btn-delete-all" type="button" disabled>
-                        <i class="fas fa-trash-alt" style="margin-right:0.35rem;"></i>Delete all replays
-                    </button>
-                    <span class="settings-status" id="danger-status"></span>
-                </div>
-            </div>
-        </div>
-        </div>
-
-        <!-- ── Panel: My Replays ── -->
-        <div class="account-panel" id="panel-replays" style="display:none;">
-        <!-- Hidden file input for replay upload -->
-        <input type="file" id="replay-upload-input" accept=".yrpx" style="display:none;">
-
-        <!-- Replay list section -->
-        <div class="list-header" id="list-header" style="display:none;">
-            <span class="list-header-title"><i class="fas fa-history" style="margin-right:0.4rem;opacity:0.6;"></i>Saved Replays</span>
-            <div style="display:flex;align-items:center;gap:0.75rem;">
-                <button class="btn-upload" onclick="document.getElementById('replay-upload-input').click()">
-                    <i class="fas fa-upload"></i> Upload Replay
-                </button>
-                <span id="replay-count"></span>
-            </div>
-        </div>
-
-        <div id="replay-list"></div>
-        </div>
-
-        <!-- ── Panel: Synergy Activity ── -->
-        <div class="account-panel" id="panel-synergies" style="display:none;">
-            <div class="mobile-activity-switcher" role="tablist" aria-label="Activity sections">
-                <button type="button" class="mobile-activity-tab active" data-mob-subpanel="synergies">Synergy Activity</button>
-                <button type="button" class="mobile-activity-tab" data-mob-subpanel="contributions">Contributions</button>
-            </div>
-            <div class="activity-section">
-                <div class="activity-heading"><i class="fas fa-link"></i>Synergy Activity</div>
-                <div class="activity-toolbar" id="synergy-toolbar" style="display:none;">
-                    <div class="activity-filter-group" role="group" aria-label="Filter by type">
-                        <button type="button" class="activity-filter-btn active" data-filter-type="suggestion">Suggestions</button>
-                        <button type="button" class="activity-filter-btn" data-filter-type="reason">Explanations</button>
-                        <button type="button" class="activity-filter-btn" data-filter-type="linkvote">Pair votes</button>
-                        <button type="button" class="activity-filter-btn" data-filter-type="reasonvote">Explanation votes</button>
+            <section id="panel-followed" data-show="followed" hidden>
+                <div class="ac-follow-top">
+                    <div>
+                        <h1>Followed decks</h1>
+                        <p class="ac-lead">A deck with new cards stays at the top until you’ve seen them.</p>
                     </div>
-                    <div class="activity-toolbar-right">
-                        <select id="synergy-status-filter" class="activity-select" aria-label="Filter by status">
-                            <option value="all">All statuses</option>
-                            <option value="pending">Pending</option>
-                            <option value="approved">Approved</option>
-                            <option value="rejected">Rejected</option>
-                            <option value="superseded">Superseded</option>
-                        </select>
-                        <select id="synergy-sort" class="activity-select" aria-label="Sort by">
-                            <option value="newest">Newest activity</option>
-                            <option value="name">Pairing name</option>
-                            <option value="status">Status</option>
-                        </select>
+                    <div class="ac-picker">
+                        <label class="ac-label" for="fw-add">Follow another deck</label>
+                        <input type="search" class="ac-input" id="fw-add" placeholder="Deck name" autocomplete="off">
                     </div>
                 </div>
-                <div id="activity-groups"><div class="activity-empty">Loading…</div></div>
-            </div>
-        </div>
+                <div id="fw-body"></div>
+            </section>
 
-        <!-- ── Panel: My Contributions ── -->
-        <div class="account-panel" id="panel-contributions" style="display:none;">
-            <div class="mobile-activity-switcher" role="tablist" aria-label="Activity sections">
-                <button type="button" class="mobile-activity-tab" data-mob-subpanel="synergies">Synergy Activity</button>
-                <button type="button" class="mobile-activity-tab active" data-mob-subpanel="contributions">Contributions</button>
-            </div>
-            <div class="activity-section">
-                <div class="activity-heading"><i class="fas fa-pen-to-square"></i>My Contributions</div>
-                <div class="contribution-summary" id="contribution-summary" style="display:none;"></div>
-                <div class="activity-toolbar" id="contribution-toolbar" style="display:none;">
-                    <div class="activity-filter-group" role="group" aria-label="Filter by type">
-                        <button type="button" class="activity-filter-btn active" data-filter-type="all">All</button>
-                        <button type="button" class="activity-filter-btn" data-filter-type="section">Section edits</button>
+            <section id="panel-settings" data-show="settings" hidden>
+                <h1>Settings</h1>
+
+                <section class="ac-group" aria-labelledby="st-profile">
+                    <div>
+                        <h2 id="st-profile">Profile</h2>
+                        <p>Your name shows next to the guides and edits you send in.</p>
                     </div>
-                    <div class="activity-toolbar-right">
-                        <select id="contribution-status-filter" class="activity-select" aria-label="Filter by status">
-                            <option value="all">All statuses</option>
-                            <option value="pending">Pending</option>
-                            <option value="approved">Approved</option>
-                            <option value="rejected">Rejected</option>
-                            <option value="superseded">Superseded</option>
-                        </select>
-                        <select id="contribution-sort" class="activity-select" aria-label="Sort by">
-                            <option value="newest">Newest activity</option>
-                            <option value="name">Archetype name</option>
-                            <option value="status">Status</option>
-                        </select>
+                    <div>
+                        <div>
+                            <label class="ac-label" for="st-name">Display name</label>
+                            <input type="text" class="ac-input ac-narrow" id="st-name" maxlength="24" autocomplete="off" aria-describedby="st-name-hint">
+                            <p class="ac-hint" id="st-name-hint">3 to 24 characters. You can change it once a week.</p>
+                        </div>
+                        <div>
+                            <label class="ac-label" for="st-favourite">Favourite deck</label>
+                            <div class="ac-favourite" id="st-favourite-now"></div>
+                            <div class="ac-picker ac-narrow"><input type="search" class="ac-input" id="st-favourite" placeholder="Deck name" autocomplete="off"></div>
+                            <label class="ac-check"><input type="checkbox" id="st-badge">Show it next to my name</label>
+                        </div>
+                        <fieldset>
+                            <legend class="ac-label">Picture</legend>
+                            <div class="ac-options" id="st-picture"></div>
+                            <p class="ac-hint">This one is just for you, here and at the top of the front page.</p>
+                        </fieldset>
+                        <div>
+                            <span class="ac-label">How others see you</span>
+                            <div class="ac-preview" id="st-preview"></div>
+                        </div>
+                        <div class="ac-save">
+                            <button type="button" class="ac-button is-primary" data-act="save-profile">Save profile</button>
+                            <p class="ac-status" id="st-status" role="status"></p>
+                        </div>
                     </div>
-                </div>
-                <div id="contribution-groups"><div class="activity-empty">Loading…</div></div>
-            </div>
-        </div>
+                </section>
 
-        <!-- ── Panel: Followed Archetypes ── -->
-        <div class="account-panel" id="panel-followed" style="display:none;">
-            <div class="activity-section">
-                <div class="activity-heading"><i class="fas fa-star"></i>Followed Archetypes</div>
-                <div id="followed-groups"><div class="activity-empty">Loading…</div></div>
-            </div>
-        </div>
+                <section class="ac-group" aria-labelledby="st-names" id="st-names-group">
+                    <div>
+                        <h2 id="st-names">Your names in duels</h2>
+                        <p>A replay file doesn’t say which player you are. We look for these names, so your wins and decks are counted right.</p>
+                    </div>
+                    <div>
+                        <div class="ac-chips" id="st-name-list"></div>
+                        <form id="st-name-form">
+                            <label class="ac-label" for="st-name-add">Add a name you duel under</label>
+                            <div class="ac-add">
+                                <input type="text" class="ac-input" id="st-name-add" maxlength="40" placeholder="As it shows in the duel" autocomplete="off">
+                                <button type="submit" class="ac-button">Add</button>
+                            </div>
+                        </form>
+                        <div id="st-name-found"></div>
+                    </div>
+                </section>
 
-        </div><!-- /.account-content -->
-      </div><!-- /.account-layout -->
+                <section class="ac-group" aria-labelledby="st-privacy">
+                    <div>
+                        <h2 id="st-privacy">Who can see your replays</h2>
+                        <p>You can still change each replay by itself.</p>
+                    </div>
+                    <div>
+                        <fieldset>
+                            <legend class="ac-label">New uploads</legend>
+                            <div class="ac-options" id="st-uploads">
+                                <label class="ac-option"><input type="radio" name="uploads" value="private"><svg class="ac-icon" aria-hidden="true"><use href="#i-lock"/></svg>Private</label>
+                                <label class="ac-option"><input type="radio" name="uploads" value="public"><svg class="ac-icon" aria-hidden="true"><use href="#i-eye"/></svg>Public</label>
+                            </div>
+                        </fieldset>
+                        <div id="st-bulk"></div>
+                    </div>
+                </section>
+
+                <section class="ac-group" aria-labelledby="st-account">
+                    <div><h2 id="st-account">Account</h2></div>
+                    <div>
+                        <dl class="ac-account" id="st-account-facts"></dl>
+                        <div class="ac-buttons"><button type="button" class="ac-button" data-act="log-out"><svg class="ac-icon" aria-hidden="true"><use href="#i-out"/></svg>Log out</button></div>
+                    </div>
+                </section>
+
+                <section class="ac-group" aria-labelledby="st-delete">
+                    <div><h2 id="st-delete">Delete all replays</h2></div>
+                    <div id="st-delete-body"></div>
+                </section>
+            </section>
+        </main>
     </div>
 
-    <!-- Clean 4-Tab Mobile Bottom Dock (<= 768px only) -->
-    <nav class="mobile-account-dock" id="mobile-account-dock" aria-label="Mobile account navigation">
-        <button type="button" class="mobile-dock-btn active" data-mob-panel="home">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1v-9.5z" />
-            </svg>
-            <span>Overview</span>
-        </button>
-        <button type="button" class="mobile-dock-btn" data-mob-panel="replays">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="5 3 19 12 5 21 5 3" />
-            </svg>
-            <span>Replays</span>
-        </button>
-        <button type="button" class="mobile-dock-btn" data-mob-panel="followed">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-            </svg>
-            <span>Followed</span>
-        </button>
-        <button type="button" class="mobile-dock-btn" data-mob-panel="activity">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 20h9" />
-                <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
-            </svg>
-            <span>Activity</span>
-        </button>
+    <nav class="ac-dock" aria-label="My account">
+        <a data-panel="overview" href="#overview"><svg class="ac-icon" aria-hidden="true"><use href="#i-home"/></svg>Overview</a>
+        <a data-panel="replays" href="#replays"><svg class="ac-icon" aria-hidden="true"><use href="#i-play"/></svg>Replays</a>
+        <a data-panel="submissions" href="#submissions"><svg class="ac-icon" aria-hidden="true"><use href="#i-send"/></svg>Submissions<span data-dot="submissions" hidden><i></i><span class="ac-sr">, something to look at</span></span></a>
+        <a data-panel="followed" href="#followed"><svg class="ac-icon" aria-hidden="true"><use href="#i-star"/></svg>Followed<span data-dot="followed" hidden><i></i><span class="ac-sr">, new cards</span></span></a>
     </nav>
 
+    <input type="file" id="ac-file" accept=".yrpx,.yrpX" hidden>
+    <p class="ac-toast" id="ac-toast" role="status" hidden></p>
+
+    <!-- A yes-or-no question; ask() in my-replays.js fills it in -->
+    <dialog class="ac-dialog" id="ac-ask" aria-labelledby="ac-ask-title">
+        <form method="dialog">
+            <div>
+                <h2 id="ac-ask-title"></h2>
+                <p id="ac-ask-text"></p>
+            </div>
+            <div id="ac-ask-typed">
+                <label class="ac-label" for="ac-ask-input">Type DELETE to go on</label>
+                <input type="text" class="ac-input" id="ac-ask-input" autocomplete="off" autocapitalize="characters">
+            </div>
+            <div class="ac-buttons">
+                <button type="button" class="ac-button" data-act="close-dialog">Cancel</button>
+                <button type="submit" class="ac-button" id="ac-ask-go" value="yes"></button>
+            </div>
+        </form>
+    </dialog>
+
+    <dialog class="ac-dialog" id="ac-guide" aria-labelledby="ac-guide-title">
+        <form id="gd-form">
+            <div>
+                <h2 id="ac-guide-title">Share as a combo guide</h2>
+                <p>It goes on the deck’s page, where others can step through your line and vote on it. A moderator reads it first.</p>
+            </div>
+            <div>
+                <label class="ac-label" for="gd-title">Title</label>
+                <input type="text" class="ac-input" id="gd-title" maxlength="100" autocomplete="off">
+            </div>
+            <div>
+                <label class="ac-label" for="gd-text">What should people know? (optional)</label>
+                <textarea class="ac-input" id="gd-text" rows="4" maxlength="500" placeholder="The cards you need to open with, whether it works going second, and the board you end on."></textarea>
+            </div>
+            <div class="ac-picker">
+                <label class="ac-label" for="gd-deck">Deck page</label>
+                <input type="search" class="ac-input" id="gd-deck" placeholder="Deck name" autocomplete="off">
+            </div>
+            <p class="ac-error" id="gd-error" role="alert" hidden></p>
+            <div class="ac-buttons">
+                <button type="button" class="ac-button" data-act="close-dialog">Cancel</button>
+                <button type="submit" class="ac-button is-primary" id="gd-send">Send it in</button>
+            </div>
+        </form>
+    </dialog>
+
     <script src="../assets/js/archetypes-index.js"></script>
-    <script src="../assets/js/card-loader.js"></script>
-    <script src="../assets/js/my-replays.js"></script>
+    <script src="../assets/js/account-shell.js?v=2026-12-23a"></script>
+    <script src="../assets/js/my-replays.js?v=2026-12-23e"></script>
     <script src="../assets/js/cookie-consent.js"></script>
     <script src="../assets/js/cookie-consent-config.js"></script>
 </body>

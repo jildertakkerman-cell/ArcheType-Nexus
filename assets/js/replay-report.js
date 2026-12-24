@@ -396,14 +396,17 @@
         return [...tally].sort((x, y) => y[1] - x[1]);
     }
 
-    // What a deck is: "Destiny HERO and Adventurer"
-    function deckTheme(deck, archetypeOf) {
+    // The one or two archetypes a deck is built around
+    function mainArchetypes(deck, archetypeOf) {
         const [first, ...others] = archetypesIn(deck, archetypeOf);
-        if (!first || first[1] < 5) return '';
+        if (!first || first[1] < 5) return [];
         // "Rose" says nothing next to "Rose Dragon"
         const second = others.find(([name]) => !first[0].includes(name) && !name.includes(first[0]));
-        return listing([first, second].filter(a => a && a[1] >= 5 && a[1] >= first[1] * 0.4).map(([name]) => name));
+        return [first, second].filter(a => a && a[1] >= 5 && a[1] >= first[1] * 0.4).map(([name]) => name);
     }
+
+    // What a deck is: "Destiny HERO and Adventurer"
+    const deckTheme = (deck, archetypeOf) => listing(mainArchetypes(deck, archetypeOf));
 
     // The passcode of the card that stands for a player: the monster that did the most in
     // this duel, or else the one their deck has the most copies of. 0 when there's none.
@@ -502,5 +505,5 @@
         return n ? `${word(n)} ${plural(n, 'turn')}, ${moves} moves` : `${moves} moves`;
     }
 
-    return { build, headline, deckTheme, faceCard, points, plural, listing, possessive };
+    return { build, headline, mainArchetypes, deckTheme, faceCard, points, plural, listing, possessive };
 });

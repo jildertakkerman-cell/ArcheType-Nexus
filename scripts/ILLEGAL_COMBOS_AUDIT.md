@@ -1,11 +1,11 @@
 # Headless Yu-Gi-Oh! OCGCore HTML Combo Audit
 
-Generated: Tue, 22 Dec 2026 17:00:29 GMT
+Generated: Wed, 23 Dec 2026 23:09:07 GMT
 
 ### Summary
 - **Pages Audited**: 407
 - **Total Combos Audited**: 530
-- **Total Steps Audited**: 1756
+- **Total Steps Audited**: 1758
 - **100% Legal Confirmed**: 530
 - **Partially Verified** (no illegal play found; some prose steps could not be simulated): 0
 - **Likely Illegal** (the card was in place and the engine refused the action): 0

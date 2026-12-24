@@ -111,6 +111,24 @@
         },
 
         /**
+         * The back end saves a replay as private. Make it public when the user chose
+         * that for new uploads (My account, Settings). Uploading a file again gives back
+         * the row it already had, and that one keeps the visibility it was given: only a
+         * row from the last few minutes changes.
+         */
+        async publishNewReplay(replayid) {
+            const c = _getClient();
+            if (!c) return;
+            // Asked from the server: this tab's copy can be older than the choice
+            const { data } = await c.auth.getUser();
+            if (data?.user?.user_metadata?.account?.uploads !== 'public') return;
+            const { error } = await c.from('replays').update({ visibility: 'public' })
+                .eq('replayid', replayid)
+                .gte('createdon', new Date(Date.now() - 5 * 60e3).toISOString());
+            if (error) throw error;
+        },
+
+        /**
          * Discord re-approves an already-authorised app without showing
          * anything, so a logged-out user clicking "Discord" lands straight
          * back in the same account. prompt=consent forces the authorise screen.

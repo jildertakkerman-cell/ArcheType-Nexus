@@ -1526,7 +1526,14 @@
 
         parts.push(`<details class="dl-hand-how">
             <summary>How it’s worked out</summary>
-            <p>Each card’s roles come from the card database’s gameplay tags and the actions behind them, as they are today.</p>
+            ${RULES_HTML}
+            ${a.combos.total ? '<p>Curated lines are the site’s combo-lab lines whose cards are all in this list. A line counts when every card it starts with in hand is here.</p>' : ''}
+        </details>`);
+        return parts.join('');
+    }
+
+    // How a hand is judged, in words
+    const RULES_HTML = `<p>Each card’s roles come from the card database’s gameplay tags and the actions behind them, as they are today.</p>
             <ul>
                 <li><strong>Starter</strong>: one of its effects takes a card from your Deck with nothing else needed. It’s the same rule as the card browser’s Small World score.</li>
                 <li><strong>Search</strong>: a generic searcher. It counts as a starter while a starter it can fetch is still in the Deck. <strong>Small World</strong> counts when a monster in hand reaches a starter in the Deck.</li>
@@ -1534,11 +1541,7 @@
                 <li><strong>Hand trap</strong>: used from the hand during your opponent’s turn. <strong>Breaker</strong>: removes or negates cards on your opponent’s field.</li>
                 <li><strong>Needs setup</strong>: a monster that can’t reach the field on its own (Level 5 or higher, a Ritual Monster, or one that can’t be Normal Summoned).</li>
             </ul>
-            <p><strong>Brick</strong>: no starter (shown as “No starter” in lists with few one-card starters). <strong>Playable</strong>: one. <strong>Strong</strong>: a starter and an extender, or two different starters. <strong>Ideal</strong>: two different starters and a hand trap (or, going second, a breaker). Two copies of one starter count once, since most starters work once per turn.</p>
-            ${a.combos.total ? '<p>Curated lines are the site’s combo-lab lines whose cards are all in this list. A line counts when every card it starts with in hand is here.</p>' : ''}
-        </details>`);
-        return parts.join('');
-    }
+            <p><strong>Brick</strong>: no starter (shown as “No starter” in lists with few one-card starters). <strong>Playable</strong>: one. <strong>Strong</strong>: a starter and an extender, or two different starters. <strong>Ideal</strong>: two different starters and a hand trap (or, going second, a breaker). Two copies of one starter count once, since most starters work once per turn.</p>`;
 
     // ---------- Simulated opening hands (handSampler) ----------
 
@@ -1553,38 +1556,106 @@
         return n && p < 1 ? '<1%' : n < SIMULATED && p > 99 ? '>99%' : `${Math.round(p)}%`;
     }
 
-    // `runs`: [{ label, size, counts }]
-    function oddsHtml(runs, data) {
-        const name = level => (level === 'unrated' ? 'Not rated' : verdictLabel(level, data));
-        const tone = level => `dl-odds--${level === 'brick' && fewStarters(data) ? 'soft' : level}`;
-        const levels = [...Object.keys(VERDICTS), 'unrated'].filter(level => level !== 'unrated' || runs.some(run => run.counts.unrated));
-        const unknown = Object.keys(data.cards).filter(n => data.cards[n].roles.includes('nodata'));
-        const bar = run => levels.filter(level => run.counts[level]).map(level => {
+    // Both ways to open, SIMULATED hands each: [{ label, size, counts }]. In slices, so a slow phone
+    // stays responsive.
+    async function simulate(list, data) {
+        const runs = [['Going first', 5], ['Going second', 6]].map(([label, size]) => ({ label, size, draw: handSampler(list, data, size) }));
+        for (let drawn = 0; drawn < SIMULATED; drawn += 1000) {
+            await new Promise(resolve => setTimeout(resolve));
+            runs.forEach(run => { run.counts = run.draw(1000); });
+        }
+        return runs;
+    }
+
+    const levelName = (level, data) => (level === 'unrated' ? 'Not rated' : verdictLabel(level, data));
+    const levelTone = (level, data) => `dl-odds--${level === 'brick' && fewStarters(data) ? 'soft' : level}`;
+    const levelRule = (level, data) => (level === 'brick' && fewStarters(data) ? 'no card that starts alone' : VERDICT_RULES[level]);
+    const levelsIn = runs => [...Object.keys(VERDICTS), 'unrated'].filter(level => level !== 'unrated' || runs.some(run => run.counts.unrated));
+
+    // One run: its name and its bar. `note` goes behind the hand size.
+    function oddsRowHtml(run, data, levels, note = '') {
+        const bar = levels.filter(level => run.counts[level]).map(level => {
             const n = run.counts[level];
             // decklist.css hides the number in a block too narrow for it; the table has them all
-            return `<span class="dl-odds-part ${tone(level)}" style="flex-grow: ${n}" title="${escapeHtml(`${name(level)}: ${share(n)} (${n.toLocaleString('en-US')} of ${SIMULATED.toLocaleString('en-US')} hands)`)}"><span>${share(n)}</span></span>`;
+            return `<span class="dl-odds-part ${levelTone(level, data)}" style="flex-grow: ${n}" title="${escapeHtml(`${levelName(level, data)}: ${share(n)} (${n.toLocaleString('en-US')} of ${SIMULATED.toLocaleString('en-US')} hands)`)}"><span>${share(n)}</span></span>`;
         }).join('');
+        return `
+                <div class="dl-odds-row">
+                    <p class="dl-odds-name">${run.label} <span class="dl-hand-muted">${run.size} cards${note}</span></p>
+                    <div class="dl-odds-bar" role="img" aria-label="${escapeHtml(`${run.label}: ${levels.map(level => `${levelName(level, data)} ${share(run.counts[level])}`).join(', ')}`)}">${bar}</div>
+                </div>`;
+    }
+
+    // `entries`: [{ level, data }], one per colour
+    const oddsLegendHtml = entries => `<ul class="dl-odds-legend">${entries.map(({ level, data }) => `<li><span class="dl-odds-key ${levelTone(level, data)}" aria-hidden="true"></span><span><strong>${levelName(level, data)}</strong> <span class="dl-hand-muted">${levelRule(level, data)}</span></span></li>`).join('')}</ul>`;
+
+    // What the numbers can't tell about this list
+    function oddsCaveatsHtml(data, levels) {
+        const unknown = Object.keys(data.cards).filter(n => data.cards[n].roles.includes('nodata'));
+        const note = text => `<p class="dl-hand-caveat"><i class="fas fa-info-circle" aria-hidden="true"></i> ${escapeHtml(text)}</p>`;
+        return (starterCaveat(data) ? note(starterCaveat(data)) : '')
+            + (unknown.length && levels.includes('unrated') ? note(`The card database has no data for ${joinNames(unknown)} yet, so some hands can’t be rated.`) : '');
+    }
+
+    function oddsHtml(runs, data) {
+        const levels = levelsIn(runs);
         return `
             <div class="dl-odds-head">
                 <p class="dl-label">Opening hands</p>
                 <p class="dl-hand-muted">${SIMULATED.toLocaleString('en-US')} simulated hands each way</p>
             </div>
-            ${runs.map(run => `
-                <div class="dl-odds-row">
-                    <p class="dl-odds-name">${run.label} <span class="dl-hand-muted">${run.size} cards</span></p>
-                    <div class="dl-odds-bar" role="img" aria-label="${escapeHtml(`${run.label}: ${levels.map(level => `${name(level)} ${share(run.counts[level])}`).join(', ')}`)}">${bar(run)}</div>
-                </div>`).join('')}
-            <ul class="dl-odds-legend">${levels.map(level => `<li><span class="dl-odds-key ${tone(level)}" aria-hidden="true"></span><span><strong>${name(level)}</strong> <span class="dl-hand-muted">${level === 'brick' && fewStarters(data) ? 'no card that starts alone' : VERDICT_RULES[level]}</span></span></li>`).join('')}</ul>
-            ${starterCaveat(data) ? `<p class="dl-hand-caveat"><i class="fas fa-info-circle" aria-hidden="true"></i> ${escapeHtml(starterCaveat(data))}</p>` : ''}
-            ${unknown.length && levels.includes('unrated') ? `<p class="dl-hand-caveat"><i class="fas fa-info-circle" aria-hidden="true"></i> The card database has no data for ${escapeHtml(joinNames(unknown))} yet, so some hands can’t be rated.</p>` : ''}
+            ${runs.map(run => oddsRowHtml(run, data, levels)).join('')}
+            ${oddsLegendHtml(levels.map(level => ({ level, data })))}
+            ${oddsCaveatsHtml(data, levels)}
             <details class="dl-hand-how">
                 <summary>Number of hands</summary>
                 <table class="dl-odds-table">
                     <thead><tr><th scope="col">Out of ${SIMULATED.toLocaleString('en-US')}</th>${runs.map(run => `<th scope="col">${run.label}</th>`).join('')}</tr></thead>
-                    <tbody>${levels.map(level => `<tr><th scope="row">${name(level)}</th>${runs.map(run => `<td>${run.counts[level].toLocaleString('en-US')}</td>`).join('')}</tr>`).join('')}</tbody>
+                    <tbody>${levels.map(level => `<tr><th scope="row">${levelName(level, data)}</th>${runs.map(run => `<td>${run.counts[level].toLocaleString('en-US')}</td>`).join('')}</tr>`).join('')}</tbody>
                 </table>
                 <p>Interaction is a hand trap or, going second, also a breaker. Two copies of one starter count once.</p>
             </details>`;
+    }
+
+    /**
+     * Opening hands of lists that aren't test decks, next to each other: the two decks of a duel
+     * (replay-analyzer.js). `decks`: [{ title (HTML), name, archetypes, list, turn: 'first'|'second'|null }],
+     * where `turn` is how the deck started that duel. Resolves to HTML; rejects when the card database can't be read.
+     */
+    async function compareDecksHtml(decks) {
+        const results = await Promise.all(decks.map(async deck => {
+            const data = await loadTournamentRoles(deck.archetypes, deck.list);
+            const runs = data.starterCopies ? await simulate(deck.list, data) : null;
+            return Object.assign({}, deck, { data, runs, levels: runs ? levelsIn(runs) : [] });
+        }));
+        const rated = results.filter(r => r.runs);
+        const legend = new Map(rated.flatMap(r => r.levels.map(level => [levelTone(level, r.data), { level, data: r.data }])));
+        const order = [...Object.keys(VERDICTS), 'unrated'];
+        const starts = ({ counts }) => counts.playable + counts.strong + counts.ideal;
+
+        const deckHtml = r => `
+            <div class="dl-odds-deck">
+                <div class="dl-odds-title">${r.title}</div>
+                ${r.runs ? `
+                <p class="dl-odds-sum"><strong>${share(starts(r.runs[0]))}</strong> of hands going first ${fewStarters(r.data) ? 'have a card that starts alone' : 'can start a turn'}</p>
+                ${r.runs.map(run => oddsRowHtml(run, r.data, r.levels, run.label === `Going ${r.turn}` ? ', as in this duel' : '')).join('')}
+                ${oddsCaveatsHtml(r.data, r.levels)}` : `<p class="dl-hand-note">${escapeHtml(starterCaveat(r.data))}</p>`}
+            </div>`;
+        const table = r => `
+                <table class="dl-odds-table">
+                    <thead><tr><th scope="col">${escapeHtml(r.name)}, out of ${SIMULATED.toLocaleString('en-US')}</th>${r.runs.map(run => `<th scope="col">${run.label}</th>`).join('')}</tr></thead>
+                    <tbody>${r.levels.map(level => `<tr><th scope="row">${levelName(level, r.data)}</th>${r.runs.map(run => `<td>${run.counts[level].toLocaleString('en-US')}</td>`).join('')}</tr>`).join('')}</tbody>
+                </table>`;
+        return `<div class="dl-root dl-odds dl-odds--compare">
+            <p class="dl-hand-muted">How consistent each deck is: ${SIMULATED.toLocaleString('en-US')} opening hands drawn from it going first, and as many going second.</p>
+            <div class="dl-odds-decks">${results.map(deckHtml).join('')}</div>
+            ${rated.length ? `${oddsLegendHtml([...legend.values()].sort((a, b) => order.indexOf(a.level) - order.indexOf(b.level)))}
+            <details class="dl-hand-how">
+                <summary>How it’s worked out, and the number of hands</summary>
+                <div class="dl-odds-tables">${rated.map(table).join('')}</div>
+                ${RULES_HTML}
+            </details>` : ''}
+        </div>`;
     }
 
     function genesysHtml(genesys, n) {
@@ -1927,7 +1998,6 @@
             report.innerHTML = handReportHtml(analysis, roles, second);
         }
 
-        // In slices, so a slow phone stays responsive
         async function paintOdds() {
             if (!odds) return;
             if (!roles) {
@@ -1935,12 +2005,7 @@
             } else if (!roles.starterCopies) {
                 odds.innerHTML = `<p class="dl-label">Opening hands</p><p class="dl-hand-note">${escapeHtml(starterCaveat(roles))}</p>`;
             } else {
-                const runs = [['Going first', 5], ['Going second', 6]].map(([label, size]) => ({ label, size, draw: handSampler(ctx.list, roles, size) }));
-                for (let drawn = 0; drawn < SIMULATED; drawn += 1000) {
-                    await new Promise(resolve => setTimeout(resolve));
-                    runs.forEach(run => { run.counts = run.draw(1000); });
-                }
-                odds.innerHTML = oddsHtml(runs, roles);
+                odds.innerHTML = oddsHtml(await simulate(ctx.list, roles), roles);
             }
             odds.removeAttribute('aria-busy');
         }
@@ -2128,5 +2193,5 @@
         overlay.querySelector('.dl-close').focus();
     }
 
-    return Object.assign(core, { render, open, close: closeDialog, attachTools, handPanelHtml, loadTournamentRoles });
+    return Object.assign(core, { render, open, close: closeDialog, attachTools, handPanelHtml, loadTournamentRoles, compareDecksHtml });
 });

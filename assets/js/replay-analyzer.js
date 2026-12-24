@@ -226,6 +226,8 @@ async function handleFile(file) {
         await displayAnalysis(data);
 
         if (data.replayid) {
+            // Public when that's the user's choice for new uploads (My account, Settings)
+            window.Auth.publishNewReplay?.(data.replayid).catch(e => console.warn('[replays] the upload stayed private', e));
             showSavedToast();
         }
     } catch (error) {
@@ -680,7 +682,12 @@ function drawBoard(report, isDuel) {
         panels: [
             { id: 'hands', label: 'Hands', render: el => { el.innerHTML = handsPanel(report); wireRoles(el); } },
             { id: 'chains', label: 'Chains', render: el => { el.innerHTML = chainsPanel(report); wireChains(el); } },
-            { id: 'decks', label: 'Decks', render: el => { el.innerHTML = '<div class="rr-decks-panel"></div>'; decksInto(el.firstChild, report); } },
+            { id: 'decks', label: 'Decks', render: el => {
+                el.innerHTML = '<div class="rr-decks-panel"><div></div><div></div></div>';
+                const [odds, decks] = el.firstChild.children;
+                if (fullDecks(report).length) oddsInto(odds, report);
+                decksInto(decks, report);
+            } },
             { id: 'stats', label: 'Stats', render: el => { el.innerHTML = `<div class="rr-stats-panel">${statsTable(report)}${notesHTML(report)}</div>`; } },
         ],
         actions: [
@@ -858,6 +865,58 @@ function decksInto(root, { names, decks }) {
 
 function drawDecks(report) {
     byId('decks').hidden = !decksInto(byId('rr-decks'), report);
+
+    // The hands are drawn once the section comes near the screen
+    const root = byId('rr-odds');
+    root.innerHTML = '<div></div>';
+    const place = root.firstChild;
+    root.hidden = !fullDecks(report).length;
+    if (root.hidden) return;
+    const near = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting) return;
+        near.disconnect();
+        oddsInto(place, report);
+    }, { rootMargin: '600px' });
+    near.observe(root);
+}
+
+// A replay can hold part of a deck; its hands would say nothing about the whole
+const fullDecks = ({ decks }) => [0, 1].filter(p => {
+    const size = (decks[p].main || []).length;
+    return size >= 40 && size <= 60;
+});
+
+// How often each deck opens with something to play: 10,000 hands, judged like those of the
+// test decks (decklist.js)
+async function oddsInto(place, report) {
+    place.innerHTML = '<p class="rr-odds-wait">Drawing 10,000 opening hands from each deck…</p>';
+    try {
+        report.handOdds = report.handOdds || deckOdds(report);
+        place.innerHTML = await report.handOdds;
+    } catch (e) {
+        console.warn('[opening hands]', e);
+        report.handOdds = null;
+        place.innerHTML = '<p class="rr-odds-wait">The card database couldn’t be reached, so there are no opening hands to compare.</p>';
+    }
+}
+
+async function deckOdds({ names, themes, turns, decks }) {
+    const deckList = await window.CardLoader.loadDeckListModule();
+    const entries = codes => {
+        const copies = new Map();
+        (codes || []).forEach(code => {
+            const name = cardMetadataCache[code]?.name || `Card #${code}`;
+            copies.set(name, (copies.get(name) || 0) + 1);
+        });
+        return [...copies].map(([name, count]) => ({ name, count }));
+    };
+    return deckList.compareDecksHtml(fullDecks({ decks }).map(p => ({
+        title: `<h3>${dot(p)}${esc(names[p])} <span>${esc(themes[p])}</span></h3>`,
+        name: names[p],
+        archetypes: ReplayReport.mainArchetypes(decks[p], archetypeOf),
+        list: { main: entries(decks[p].main), extra: entries(decks[p].extra) },
+        turn: turns.length ? (turns[0].player === p ? 'first' : 'second') : null,
+    })));
 }
 
 /* ==========================================================================

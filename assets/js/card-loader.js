@@ -3862,16 +3862,24 @@ window.CardLoader = (function () {
         const traits = options.archetypeTraits || {};
         const formatName = BANLIST_FORMATS[format].name;
 
+        // Pages write their traits in every shape (a full sentence, "High (…)",
+        // "Tier 1", a bare "low"), so a trait always follows a label and is never
+        // spliced into a sentence.
+        const traitLine = (label, value) => {
+            let text = String(value || '').trim();
+            if (!text) return '';
+            // "Support reliance: Moderate support reliance, with…" says it twice
+            text = text.replace(new RegExp(`^((?:\\w+ )?\\w+) ${label}(?=\\s*(?:$|[(,.]|- ))`, 'i'), '$1');
+            text = text.charAt(0).toUpperCase() + text.slice(1);
+            if (!/[.!?…]["')]*$/.test(text)) text += '.';
+            return `<strong>${label}:</strong> ${text}`;
+        };
+
         let html = '';
 
         if (!hasRestrictions && !hasRelatedRestrictions) {
-            // Auto-generated unrestricted message with optional traits
-            let unrestrictedMsg = '';
-            if (traits.coreMechanic) {
-                unrestrictedMsg = `The ${options.archetypeName} archetype, with its ${traits.coreMechanic}, operates at full power with no restrictions on the current ${formatName} banlist.`;
-            } else {
-                unrestrictedMsg = `As of the current ${formatName} format, the ${options.archetypeName} archetype is entirely unrestricted, allowing it to operate at full capacity.`;
-            }
+            const unrestrictedMsg = `As of the current ${formatName} format, the ${options.archetypeName} archetype is entirely unrestricted, allowing it to operate at full capacity.`;
+            const mechanicLine = traitLine('Core mechanic', traits.coreMechanic);
 
             html = `
                         <div class="card p-8 mb-10 md:mb-16">
@@ -3885,6 +3893,7 @@ window.CardLoader = (function () {
                             <p class="text-center text-lg mb-6 ${pageColors.bodyTextColor} leading-relaxed">
                                 ${unrestrictedMsg}
                             </p>
+                            ${mechanicLine ? `<p class="text-center text-sm mb-6 ${pageColors.bodyTextColor}">${mechanicLine}</p>` : ''}
                             
                             <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
                                 <div class="bg-gradient-to-br from-green-900 to-green-800 bg-opacity-30 p-4 rounded-lg border border-green-600 border-opacity-40">
@@ -3936,12 +3945,8 @@ window.CardLoader = (function () {
                     `;
         } else if (!hasRestrictions && hasRelatedRestrictions) {
             // Archetype is fine, but related cards are hit
-            let relatedImpactMsg = '';
-            if (traits.supportReliance) {
-                relatedImpactMsg = `While the ${options.archetypeName} core remains untouched, the archetype's ${traits.supportReliance} means restrictions on generic support cards do have an impact.`;
-            } else {
-                relatedImpactMsg = `The ${options.archetypeName} archetype itself is largely untouched by the ${formatName} banlist, but key synergistic cards it relies on are affected.`;
-            }
+            const relatedImpactMsg = `The ${options.archetypeName} archetype itself is untouched by the ${formatName} banlist, but some cards it works with are restricted.`;
+            const relianceLine = traitLine('Support reliance', traits.supportReliance);
 
             const totalRelatedRestricted = relatedForbidden.length + relatedLimited.length + relatedSemiLimited.length;
 
@@ -3950,6 +3955,7 @@ window.CardLoader = (function () {
                             <p class="${pageColors.bodyTextColor} mb-4 text-center">
                                 ${relatedImpactMsg}
                             </p>
+                            ${relianceLine ? `<p class="${pageColors.bodyTextColor} text-sm mb-4 text-center">${relianceLine}</p>` : ''}
                     `;
 
             // Show only related cards section
@@ -4003,7 +4009,7 @@ window.CardLoader = (function () {
                 html += `
                             <div class="mt-4 p-3 bg-blue-900 bg-opacity-30 rounded border-l-4 border-blue-500">
                                 <p class="text-sm ${pageColors.bodyTextColor}">
-                                    <strong>Meta Implications:</strong> Despite restrictions on support cards, ${options.archetypeName}'s ${traits.adaptability} allows the deck to remain viable with alternative tech choices.
+                                    <strong>Meta Implications:</strong> Every restriction here falls on support cards, so the ${options.archetypeName} core stays intact. ${traitLine('Adaptability', traits.adaptability)}
                                 </p>
                             </div>
                         `;
@@ -4179,7 +4185,7 @@ window.CardLoader = (function () {
                 html += `
                             <div class="mt-4 p-3 bg-blue-900 bg-opacity-30 rounded border-l-4 border-blue-500">
                                 <p class="text-sm ${pageColors.bodyTextColor}">
-                                    <strong>Meta Implications:</strong> Thanks to its ${traits.resilience}, ${options.archetypeName} remains playable despite the limitation${limited.length > 1 ? 's' : ''}.
+                                    <strong>Meta Implications:</strong> No ${options.archetypeName} card is Forbidden, so the deck keeps all of its cards, with fewer copies of some. ${traitLine('Resilience', traits.resilience)}
                                 </p>
                             </div>
                         `;
@@ -4188,7 +4194,7 @@ window.CardLoader = (function () {
                 html += `
                             <div class="mt-4 p-3 bg-yellow-900 bg-opacity-30 rounded border-l-4 border-yellow-500">
                                 <p class="text-sm ${pageColors.bodyTextColor}">
-                                    <strong>Meta Implications:</strong> While the loss of key cards is significant, ${options.archetypeName} players can adapt by ${traits.alternativeStrategy}.
+                                    <strong>Meta Implications:</strong> ${options.archetypeName} has to be built without its Forbidden cards. ${traitLine(/\s/.test(traits.alternativeStrategy.trim()) ? 'How to adapt' : 'Room to adapt', traits.alternativeStrategy)}
                                 </p>
                             </div>
                         `;

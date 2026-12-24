@@ -1040,9 +1040,11 @@ class ArchetypeLoader {
         );
 
         if (matchesTodayWindow.length < 4) {
+            // Counts back from the newest release that is out; one still to come would shorten the window
+            const today = new Date().toISOString().split('T')[0];
             const allLatest = this.archetypes
                 .map(a => a.latestReleaseDate)
-                .filter(Boolean)
+                .filter(date => date && date <= today)
                 .sort();
             if (allLatest.length > 0) {
                 const maxDate = new Date(allLatest[allLatest.length - 1]);
@@ -1152,19 +1154,14 @@ class ArchetypeLoader {
             if (error || !data || data.length === 0) return null;
 
             const archetypeDates = new Map();
-            const today = new Date().toISOString().split('T')[0];
 
+            // Announced cards keep their real date, as in archetypes-index.js
             for (const row of data) {
-                const archetypeName = row.archetype_name;
-                const firstRelease = row.first_release;
-                let latestRelease = row.latest_release;
+                if (!row.archetype_name) continue;
 
-                if (!archetypeName) continue;
-                if (latestRelease && latestRelease > today) latestRelease = today;
-
-                archetypeDates.set(archetypeName.toLowerCase(), {
-                    earliest: firstRelease,
-                    latest: latestRelease
+                archetypeDates.set(row.archetype_name.toLowerCase(), {
+                    earliest: row.first_release,
+                    latest: row.latest_release
                 });
             }
 

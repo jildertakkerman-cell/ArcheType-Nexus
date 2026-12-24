@@ -728,7 +728,9 @@ class ReplayBrowser {
             panel.drawn = true;
             panel.render(document.getElementById(`rb-panel-${id}`));
         }
+        // The tabs share one scroll box
         if (id === 'moves') this._followMove(true);
+        else document.getElementById('rb-panels').scrollTop = 0;
     }
 
     // Keep the current move in view, without scrolling the page. A move that's far off
