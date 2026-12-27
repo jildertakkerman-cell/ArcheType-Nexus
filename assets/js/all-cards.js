@@ -50,13 +50,14 @@
         { key: 'limited', name: 'Limited', ink: '#fcd34d' },
         { key: 'semi-limited', name: 'Semi-Limited', ink: '#fde68a' }
     ];
+    // Cards that compare equal stay in the order of `cards`: most played first.
     const SORTS = [
         { key: 'top', label: 'Most played now' },
-        { key: 'name', label: 'Name A–Z' },
-        { key: 'newest', label: 'Newest first' },
-        { key: 'oldest', label: 'Oldest first' },
-        { key: 'atk', label: 'Highest ATK' },
-        { key: 'level', label: 'Highest Level' }
+        { key: 'name', label: 'Name A–Z', compare: (a, b) => (a.plain < b.plain ? -1 : a.plain > b.plain ? 1 : 0) },
+        { key: 'newest', label: 'Newest first', compare: (a, b) => b.first - a.first },
+        { key: 'oldest', label: 'Oldest first', compare: (a, b) => (a.first || Infinity) - (b.first || Infinity) },
+        { key: 'atk', label: 'Highest ATK', compare: (a, b) => b.atk - a.atk },
+        { key: 'level', label: 'Highest Level', compare: (a, b) => b.level - a.level }
     ];
     const ERAS = [
         { key: '2026', label: '2026 – now', from: 2026, to: 9999 },
@@ -165,7 +166,7 @@
 
     /** [word, colour] for a card on one banlist */
     function status(c, fmt) {
-        if (!isOut(c, fmt)) return [c[fmt] || fmt === 'md' ? 'Not out yet' : `Not in the ${fmt.toUpperCase()}`, 'var(--cb-muted)'];
+        if (!isOut(c, fmt)) return [c[fmt] || fmt === 'md' ? 'Not out yet' : `Not in the ${FORMATS.find(f => f.key === fmt).name}`, 'var(--cb-muted)'];
         const ban = BANS[banOf(c, fmt)];
         return [ban.name, ban.ink];
     }
@@ -263,14 +264,9 @@
         const roleCounts = D.roles.map(() => 0);
         list.forEach(c => c.roles.forEach(r => { roleCounts[r]++; }));
 
-        const order = {
-            name: (a, b) => (a.plain < b.plain ? -1 : a.plain > b.plain ? 1 : 0),
-            newest: (a, b) => b.first - a.first,
-            oldest: (a, b) => (a.first || Infinity) - (b.first || Infinity),
-            atk: (a, b) => b.atk - a.atk,
-            level: (a, b) => b.level - a.level
-        }[state.sort] || (query ? (a, b) => ranks.get(a) - ranks.get(b) : null);
-        if (order) list.sort((a, b) => order(a, b) || a.place - b.place);
+        const { compare } = SORTS.find(s => s.key === state.sort);
+        if (compare) list.sort((a, b) => compare(a, b) || a.place - b.place);
+        else if (query) list.sort((a, b) => ranks.get(a) - ranks.get(b) || a.place - b.place);
         return { list, zones, roleCounts };
     }
 
@@ -365,7 +361,7 @@
     function readUrl() {
         const p = new URLSearchParams(location.search);
         const list = key => (p.get(key) || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 12);
-        const oneOf = (options, value, fallback) => (options.some(o => o.key === value) ? value : fallback);
+        const oneOf = (options, value, fallback) => (options.find(o => o.key === value) || { key: fallback }).key;
         Object.assign(state, NO_FILTERS, {
             q: (p.get('q') || '').slice(0, 100), text: p.get('text') === '1', roles: list('role'), attrs: list('attr'),
             zone: oneOf(ZONES, p.get('zone'), 'all'), sort: oneOf(SORTS, p.get('sort'), 'top'),
@@ -540,7 +536,7 @@
                 <td class="cb-col-type">${esc(typeLine(c))}</td>
                 <td class="cb-col-lv">${esc([D.attributes[c.attr], levelText(c)].filter(Boolean).join(' · ') || '—')}</td>
                 <td class="cb-col-stats cb-num">${esc(statText(c) || '—')}</td>
-                <td class="cb-col-ban cb-ban-text" style="color: ${ink}">${word}</td>
+                <td class="cb-col-ban cb-ban-text" style="color: ${ink}">${esc(word)}</td>
                 <td class="cb-col-roles ac-row-does">${esc(roleNames(c).slice(0, 3).join(', '))}</td>
             </tr>`;
     }
@@ -654,7 +650,7 @@
             </div>
             <p class="cb-desc ac-text" id="ac-card-text">${texts.has(c.id) ? linkedText(c) || 'This card has no text.' : 'Loading the card text…'}</p>
             <div class="ac-bans">${bans.map(([where, word, ink, current]) => `
-                <div class="cb-ban-cell${current ? ' is-current' : ''}"><span class="cb-ban-fmt">${where}</span><span class="cb-ban-status" style="color: ${ink}">${word}</span></div>`).join('')}
+                <div class="cb-ban-cell${current ? ' is-current' : ''}"><span class="cb-ban-fmt">${where}</span><span class="cb-ban-status" style="color: ${ink}">${esc(word)}</span></div>`).join('')}
             </div>
             ${c.roles.length ? `
             <h3>What it does</h3>
