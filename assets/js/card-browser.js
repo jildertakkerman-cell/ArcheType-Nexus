@@ -686,7 +686,7 @@ window.CardBrowser = (function () {
         const slug = archetype.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join('-');
         return `
             <div class="cb-wrap cb-sw cb-gs">
-                <a class="cb-sw-box cb-sw-summary cb-map-row" href="Search-Map.html#${slug}">
+                <a class="cb-sw-box cb-sw-summary cb-map-row" href="Search-Map.html#${encodeURIComponent(slug)}">
                     <span class="cb-label">Search map</span>
                     <span class="cb-sw-line">See which cards find each other in the Deck</span>
                     <span class="cb-sw-toggle">${icon('right')}</span>

@@ -383,15 +383,17 @@
 
     function readUrl() {
         const p = new URLSearchParams(location.search);
-        const list = key => (p.get(key) || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 12);
+        const one = key => p.get(key) || '';
+        const list = key => one(key).split(',').map(s => s.trim()).filter(Boolean).slice(0, 12);
         const oneOf = (options, value, fallback) => (options.find(o => o.key === value) || { key: fallback }).key;
         Object.assign(state, NO_FILTERS, {
             q: (p.get('q') || '').slice(0, 100), text: p.get('text') === '1', roles: list('role'), attrs: list('attr'),
             zone: oneOf(ZONES, p.get('zone'), 'all'), sort: oneOf(SORTS, p.get('sort'), 'top'),
             view: ['grid', 'list'].find(v => v === (p.get('view') || pref.get(VIEW_KEY))) || 'grid',
-            fmt: oneOf(FORMATS, p.get('fmt') || pref.get(FORMAT_KEY), 'tcg')
+            fmt: oneOf(FORMATS, p.get('fmt') || pref.get(FORMAT_KEY), 'tcg'),
+            kind: one('kind'), type: one('type'), lv: one('lv'), atk: one('atk'),
+            arch: one('arch'), ban: one('ban'), era: one('era'), print: one('print')
         });
-        ['kind', 'type', 'lv', 'atk', 'arch', 'ban', 'era', 'print'].forEach(key => { state[key] = p.get(key) || ''; });
 
         const wanted = (p.get('card') || '').trim();
         const card = cardById.get(Number(wanted)) || cardByName.get(plain(wanted));
@@ -462,7 +464,7 @@
             const n = counts[D.roles.indexOf(name)];
             const on = state.roles.includes(name);
             return `<button type="button" class="cb-chip${!on && !n ? ' is-zero' : ''}" data-action="role" data-value="${esc(name)}" data-focus="role:${esc(name)}" aria-pressed="${on}">${esc(name)}<span class="cb-count">${count(n)}</span></button>`;
-        }).join('') + `<button type="button" class="cb-link-btn" data-action="all-roles" data-focus="all-roles" aria-expanded="${state.allRoles}">${state.allRoles ? 'Show fewer' : `Show all ${D.roles.length}`}</button>`);
+        }).join('') + `<button type="button" class="cb-link-btn" data-action="all-roles" data-focus="all-roles" aria-expanded="${state.allRoles ? 'true' : 'false'}">${state.allRoles ? 'Show fewer' : `Show all ${D.roles.length}`}</button>`);
     }
 
     function buildFilters() {
@@ -666,7 +668,7 @@
                 <button type="button" class="cb-btn cb-btn--icon" data-action="close" data-focus="close" aria-label="Close the card">${icon('x')}</button>
             </div>
             <div class="ac-card-top">
-                <button type="button" class="cb-detail-art" data-action="art" data-focus="art" aria-pressed="${state.largeArt}" aria-label="Show ${esc(c.name)} larger">${imageHtml(c, true)}</button>
+                <button type="button" class="cb-detail-art" data-action="art" data-focus="art" aria-pressed="${state.largeArt ? 'true' : 'false'}" aria-label="Show ${esc(c.name)} larger">${imageHtml(c, true)}</button>
                 <div class="cb-detail-head">
                     <h2 class="cb-detail-name" id="ac-card-name" tabindex="-1">${esc(c.name)}</h2>
                     <p class="cb-detail-type">${esc(typeLine(c))}</p>
