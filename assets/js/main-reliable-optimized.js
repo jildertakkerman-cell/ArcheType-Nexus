@@ -13,10 +13,13 @@ class ArchetypeLoader {
         this.sortBy = 'az';
         this.alphabetFilter = 'all';
         this.categoryFilter = 'all';
-        this.quickFilter = 'all'; // 'all' | 'recent' | 'archetypes' | 'series'
+        this.quickFilter = 'all'; // 'all' | 'topping' | 'recent' | 'archetypes' | 'series'
         this.mobileView = 'rows'; // 'rows' | 'tiles'
         this.mobileAzOpen = false;
         this._autoSortedRecent = false;
+        this._sortBeforeTopping = null; // the order to go back to when the "Topping now" filter goes off
+        this.tops = null;               // archetype name -> its recent tournament tops (assets/js/topping-now.js)
+        this.toppingReady = Promise.resolve(false);
         this.recentCutoffStr = null;
         this.lastSummonedName = null;
         this.scrollPosition = 0;
@@ -33,6 +36,7 @@ class ArchetypeLoader {
         this.mobileSortLabels = {
             az: 'Name A\u2013Z',
             za: 'Name Z\u2013A',
+            tops: 'Most Tops',
             latestDesc: 'Newest Support',
             firstDesc: 'Latest Release',
             firstAsc: 'Earliest Release',
@@ -49,6 +53,7 @@ class ArchetypeLoader {
         this.setupScrollMemory();
         this.initHeroCanvas();
 
+        const toppingData = window.ToppingNow ? window.ToppingNow.load() : Promise.resolve(null);
         await this.loadArchetypes();
 
         // Apply any cached date/category overrides synchronously (<0.5ms) — zero network wait!
@@ -62,6 +67,12 @@ class ArchetypeLoader {
         this.restoreQuickFilter();
         this.restoreSearchQuery();
         this.restoreAlphabetFilter();
+
+        // The grid only waits for the tournament results when this visitor's saved view is made of them
+        this.toppingReady = toppingData.then(data => this.applyTopping(data));
+        if (this.quickFilter === 'topping' || this.sortBy === 'tops' || (window.ToppingNow && window.ToppingNow.isOpen())) {
+            await this.toppingReady;
+        }
 
         this.filterAndSort();
         this.displayArchetypes();
@@ -139,13 +150,15 @@ class ArchetypeLoader {
             });
         });
 
-        // Clean Mobile Quiet Tabs (All · Recent · Collapsible A–Z)
+        // Clean Mobile Quiet Tabs (All · Topping · Recent · Collapsible A–Z)
         const mobTabAll = document.getElementById('mobile-tab-all');
+        const mobTabTopping = document.getElementById('mobile-tab-topping');
         const mobTabRecent = document.getElementById('mobile-tab-recent');
         const mobTabAz = document.getElementById('mobile-tab-az');
 
         if (mobTabAll) {
             mobTabAll.addEventListener('click', () => {
+                this.syncToppingSort(false);
                 this.quickFilter = 'all';
                 this.categoryFilter = 'all';
                 this.alphabetFilter = 'all';
@@ -164,9 +177,17 @@ class ArchetypeLoader {
             });
         }
 
+        if (mobTabTopping) {
+            mobTabTopping.addEventListener('click', () => {
+                this.mobileAzOpen = false;
+                this.handleQuickFilter('topping');
+            });
+        }
+
         if (mobTabRecent) {
             mobTabRecent.addEventListener('click', () => {
                 this.mobileAzOpen = false;
+                this.syncToppingSort(false);
                 if (this.quickFilter === 'recent') {
                     this.quickFilter = this.categoryFilter !== 'all' ? this.categoryFilter : 'all';
                     if (this._autoSortedRecent && this.sortBy === 'latestDesc') {
@@ -230,7 +251,7 @@ class ArchetypeLoader {
 
         // Persist scroll/filter state & record recently viewed deck when clicking any archetype link
         document.addEventListener('click', (e) => {
-            const link = e.target.closest('a[href$=".html"]');
+            const link = e.target.closest('a[href$=".html"], a[href*=".html#"]');
             if (!link) return;
 
             this.saveScrollPosition();
@@ -240,7 +261,7 @@ class ArchetypeLoader {
             this.saveCategoryFilter(this.categoryFilter);
             this.saveSortBy(this.sortBy);
 
-            const rawHref = link.getAttribute('href') || '';
+            const rawHref = (link.getAttribute('href') || '').split('#')[0];
             const matched = this.findArchetypeByPath(rawHref);
             if (matched) {
                 this.recordRecentView(matched.name);
@@ -1055,6 +1076,57 @@ class ArchetypeLoader {
         this.recentCutoffStr = cutoff;
     }
 
+    // Tournament results are in (or there are none): draws the "Topping now" section, or takes it and its filters away
+    applyTopping(data) {
+        const byName = new Map(this.archetypes.map(a => [a.name, a]));
+        const decks = data ? data.decks.filter(d => byName.has(d.name)) : [];
+
+        if (!decks.length) {
+            document.querySelectorAll('[data-topping]').forEach(part => part.remove());
+            if (this.quickFilter === 'topping') this.quickFilter = 'all';
+            if (this.sortBy === 'tops') this.sortBy = 'az';
+            this._sortBeforeTopping = null;
+            return false;
+        }
+
+        this.tops = new Map(decks.map((deck, rank) => [deck.name, { ...deck, rank }]));
+        window.ToppingNow.render({ ...data, decks, winners: data.winners.filter(w => byName.has(w.name)) }, {
+            find: name => byName.get(name),
+            iconSrc: archetype => this.getIconSrc(archetype),
+            onSeeAll: () => this.seeAllTopping()
+        });
+        return true;
+    }
+
+    // "Topping now" lists the most tops first. Leaving it puts back the order from before, unless another was picked.
+    syncToppingSort(on) {
+        if (on && this.sortBy !== 'tops') {
+            this._sortBeforeTopping = this._autoSortedRecent ? 'az' : this.sortBy;
+            this._autoSortedRecent = false;
+            this.sortBy = 'tops';
+            this.saveSortBy(this.sortBy);
+        } else if (!on) {
+            if (this._sortBeforeTopping && this.sortBy === 'tops') {
+                this.sortBy = this._sortBeforeTopping;
+                this.saveSortBy(this.sortBy);
+            }
+            this._sortBeforeTopping = null;
+        }
+    }
+
+    // The section's "See all" button: every deck with a recent top, whatever was searched or filtered before
+    seeAllTopping() {
+        this.clearSearchQuery();
+        this.clearAlphabetFilter();
+        this.syncSearchClearButton();
+        this.mobileAzOpen = false;
+        this.setQuickFilter('topping');
+
+        const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        const browser = document.getElementById('archetype-browser');
+        if (browser) browser.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+    }
+
     hasRecentSupport(archetype) {
         if (!archetype.latestReleaseDate || !this.recentCutoffStr) return false;
         return archetype.latestReleaseDate >= this.recentCutoffStr;
@@ -1182,13 +1254,18 @@ class ArchetypeLoader {
                 (this.categoryFilter === 'archetypes' && archetype.fromAPI) ||
                 (this.categoryFilter === 'series' && !archetype.fromAPI);
             const matchesRecent = this.quickFilter !== 'recent' || this.hasRecentSupport(archetype);
-            return matchesSearch && matchesAlphabet && matchesCategory && matchesRecent;
+            const matchesTopping = this.quickFilter !== 'topping' || this.tops.has(archetype.name);
+            return matchesSearch && matchesAlphabet && matchesCategory && matchesRecent && matchesTopping;
         });
 
         if (this.sortBy === 'az') {
             filtered.sort((a, b) => a.name.localeCompare(b.name));
         } else if (this.sortBy === 'za') {
             filtered.sort((a, b) => b.name.localeCompare(a.name));
+        } else if (this.sortBy === 'tops') {
+            // Decks without a recent top follow, by name
+            const rank = a => (this.tops.has(a.name) ? this.tops.get(a.name).rank : Infinity);
+            filtered.sort((a, b) => (rank(a) === rank(b) ? a.name.localeCompare(b.name) : rank(a) - rank(b)));
         } else if (this.sortBy === 'firstAsc') {
             filtered.sort((a, b) => this.compareDates(a.firstReleaseDate, b.firstReleaseDate, true));
         } else if (this.sortBy === 'firstDesc') {
@@ -1300,6 +1377,8 @@ class ArchetypeLoader {
         const categoryLabel = archetype.fromAPI ? 'Archetype' : 'Series';
         const firstYear = archetype.firstReleaseDate ? archetype.firstReleaseDate.slice(0, 4) : '';
         const latestYear = archetype.latestReleaseDate ? archetype.latestReleaseDate.slice(0, 4) : '';
+        // Its tournament tops stand in for its release years while the list is about them
+        const topping = this.quickFilter === 'topping' || this.sortBy === 'tops' ? this.tops.get(archetype.name) : null;
 
         if (recent) {
             const recentDot = document.createElement('span');
@@ -1340,9 +1419,12 @@ class ArchetypeLoader {
         title.textContent = archetype.name;
         titleRow.appendChild(title);
 
-        if ((recent && latestYear) || firstYear) {
+        if (topping || (recent && latestYear) || firstYear) {
             const yearInline = document.createElement('span');
-            if (recent && latestYear) {
+            if (topping) {
+                yearInline.className = 'card-year-inline text-gray-200 font-semibold';
+                yearInline.textContent = window.ToppingNow.tops(topping);
+            } else if (recent && latestYear) {
                 yearInline.className = 'card-year-inline text-emerald-400 font-semibold';
                 yearInline.textContent = `New ${latestYear}`;
             } else {
@@ -1355,8 +1437,10 @@ class ArchetypeLoader {
         body.appendChild(titleRow);
 
         const meta = document.createElement('div');
-        meta.className = `card-meta ${recent ? 'text-emerald-400' : 'text-gray-400'}`;
-        if (recent && firstYear && latestYear) {
+        meta.className = `card-meta ${topping ? 'text-gray-200' : recent ? 'text-emerald-400' : 'text-gray-400'}`;
+        if (topping) {
+            meta.textContent = [window.ToppingNow.tops(topping), window.ToppingNow.wins(topping)].filter(Boolean).join(' \u00b7 ');
+        } else if (recent && firstYear && latestYear) {
             meta.textContent = firstYear === latestYear
                 ? `New ${latestYear}`
                 : `${firstYear} \u00b7 New ${latestYear}`;
@@ -1403,7 +1487,12 @@ class ArchetypeLoader {
     }
 
     handleSort(newSort) {
+        if (newSort === 'tops' && !this.tops) {
+            this.toppingReady.then(ready => { if (ready) this.handleSort('tops'); });
+            return;
+        }
         this._autoSortedRecent = false;
+        this._sortBeforeTopping = null;
         this.sortBy = newSort;
         this.saveSortBy(this.sortBy);
         this.filterAndSort();
@@ -1412,9 +1501,16 @@ class ArchetypeLoader {
     }
 
     handleQuickFilter(filterKey) {
-        if (filterKey !== 'all' && this.quickFilter === filterKey) {
-            filterKey = 'all';
+        if (filterKey === 'topping' && !this.tops) {
+            // Pressed before the results are in. If there are none, the button is gone by then.
+            this.toppingReady.then(ready => { if (ready) this.handleQuickFilter('topping'); });
+            return;
         }
+        this.setQuickFilter(filterKey !== 'all' && this.quickFilter === filterKey ? 'all' : filterKey);
+    }
+
+    setQuickFilter(filterKey) {
+        this.syncToppingSort(filterKey === 'topping');
         this.quickFilter = filterKey;
         this.categoryFilter = (filterKey === 'archetypes' || filterKey === 'series') ? filterKey : 'all';
         this.saveQuickFilter(this.quickFilter);
@@ -1428,7 +1524,7 @@ class ArchetypeLoader {
     handleSheetCategory(cat) {
         const nextCat = ['archetypes', 'series'].includes(cat) ? cat : 'all';
         this.categoryFilter = nextCat;
-        if (this.quickFilter !== 'recent') {
+        if (this.quickFilter !== 'recent' && this.quickFilter !== 'topping') {
             this.quickFilter = nextCat;
             this.saveQuickFilter(this.quickFilter);
         }
@@ -1463,6 +1559,7 @@ class ArchetypeLoader {
         this.quickFilter = 'all';
         this.categoryFilter = 'all';
         this.mobileAzOpen = false;
+        this.syncToppingSort(false);
         if (this._autoSortedRecent && this.sortBy === 'latestDesc') {
             this.sortBy = 'az';
             this._autoSortedRecent = false;
@@ -1559,8 +1656,9 @@ class ArchetypeLoader {
             mobileSortLabel.textContent = baseLabel + catSuffix;
         }
 
-        // Clean Mobile Quiet Tabs (All · Recent · Collapsible A–Z)
+        // Clean Mobile Quiet Tabs (All · Topping · Recent · Collapsible A–Z)
         const mobTabAll = document.getElementById('mobile-tab-all');
+        const mobTabTopping = document.getElementById('mobile-tab-topping');
         const mobTabRecent = document.getElementById('mobile-tab-recent');
         const mobTabAz = document.getElementById('mobile-tab-az');
         const mobTabAzLabel = document.getElementById('mobile-tab-az-label');
@@ -1569,11 +1667,18 @@ class ArchetypeLoader {
 
         const allActive =
             this.quickFilter !== 'recent' &&
+            this.quickFilter !== 'topping' &&
             this.alphabetFilter === 'all' &&
             this.categoryFilter === 'all';
 
         if (mobTabAll) {
             mobTabAll.className = allActive
+                ? 'px-3 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white transition-colors'
+                : 'px-3 py-1 rounded-lg text-xs font-medium text-gray-400 hover:text-white transition-colors';
+        }
+
+        if (mobTabTopping) {
+            mobTabTopping.className = this.quickFilter === 'topping'
                 ? 'px-3 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white transition-colors'
                 : 'px-3 py-1 rounded-lg text-xs font-medium text-gray-400 hover:text-white transition-colors';
         }
@@ -1667,7 +1772,7 @@ class ArchetypeLoader {
             this.categoryFilter !== 'all';
 
         const text = isFiltered
-            ? `${totalMatches} of ${totalAll} matching`
+            ? `${totalMatches} of ${totalAll}`
             : (totalDisplayed > 0 && totalDisplayed < totalAll)
                 ? `Showing ${totalDisplayed} of ${totalAll} decks`
                 : `${totalAll} decks`;
@@ -1739,6 +1844,7 @@ class ArchetypeLoader {
 
     restoreScrollPosition() {
         try {
+            if (location.hash === '#topping-now') return; // a link to the section wins over the last visit
             const savedPosition = sessionStorage.getItem(this.scrollRestoreKey);
             if (!savedPosition) return;
             const scrollY = parseInt(savedPosition, 10);
@@ -1811,9 +1917,10 @@ class ArchetypeLoader {
     restoreQuickFilter() {
         try {
             const saved = localStorage.getItem(this.quickFilterRestoreKey);
-            if (saved && ['all', 'recent', 'archetypes', 'series'].includes(saved)) {
+            if (saved && ['all', 'topping', 'recent', 'archetypes', 'series'].includes(saved)) {
                 this.quickFilter = saved;
             }
+            if (this.quickFilter === 'topping' && this.sortBy === 'tops') this._sortBeforeTopping = 'az';
             const savedCat = localStorage.getItem(this.categoryRestoreKey);
             if (savedCat && ['all', 'archetypes', 'series'].includes(savedCat)) {
                 this.categoryFilter = savedCat;

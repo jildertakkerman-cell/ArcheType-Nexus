@@ -26,6 +26,7 @@
     </script>
     <script src="assets/js/google-analytics.js"></script>
     <link rel="preload" href="assets/js/archetypes-index.js" as="script">
+    <link rel="preload" href="assets/data/topping-now.json" as="fetch" crossorigin="anonymous">
     <script>
         async function syncAuthIndicators(session) {
             const loggedIn = Boolean(session);
@@ -679,6 +680,546 @@
         }
     }
 
+    /* "Topping now" (assets/js/topping-now.js). On phones a heading line over a row of tiles to swipe through; from
+       768px a panel with the decks in two columns and the latest winners. Folded, only the heading line shows. */
+    .nexus-top {
+        position: relative;
+        margin: 0 0 0.25rem;
+        scroll-margin-top: 3.5rem;
+    }
+
+    .nexus-top-head {
+        position: relative;
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+        min-height: 2.75rem;
+    }
+
+    .nexus-top h2 {
+        margin: 0;
+        color: #fff;
+        font-size: 0.9375rem;
+        font-weight: 700;
+        line-height: 1.35;
+    }
+
+    .nexus-top-sub {
+        display: none;
+        margin: 0;
+        color: #c3cddc;
+        font-size: 0.75rem;
+        line-height: 1.5;
+    }
+
+    .nexus-top-all,
+    .nexus-top-toggle {
+        display: inline-flex;
+        align-items: center;
+        min-height: 2.75rem;
+        border: 0;
+        border-radius: 0.625rem;
+        background: none;
+        font-weight: 600;
+        white-space: nowrap;
+        cursor: pointer;
+    }
+
+    .nexus-top-all {
+        position: relative;
+        z-index: 1;
+        order: 1;
+        margin-left: auto;
+        padding: 0 0 0 0.75rem;
+        color: #a5b4fc;
+        font-size: 0.8125rem;
+    }
+
+    .nexus-top-all-word,
+    .nexus-top-toggle-text {
+        display: none;
+    }
+
+    .nexus-top-toggle {
+        padding: 0 0.25rem;
+        color: #fff;
+    }
+
+    /* The whole heading folds and unfolds the section on a phone */
+    .nexus-top-toggle::after {
+        content: "";
+        position: absolute;
+        inset: 0 6rem 0 0;
+    }
+
+    .nexus-top-toggle svg {
+        width: 1rem;
+        height: 1rem;
+        transition: transform 0.2s ease;
+    }
+
+    .nexus-top-toggle[aria-expanded="true"] svg {
+        transform: rotate(180deg);
+    }
+
+    .nexus-top button:focus-visible,
+    .nexus-top a:focus-visible {
+        outline: 2px solid #fff;
+        outline-offset: 2px;
+    }
+
+    .nexus-top ol,
+    .nexus-top ul {
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+
+    .nexus-top a {
+        color: #f3f4f6;
+        text-decoration: none;
+    }
+
+    .nexus-top .nexus-top-decks {
+        display: flex;
+        gap: 0.5rem;
+        margin: 0 -1rem;
+        padding: 0.125rem 1rem;
+        overflow-x: auto;
+        scroll-padding: 0 1rem;
+        scrollbar-width: none;
+    }
+
+    .nexus-top-decks::-webkit-scrollbar {
+        display: none;
+    }
+
+    .nexus-top-decks li {
+        position: relative;
+        flex: none;
+        width: max-content;
+        min-width: 6.5rem;
+        max-width: 8.75rem;
+    }
+
+    .nexus-top-deck {
+        display: grid;
+        grid-template-columns: 1fr auto auto 1fr;
+        grid-template-rows: auto 1fr auto;
+        align-items: center;
+        gap: 0.375rem 0;
+        height: 100%;
+        padding: 0.625rem 0.5rem;
+        border: 1px solid #2a3854;
+        border-radius: 0.875rem;
+        background: #0e172a;
+        text-align: center;
+    }
+
+    .nexus-top-emblem {
+        grid-column: 1 / -1;
+        justify-self: center;
+        flex: none;
+        width: 2.5rem;
+        height: 2.5rem;
+    }
+
+    .nexus-top-name {
+        grid-column: 1 / -1;
+        font-size: 0.8125rem;
+        font-weight: 600;
+        line-height: 1.25;
+    }
+
+    .nexus-top-wins,
+    .nexus-top-bar,
+    .nexus-top-tip,
+    .nexus-top-winners {
+        display: none;
+    }
+
+    .nexus-top-count {
+        grid-column: 2;
+        color: #c3cddc;
+        font-size: 0.75rem;
+        line-height: 1.35;
+        font-variant-numeric: tabular-nums;
+    }
+
+    .nexus-top-trend {
+        width: 0.625rem;
+        height: 0.5rem;
+        margin-left: 0.3125rem;
+        background: #34d399;
+        clip-path: polygon(50% 0, 100% 100%, 0 100%);
+    }
+
+    .nexus-top-trend.is-down {
+        background: #94a3b8;
+        clip-path: polygon(0 0, 100% 0, 50% 100%);
+    }
+
+    .nexus-top-note {
+        margin: 0.5rem 0;
+        color: #9fb0c9;
+        font-size: 0.75rem;
+        line-height: 1.45;
+    }
+
+    @media (min-width: 768px) {
+        .nexus-top {
+            margin: 0 0 1.5rem;
+            padding: 0.625rem 1.125rem;
+            border: 1px solid #2a3854;
+            border-radius: 1rem;
+            background: #0e172a;
+            scroll-margin-top: 1.5rem;
+        }
+
+        .nexus-top-head {
+            flex-wrap: wrap;
+            gap: 0 0.75rem;
+            min-height: 2.25rem;
+            padding-left: 0.375rem;
+        }
+
+        .nexus-top h2 {
+            font-size: 1rem;
+        }
+
+        .nexus-top-sub {
+            display: block;
+            order: 1;
+            flex-basis: 100%;
+            min-height: 1.125rem;
+        }
+
+        .nexus-top-all,
+        .nexus-top-toggle {
+            order: 0;
+            min-height: 2.25rem;
+            padding: 0 0.8125rem;
+            border: 1px solid transparent;
+            color: #e6ebf3;
+            font-size: 0.75rem;
+            transition: background-color 0.2s ease, border-color 0.2s ease;
+        }
+
+        .nexus-top-all {
+            border-color: #3b4b6b;
+            background: rgba(11, 18, 34, 0.85);
+        }
+
+        .nexus-top-toggle {
+            gap: 0.375rem;
+            margin-left: -0.375rem;
+            color: #c3cddc;
+        }
+
+        .nexus-top-toggle::after {
+            content: none;
+        }
+
+        .nexus-top-all:hover,
+        .nexus-top-toggle:hover {
+            border-color: #7c8db0;
+            background: #1a2640;
+        }
+
+        .nexus-top-all-word,
+        .nexus-top-toggle-text {
+            display: inline-block;
+        }
+
+        .nexus-top-toggle-text {
+            min-width: 2.125rem; /* "Show" and "Hide" take the same room, so the button beside it stays put */
+            text-align: right;
+        }
+
+        .nexus-top-toggle svg {
+            width: 0.8125rem;
+            height: 0.8125rem;
+        }
+
+        .nexus-top-body:not([hidden]) {
+            display: grid;
+            gap: 0.5rem 1rem;
+            margin-top: 0.5rem;
+        }
+
+        .nexus-top .nexus-top-decks {
+            display: grid;
+            grid-auto-flow: column;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            grid-template-rows: repeat(4, auto);
+            align-content: start;
+            gap: 0.125rem 0.75rem;
+            margin: 0;
+            padding: 0;
+            overflow: visible;
+        }
+
+        .nexus-top-decks li {
+            width: auto;
+            min-width: 0;
+            max-width: none;
+        }
+
+        .nexus-top-deck,
+        .nexus-top-winner {
+            display: grid;
+            grid-template-columns: 1.625rem minmax(0, 1fr) auto auto 0.625rem;
+            grid-template-rows: auto auto;
+            gap: 0.25rem 0.4375rem;
+            height: auto;
+            padding: 0.3125rem 0.375rem;
+            border: 0;
+            border-radius: 0.5rem;
+            background: none;
+            text-align: left;
+        }
+
+        .nexus-top-deck:hover,
+        .nexus-top-winner:hover {
+            background: #17233c;
+        }
+
+        .nexus-top-emblem {
+            grid-row: 1 / -1;
+            grid-column: 1;
+            width: 1.625rem;
+            height: 1.625rem;
+        }
+
+        .nexus-top-name {
+            grid-column: 2;
+            font-size: 0.75rem;
+            line-height: 1.4;
+        }
+
+        .nexus-top-wins {
+            display: block;
+            grid-column: 3;
+            color: #9fb0c9;
+            font-size: 0.75rem;
+            white-space: nowrap;
+        }
+
+        .nexus-top-count {
+            grid-column: 4;
+            min-width: 2.875rem;
+            color: #e5e7eb;
+            font-weight: 600;
+            text-align: right;
+            white-space: nowrap;
+        }
+
+        .nexus-top-trend {
+            grid-column: 5;
+            margin: 0;
+        }
+
+        .nexus-top-bar {
+            display: block;
+            grid-column: 2 / -1;
+            grid-row: 2;
+            height: 0.25rem;
+            border-radius: 0.125rem;
+            background: #1c2a45;
+            overflow: hidden;
+        }
+
+        .nexus-top-bar span {
+            display: block;
+            height: 100%;
+            border-radius: 0 0.125rem 0.125rem 0;
+            background: #6366f1;
+        }
+
+        .nexus-top-winners {
+            display: block;
+            padding-top: 0.625rem;
+            border-top: 1px solid #24324d;
+        }
+
+        .nexus-top-winners h3 {
+            margin: 0 0 0.25rem;
+            padding-left: 0.375rem;
+            color: #c3cddc;
+            font-size: 0.75rem;
+            font-weight: 600;
+            line-height: 1.5;
+        }
+
+        .nexus-top-winners ul {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 0.125rem 0.75rem;
+        }
+
+        .nexus-top-winner {
+            grid-template-columns: 1.625rem minmax(0, 1fr);
+            grid-template-rows: auto;
+            align-items: center;
+        }
+
+        .nexus-top-winner-text {
+            display: grid;
+            min-width: 0;
+        }
+
+        .nexus-top-winner-text .nexus-top-name,
+        .nexus-top-event {
+            grid-column: 1;
+        }
+
+        .nexus-top-event {
+            color: #9fb0c9;
+            font-size: 0.75rem;
+            line-height: 1.35;
+        }
+
+        .nexus-top-note {
+            grid-column: 1 / -1;
+            margin: 0 0.375rem 0.125rem;
+        }
+
+        .nexus-top-note-phone {
+            display: none;
+        }
+    }
+
+    @media (min-width: 1000px) {
+        .nexus-top-sub {
+            order: 0;
+            flex-basis: auto;
+        }
+    }
+
+    @media (min-width: 1240px) {
+        .nexus-top-body:not([hidden]) {
+            grid-template-columns: minmax(0, 1fr) 16.5rem;
+        }
+
+        .nexus-top-winners {
+            padding: 0 0 0 0.75rem;
+            border-top: 0;
+            border-left: 1px solid #24324d;
+        }
+
+        .nexus-top-winners ul {
+            grid-template-columns: minmax(0, 1fr);
+        }
+    }
+
+    /* More about a deck, beside the mouse. It lets the pointer through, so the row below stays reachable. */
+    @media (min-width: 768px) and (hover: hover) {
+        .nexus-top-tip {
+            position: absolute;
+            z-index: 5;
+            top: calc(100% + 0.125rem);
+            left: 2.25rem;
+            display: grid;
+            gap: 0.125rem;
+            width: max-content;
+            max-width: 18rem;
+            padding: 0.5rem 0.75rem;
+            border: 1px solid #3b4b6b;
+            border-radius: 0.625rem;
+            background: #17233c;
+            box-shadow: 0 0.75rem 1.5rem rgba(0, 0, 0, 0.45);
+            color: #c3cddc;
+            font-size: 0.75rem;
+            line-height: 1.45;
+            opacity: 0;
+            visibility: hidden;
+            pointer-events: none;
+            transition: opacity 0.15s ease 0.2s, visibility 0s linear 0.35s;
+        }
+
+        .nexus-top-tip strong {
+            color: #fff;
+            font-weight: 600;
+        }
+
+        .nexus-top-deck:hover + .nexus-top-tip {
+            opacity: 1;
+            visibility: visible;
+            transition-delay: 0.2s;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .nexus-top-toggle svg,
+        .nexus-top-tip {
+            transition: none !important;
+        }
+    }
+
+    /* Search, filters and order. The search box gives way first, so the filters keep to one line. */
+    .nexus-browser {
+        scroll-margin-top: 3.375rem;
+    }
+
+    @media (min-width: 768px) {
+        .nexus-browser {
+            scroll-margin-top: 1.5rem;
+        }
+
+        .nexus-filter-row {
+            flex-wrap: wrap;
+        }
+
+        .nexus-filter-search {
+            flex: 0 1 20rem;
+            min-width: 12rem;
+        }
+
+        .nexus-filter-search input {
+            text-overflow: ellipsis;
+        }
+    }
+
+    @media (max-width: 767px) {
+        .nexus-tabs,
+        .nexus-tabs button {
+            white-space: nowrap;
+        }
+
+        .nexus-tabs #mobile-sort-btn {
+            flex: 0 1 auto;
+            min-width: 0;
+        }
+
+        .nexus-tabs #mobile-sort-label {
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        .nexus-tabs svg {
+            flex: none;
+        }
+    }
+
+    @media (max-width: 430px) {
+        .nexus-tabs > div {
+            flex: none;
+            gap: 0.125rem;
+        }
+
+        .nexus-tabs button {
+            padding-right: 0.5rem;
+            padding-left: 0.5rem;
+        }
+    }
+
+    @media (min-width: 1280px) {
+        .nexus-filter-chips {
+            flex: none;
+            flex-wrap: nowrap;
+        }
+    }
+
     /* Footer: Ko-fi support row + fan-site disclaimer.
        Plain link on purpose: the Ko-fi widget script would be blocked by the CSP in netlify.toml. */
     .nexus-support {
@@ -1122,17 +1663,36 @@
         </section>
 
         <!-- ===============================================================
+             TOPPING NOW (assets/js/topping-now.js fills it in; without recent results everything marked data-topping goes)
+             =============================================================== -->
+        <section id="topping-now" data-topping class="nexus-top" aria-labelledby="nexus-top-title">
+            <div class="nexus-top-head">
+                <h2 id="nexus-top-title">Topping now</h2>
+                <p id="nexus-top-sub" class="nexus-top-sub"></p>
+                <button type="button" id="nexus-top-all" class="nexus-top-all"><span>See all <span id="nexus-top-total"></span><span class="nexus-top-all-word">decks</span></span></button>
+                <button type="button" id="nexus-top-toggle" class="nexus-top-toggle" aria-expanded="false" aria-controls="nexus-top-body">
+                    <span id="nexus-top-toggle-text" class="nexus-top-toggle-text">Show</span>
+                    <span class="sr-only">the decks topping now</span>
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M6 9l6 6 6-6" />
+                    </svg>
+                </button>
+            </div>
+            <div id="nexus-top-body" class="nexus-top-body" hidden></div>
+        </section>
+
+        <!-- ===============================================================
              ARCHETYPE BROWSER
              =============================================================== -->
-        <div class="mb-8">
+        <div id="archetype-browser" class="nexus-browser mb-8">
             <!-- Controls Dock (Calm sticky strip on mobile, unboxed rows on desktop) -->
             <div id="mobile-controls-dock" class="mobile-controls-dock flex flex-col gap-2.5 md:gap-5">
 
                 <!-- Row 1: Search + Quiet Mobile Tabs OR Desktop Filter Pills & Sort -->
-                <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 md:gap-4">
+                <div class="nexus-filter-row flex flex-col md:flex-row md:items-center md:justify-between gap-2.5 md:gap-4">
                     <div class="flex flex-col md:flex-row md:items-center gap-2.5 md:gap-3 flex-1">
                         <!-- Shared Search Input -->
-                        <div class="relative w-full md:w-80">
+                        <div class="nexus-filter-search relative w-full">
                             <input type="text" id="search-input" placeholder="Search archetypes..."
                                 class="w-full bg-[#1b2434] md:bg-[#1f2937] text-white placeholder-gray-400 text-sm py-2.5 pl-10 pr-9 rounded-xl border border-gray-700/80 focus:outline-none focus:border-indigo-400 transition-colors">
                             <svg class="w-4 h-4 absolute left-3.5 top-1/2 transform -translate-y-1/2 text-gray-400 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1145,12 +1705,16 @@
                             </button>
                         </div>
 
-                        <!-- MOBILE (< 768px): One Quiet Filter Strip (All · Recent · Collapsible A–Z | Sort & Filter) -->
-                        <div class="flex md:hidden items-center justify-between gap-2">
+                        <!-- MOBILE (< 768px): One Quiet Filter Strip (All · Topping · Recent · Collapsible A–Z | Sort & Filter) -->
+                        <div class="nexus-tabs flex md:hidden items-center justify-between gap-2">
                             <div class="flex items-center gap-1.5">
                                 <button type="button" id="mobile-tab-all"
                                     class="px-3 py-1 rounded-lg text-xs font-bold bg-indigo-600 text-white transition-colors">
                                     All
+                                </button>
+                                <button type="button" id="mobile-tab-topping" data-topping
+                                    class="px-3 py-1 rounded-lg text-xs font-medium text-gray-400 hover:text-white transition-colors">
+                                    Topping
                                 </button>
                                 <button type="button" id="mobile-tab-recent"
                                     class="px-3 py-1 rounded-lg text-xs font-medium text-gray-400 hover:text-white transition-colors">
@@ -1208,8 +1772,9 @@
                         </div>
 
                         <!-- DESKTOP (>= 768px): Quick Filter Pills -->
-                        <div class="hidden md:flex items-center gap-1.5 flex-wrap">
+                        <div class="nexus-filter-chips hidden md:flex items-center gap-1.5 flex-wrap">
                             <button type="button" data-quick-filter="all" class="quick-filter-chip active">All</button>
+                            <button type="button" data-quick-filter="topping" data-topping class="quick-filter-chip">Topping now</button>
                             <button type="button" data-quick-filter="recent" class="quick-filter-chip">Recent Support</button>
                             <button type="button" data-quick-filter="archetypes" class="quick-filter-chip">Archetypes</button>
                             <button type="button" data-quick-filter="series" class="quick-filter-chip">Series</button>
@@ -1226,6 +1791,7 @@
                         <select id="sort-by" class="themed-input text-gray-200 text-xs font-semibold px-3.5 py-2.5 rounded-xl cursor-pointer">
                             <option value="az">Sort: Name (A&ndash;Z)</option>
                             <option value="za">Sort: Name (Z&ndash;A)</option>
+                            <option value="tops" data-topping>Sort: Most tops</option>
                             <option value="latestDesc">Sort: Support (Newest)</option>
                             <option value="firstDesc">Sort: Release (Latest)</option>
                             <option value="firstAsc">Sort: Release (Earliest)</option>
@@ -1551,6 +2117,10 @@
                         <span>Name (Z&ndash;A)</span>
                         <span class="sort-dot"></span>
                     </button>
+                    <button type="button" data-sort-option="tops" data-topping class="mobile-sort-option w-full text-left px-3.5 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold">
+                        <span>Most Tournament Tops</span>
+                        <span class="sort-dot"></span>
+                    </button>
                     <button type="button" data-sort-option="latestDesc" class="mobile-sort-option w-full text-left px-3.5 py-2.5 rounded-xl flex items-center justify-between text-xs font-semibold">
                         <span>Support (Newest)</span>
                         <span class="sort-dot"></span>
@@ -1574,6 +2144,7 @@
 
     <!-- Core catalog scripts run FIRST so cards paint immediately without waiting on external CDNs -->
     <script src="assets/js/archetypes-index.js" defer></script>
+    <script src="assets/js/topping-now.js" defer></script>
     <script src="assets/js/main-reliable-optimized.js" defer></script>
     <!-- Cookie Consent & Auth load after catalog render -->
     <script src="assets/js/cookie-consent.js" defer></script>

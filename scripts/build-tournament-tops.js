@@ -5,6 +5,7 @@
 //   node scripts/build-tournament-tops.js --data <file>        card names from a saved cardinfo.php?misc=yes dump
 //   node scripts/build-tournament-tops.js --only=Angelechy     print one archetype's result, write nothing
 //                                                              (skips the scan of every archetype's newest lists)
+//   node scripts/build-tournament-tops.js --topping            only the scan, for assets/data/topping-now.json
 //
 // Every week:
 // 1. Reads which archetype each deck page is about: the name it passes to CardLoader.renderDeckResourcesCompact,
@@ -26,6 +27,8 @@
 //    An archetype with neither gets no file, and its page shows no section. index.json lists every file.
 //    When the first page of an archetype's search has no top and none was found before, older pages are read
 //    too (up to DEEP_PAGES).
+// 4. Counts the scanned lists of the last TOPPING_DAYS days per archetype and writes assets/data/topping-now.json,
+//    for the homepage's "Topping now" section and filter (assets/js/topping-now.js).
 //
 // scripts/probe-generic-searchers.mjs --tops then plays the featured list's generic searchers out in the duel engine
 // and adds what they fetch to its file (featured.routes), for the section's opening hands.
@@ -47,6 +50,7 @@ const DATA_DIR = path.join(ROOT, 'assets', 'data');
 const DECK_DIR = path.join(DATA_DIR, 'decklists');
 const OUT_DIR = path.join(DATA_DIR, 'tournament-tops');
 const CARD_API = 'https://db.ygoprodeck.com/api/v7/cardinfo.php?misc=yes';
+const TOPPING_FILE = path.join(DATA_DIR, 'topping-now.json');
 const DECK_API = 'https://ygoprodeck.com/api/decks/getDecks.php?_sft_category=Tournament%20Meta%20Decks';
 const AGENT = { 'User-Agent': 'Mozilla/5.0' };
 
@@ -54,8 +58,11 @@ const PAGE = 20;            // lists per page: getDecks.php ignores "limit"
 const KEEP = 20;            // tops kept per archetype
 const SEEN = 8;             // lists kept for an archetype whose cards only top in other decks
 const DEEP_PAGES = 3;       // pages read when the first one has no top and none is known
-const SCAN_DAYS = 21;       // the newest lists of every archetype, this far back ...
-const SCAN_PAGES = 30;      // ... and no more pages than this
+const SCAN_DAYS = 35;       // the newest lists of every archetype, this far back: twice TOPPING_DAYS and a week to spare ...
+const SCAN_PAGES = 50;      // ... and no more pages than this
+const TOPPING_DAYS = 14;    // "Topping now" counts this many days, and compares them with as many before
+const TOPPING_MIN = 20;     // fewer lists than this say nothing: topping-now.json stays as it is
+const TOPPING_WINNERS = 3;  // event winners shown there
 const PAUSE = 700;          // ms between requests to YGOProDeck
 const RETRIES = 2;
 const MAX_FAILED = 0.25;    // more archetypes than this failing: YGOProDeck is down, write nothing
@@ -79,6 +86,7 @@ const ONLY = opt('only');
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 const iso = date => date.toISOString().slice(0, 10);
 const TODAY = iso(new Date());
+const shiftDate = (date, days) => iso(new Date(Date.parse(date) + days * 86400000));
 const daysAgo = n => iso(new Date(Date.now() - n * 86400000));
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const writeIfChanged = (file, text) => {
@@ -197,23 +205,24 @@ async function getDecks(query) {
     }
 }
 
-// The newest lists of every archetype, back to SCAN_DAYS
+// The newest lists of every archetype, back to SCAN_DAYS. "complete": nothing in those days was left unread.
 async function scanNewest() {
     const oldest = daysAgo(SCAN_DAYS);
-    const lists = [];
+    const lists = new Map(); // by id: a list uploaded during the scan moves the rest one place along
+    let complete = false;
     for (let page = 0; page < SCAN_PAGES; page++) {
         const rows = await getDecks(`&offset=${page * PAGE}`);
-        if (!rows.length) break;
+        if (!rows.length) { complete = true; break; }
         let inWindow = 0;
         rows.forEach(r => {
             const date = eventDate(r.deck_description);
             if (date && date >= oldest) inWindow++;
             const list = toList(r);
-            if (list && list.date >= oldest) lists.push(list);
+            if (list && list.date >= oldest) lists.set(list.id, list);
         });
-        if (!inWindow) break;
+        if (!inWindow) { complete = true; break; }
     }
-    return lists;
+    return { lists: [...lists.values()], oldest, complete };
 }
 
 // One archetype's lists: every list that runs its cards, newest uploads first
@@ -237,8 +246,11 @@ function readArchetypes() {
         const name = m[3].replace(/\\(.)/g, '$1').trim();
         const key = fileKey(name);
         if (!name || !key) return;
-        const entry = byKey.get(key) || { name, key, names: [] };
-        [name, indexName.get(file)].forEach(n => { if (n && !entry.names.includes(n)) entry.names.push(n); });
+        const entry = byKey.get(key) || { name, key, names: [], home: null };
+        const listed = indexName.get(file);
+        [name, listed].forEach(n => { if (n && !entry.names.includes(n)) entry.names.push(n); });
+        // Its name on the homepage; when two pages share a tag, the page the tag is named after
+        if (listed && (!entry.home || fileKey(listed) === key)) entry.home = listed;
         byKey.set(key, entry);
     });
     return [...byKey.values()];
@@ -418,9 +430,74 @@ function cardsResult(a, lists, complete, card, ownOf) {
     return result;
 }
 
+// The homepage's "Topping now": how many of the newest lists name each archetype. The days are counted back from
+// the newest list, so the file only changes when a result does.
+function toppingNow({ lists, oldest, complete }, namer) {
+    const to = lists.map(l => l.date).sort().pop();
+    const from = shiftDate(to, 1 - TOPPING_DAYS);
+    const beforeFrom = shiftDate(from, -TOPPING_DAYS);
+    const now = lists.filter(l => l.date >= from).sort(newestFirst);
+    const before = complete && oldest <= beforeFrom ? lists.filter(l => l.date >= beforeFrom && l.date < from) : [];
+    const onHome = l => namer(l.deck).filter(a => a.home);
+
+    const decks = new Map();
+    now.forEach(l => {
+        const named = onHome(l);
+        named.forEach(a => {
+            if (!decks.has(a.home)) decks.set(a.home, { name: a.home, tops: 0, wins: 0, before: 0, with: new Map() });
+            const d = decks.get(a.home);
+            d.tops++;
+            if (rank(l.place) === 1) d.wins++;
+            named.forEach(b => { if (b !== a) d.with.set(b.home, (d.with.get(b.home) || 0) + 1); });
+        });
+    });
+    before.forEach(l => onHome(l).forEach(a => { if (decks.has(a.home)) decks.get(a.home).before++; }));
+
+    return {
+        _about: 'Tournament tops per archetype in the newest two weeks of TCG lists, for the homepage. before = the two weeks before that; with = the archetypes it shares at least a fifth of its lists with. Written by scripts/build-tournament-tops.js.',
+        from,
+        to,
+        lists: now.length,
+        events: new Set(now.map(l => `${l.date} ${l.event}`)).size,
+        before: before.length,
+        decks: [...decks.values()]
+            .sort((x, y) => y.tops - x.tops || y.wins - x.wins || x.name.localeCompare(y.name))
+            .map(d => ({
+                ...d,
+                with: [...d.with].filter(([, n]) => n > 1 && n >= d.tops / 5).sort((x, y) => y[1] - x[1] || x[0].localeCompare(y[0])).slice(0, 2)
+            })),
+        winners: now.filter(l => rank(l.place) === 1 && onHome(l).length).slice(0, TOPPING_WINNERS)
+            .map(l => ({ name: onHome(l)[0].home, deck: l.deck, event: l.event, date: l.date }))
+    };
+}
+
 // ---------- Main ----------
 
+// Reads the newest lists and writes topping-now.json from them; null when YGOProDeck can't be reached
+async function scanAndCount(namer) {
+    let scan;
+    try {
+        scan = await scanNewest();
+    } catch (error) {
+        console.warn(`::warning::YGOProDeck tournament lists unavailable (${error.message}); tournament-tops left as they were.`);
+        return null;
+    }
+    console.log(`${scan.lists.length} TCG tops from the last ${SCAN_DAYS} days.`);
+    if (scan.lists.length < TOPPING_MIN) {
+        console.warn(`::warning::Too few recent lists for "Topping now"; topping-now.json left as it was.`);
+        return scan.lists;
+    }
+    const topping = toppingNow(scan, namer);
+    const written = writeIfChanged(TOPPING_FILE, format(topping));
+    console.log(`Topping now: ${topping.decks.length} archetypes in ${topping.lists} lists, ${topping.from} to ${topping.to}${written ? '' : ' (no change)'}.`);
+    return scan.lists;
+}
+
 async function main() {
+    if (args.includes('--topping')) {
+        await scanAndCount(deckNamer(readArchetypes()));
+        return;
+    }
     let cards;
     try {
         if (dataFile) cards = readJson(dataFile).data;
@@ -447,14 +524,9 @@ async function main() {
         if (!named.has(a.key)) named.set(a.key, new Map());
         named.get(a.key).set(list.id, list);
     };
-    try {
-        const newest = ONLY ? [] : await scanNewest();
-        newest.forEach(l => namer(l.deck).forEach(a => addNamed(a, l)));
-        if (!ONLY) console.log(`${newest.length} TCG tops from the last ${SCAN_DAYS} days.`);
-    } catch (error) {
-        console.warn(`::warning::YGOProDeck tournament lists unavailable (${error.message}); tournament-tops left as they were.`);
-        return;
-    }
+    const newest = ONLY ? [] : await scanAndCount(namer);
+    if (!newest) return;
+    newest.forEach(l => namer(l.deck).forEach(a => addNamed(a, l)));
 
     const results = new Map();
     const failed = [];

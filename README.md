@@ -40,6 +40,7 @@ Every archetype features an individual deep-dive page detailing:
 ### ⏱️ Multi-Dimensional Filtering & Timeline Search
 - **Support (Newest)**: Identifies older archetypes that have recently picked up legacy support in the latest booster sets.
 - **Release Date / Year**: Filter by debut era (from 2002 DM classics to modern Series 12 releases).
+- **Topping Now**: The archetypes with the most TCG tournament tops in the newest two weeks of lists, as a homepage section, a filter and a sort order.
 - **A-Z Index & Instant Search**: Real-time filtering across 500+ archetypes with zero latency.
 - **Random Archetype**: Instant dice roll to explore forgotten archetypes and obscure series.
 
