@@ -677,7 +677,21 @@ window.CardBrowser = (function () {
         container.innerHTML = newestHtml()
             + '<section class="cb-wrap cb-sw" id="cb-sw" hidden></section>'
             + '<section class="cb-wrap cb-sw cb-gs" id="cb-gs" hidden></section>'
+            + searchMapHtml()
             + toolbarHtml() + bodyHtml();
+    }
+
+    /** A row that opens this archetype on the Search map (pages/Search-Map.html), which has the same address names. */
+    function searchMapHtml() {
+        const slug = archetype.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join('-');
+        return `
+            <div class="cb-wrap cb-sw cb-gs">
+                <a class="cb-sw-box cb-sw-summary cb-map-row" href="Search-Map.html#${slug}">
+                    <span class="cb-label">Search map</span>
+                    <span class="cb-sw-line">See which cards find each other in the Deck</span>
+                    <span class="cb-sw-toggle">${icon('right')}</span>
+                </a>
+            </div>`;
     }
 
     function renderHero() {

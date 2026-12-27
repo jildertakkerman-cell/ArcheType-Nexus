@@ -9,6 +9,8 @@
  * Everything comes from files written weekly by scripts/build-all-cards.js, so the page needs no database:
  *   - assets/data/all-cards/index.json: every card but its text. The whole list is filtered in the browser.
  *   - assets/data/all-cards/text-<n>.json: card texts, loaded when a card is opened or the text is searched.
+ *   - assets/data/search-links/cards/<n>.json: what a card finds in the Deck and what finds it, loaded when a card is
+ *     opened (scripts/build-search-links.js). The Search map (search-map.js) shows the same links.
  *
  * The filters live in the URL, so a filtered list can be linked to (the homepage, the card browser and the card
  * pop-ups on deck pages all do):
@@ -21,6 +23,10 @@
     const DATA = '../assets/data/all-cards/';
     const IMAGE_BASE = 'https://storage.googleapis.com/yugioh-card-images-archetype-nexus/cards';
     const FALLBACK_IMAGE_BASE = 'https://images.ygoprodeck.com/images/cards_small';
+    const LINK_DATA = '../assets/data/search-links/cards/';
+    const LINK_FILES = 64;              // build-search-links.js has the same number (CARD_FILES)
+    const LINK_INKS = ['#5b9cf5', '#2fae7a', '#e0793c', '#a97bea']; // adds, Summons, Sets, sends: as on the Search map
+    const FINDS_SHOWN = 6, FINDERS_SHOWN = 8;
     const PER_PAGE = 48;
     const FORMAT_KEY = 'cb-banlist-format';
     const VIEW_KEY = 'cb-view';
@@ -116,6 +122,9 @@
     let archSizes = [];
     const texts = new Map();          // passcode -> card text
     const textLoads = new Map();      // file number -> promise
+    const links = new Map();          // passcode -> { finds, finders, total, star }
+    const linkLoads = new Map();      // file number -> promise
+    const openLists = new Set();      // the long lists of the opened card that show everything
     const tiles = new Map();
     let searchTimer = 0;
 
@@ -308,8 +317,22 @@
         });
     }
 
-    async function getJson(file) {
-        const response = await fetch(DATA + file);
+    /** What the cards of this file find in the Deck, and what finds them. */
+    function loadLinks(file) {
+        if (!linkLoads.has(file)) {
+            linkLoads.set(file, getJson(`${file}.json`, LINK_DATA).then(list => {
+                Object.entries(list).forEach(([id, [finds, total, finders, star]]) => links.set(Number(id), { finds, total, finders, star }));
+                linkLoads.set(file, null); // here
+            }).catch(err => {
+                linkLoads.delete(file); // asked again next time
+                throw err;
+            }));
+        }
+        return linkLoads.get(file);
+    }
+
+    async function getJson(file, folder = DATA) {
+        const response = await fetch(folder + file);
         if (!response.ok) throw new Error(`${response.status} for ${file}`);
         return response.json();
     }
@@ -605,6 +628,7 @@
             return;
         }
         panel.classList.toggle('is-large-art', state.largeArt);
+        if (moved) openLists.clear();
         renderInto(panel, panelHtml(c));
         if (moved) panel.scrollTop = 0;
         if (!panel.open) {
@@ -617,6 +641,9 @@
                 if (box && state.card === c.id) box.textContent = 'The card text could not be loaded.';
             });
         }
+        // Without this file the panel only lacks these two lists
+        const loadingLinks = loadLinks(c.id % LINK_FILES);
+        if (loadingLinks) loadingLinks.then(() => { if (state.card === c.id) renderPanel(); }, () => {});
     }
 
     function panelHtml(c) {
@@ -655,6 +682,7 @@
             ${c.roles.length ? `
             <h3>What it does</h3>
             <div class="cb-chip-list">${roleNames(c).map(r => `<button type="button" class="cb-chip" data-action="only-role" data-value="${esc(r)}" data-focus="does:${esc(r)}" aria-label="Show all cards tagged ${esc(r)}">${esc(r)}</button>`).join('')}</div>` : ''}
+            ${linksHtml(c)}
             <h3>Who plays it</h3>
             <p>In ${c.tops ? `<strong>${c.tops}</strong>` : 'none'} of ${D.topLists} top-cut lists from the last 12 months.</p>
             ${decks ? `<p>In ${plural(c.decks.length, 'test deck')} on this site: ${decks}${more > 0 ? ` and ${more} more` : ''}.</p>` : ''}
@@ -667,6 +695,28 @@
                 <button type="button" class="cb-btn" data-action="mentions" data-focus="mentions">${icon('quote')}<span>Cards that name it</span></button>
                 <button type="button" class="cb-btn" data-action="copy" data-focus="copy">${icon('link')}<span>Copy link</span></button>
             </div>`;
+    }
+
+    /** What the card finds in the Deck, per effect, and which cards find it. */
+    function linksHtml(c) {
+        const link = links.get(c.id);
+        if (!link) return '';
+        const { finds, finders, total, star } = link;
+        return `
+            ${finds.length ? `<h3>What it finds in the Deck</h3>${finds.map(([kind, say, of, ids], i) => `
+            <div class="ac-finds" style="--ink: ${LINK_INKS[kind]}"><p>${esc(say)}${/[.!?]$/.test(say) ? '' : '.'}</p>${cardChips(ids, of, FINDS_SHOWN, `finds${i}`)}</div>`).join('')}` : ''}
+            ${finders.length ? `<h3>What finds it</h3>${cardChips(finders, total, FINDERS_SHOWN, 'finders')}` : ''}
+            ${star ? `<p class="ac-map-link"><a href="Search-Map.html#${star}/${c.id}">See it on the search map</a></p>` : ''}`;
+    }
+
+    /** Cards as chips that open them: the first few, all of the file's on request, and how many there are beyond that. */
+    function cardChips(ids, total, few, key) {
+        const cards = ids.map(id => cardById.get(id)).filter(Boolean);
+        const all = openLists.has(key) || cards.length <= few + 1; // no button to show a single card
+        const rest = total - ids.length;
+        return `<div class="cb-chip-list">${(all ? cards : cards.slice(0, few)).map(c => `<button type="button" class="cb-chip" data-action="open" data-id="${c.id}" data-focus="${key}:${c.id}"><span>${esc(c.name)}</span></button>`).join('')}${
+            all ? '' : `<button type="button" class="cb-chip cb-chip--ghost" data-action="all-links" data-value="${key}" data-focus="${key}:all">Show more (${count(total)} in all)</button>`}${
+            all && rest > 0 ? `<span class="ac-rest">and ${count(rest)} more</span>` : ''}</div>`;
     }
 
     /** Card text with the cards and archetypes it names turned into links to them. */
@@ -718,6 +768,7 @@
         'only-role': b => set({ ...NO_FILTERS, roles: [b.dataset.value] }),
         mentions: () => set({ ...NO_FILTERS, q: `"${cardById.get(state.card).name}"`, text: true }),
         copy: copyLink,
+        'all-links': b => { openLists.add(b.dataset.value); renderPanel(); },
         art: () => { state.largeArt = !state.largeArt; renderPanel(); }
     };
 

@@ -1,0 +1,1041 @@
+/**
+ * search-map.js — the Search map (pages/Search-Map.html): which cards can get which other cards out of the Deck.
+ *
+ * One 3D scene on a plain canvas. Far out, every star is an archetype and a line means a card of one finds a card of
+ * the other. Open a star and the camera dives into it: its cards float there, joined by the same kind of lines, and a
+ * card can play the chain of searches it can start. The list beside the map has everything as text, so the page also
+ * works from the keyboard and with a screen reader.
+ *
+ * The data comes from scripts/build-search-links.js, in assets/data/search-links/:
+ *   map.json                 stars: [name, slug, page, attribute, cards, linked cards, x, y, z], the map's radius is 1000;
+ *                            also: other names for a star; arcs: [from star, to star, weight]
+ *   archetypes/<slug>.json   own, finders: how many of the cards are the archetype's own, then how many from elsewhere
+ *                            find them; the rest are cards from elsewhere they find.
+ *                            cards: [passcode, name, kind, "FIRE Level 1 Pyro", tops, archetype if from elsewhere,
+ *                            Forbidden in the TCG]; says: sentences from the card texts;
+ *                            links: [from card, to card, kind of link, sentence];
+ *                            near: [archetype, 1 if this one finds cards of it, card that links them, cards it finds]
+ *
+ * Addresses: #snake-eye opens an archetype, #snake-eye/9674034 also picks a card.
+ */
+(function () {
+    'use strict';
+
+    const DATA = '../assets/data/search-links/';
+    const IMAGE_BASE = 'https://storage.googleapis.com/yugioh-card-images-archetype-nexus/cards';
+    const START = ['Snake-Eye', 'Toon', 'Sky Striker', 'Blue-Eyes', 'Dracotail', 'Labrynth', 'Witchcrafter', 'Tearlaments', 'White Forest', 'Dark Magician'];
+
+    // The kinds of links, in the data's order. The colours stay apart for colour-blind eyes on the dark map.
+    const KINDS = [
+        { name: 'Adds to hand', ink: '#5b9cf5' },
+        { name: 'Special Summons', ink: '#2fae7a' },
+        { name: 'Sets or places', ink: '#e0793c' },
+        { name: 'Sends or banishes', ink: '#a97bea' }
+    ];
+    const SENDS = 3;
+    const ATTRIBUTE_INK = { LIGHT: '#ffe39a', DARK: '#b99bff', EARTH: '#d9ab74', WATER: '#7fc0ff', FIRE: '#ff9068', WIND: '#83e0a6', DIVINE: '#fff3cf' };
+    // Card frames: Normal, Effect, Ritual, Fusion, Synchro, Xyz, Link, Spell, Trap
+    const FRAME_INK = ['#c8a657', '#b4673a', '#5679bd', '#8653a6', '#c9ced6', '#2b2e38', '#2a6aae', '#1d8a78', '#ab4279'];
+    const LIGHT_FRAMES = [0, 4];
+
+    const OWN = 0, FINDER = 1, FOUND = 2;   // a card's part in a constellation
+    const LOCAL = 1.5;                      // size of an opened constellation in the big map
+    const STEP_MS = 1000;                   // one step of a chain
+    const CLOSE = 75;                       // camera distance at which the cards start to show
+    const FACE_W = 200, FACE_H = 292;       // a card image as it's kept for drawing
+    const LOADS = 6;                        // card images loading at a time
+
+    const $ = id => document.getElementById(id);
+    const stage = $('sm-stage'), canvas = $('sm-sky'), side = $('sm-side'), tip = $('sm-tip');
+    const cx = canvas.getContext('2d');
+    const still = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const saveData = !!(navigator.connection && navigator.connection.saveData);
+
+    const ENTITIES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+    const esc = text => String(text).replace(/[&<>"']/g, c => ENTITIES[c]);
+    const plain = text => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    const count = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    /** The same "random" numbers every time, so a constellation always looks the same. */
+    const dice = seed => () => (seed = seed * 16807 % 2147483647) / 2147483647;
+
+    // ---------- State ----------
+
+    let map = null;             // { stars, arcs, bySlug, byName }
+    let W = 0, H = 0, dpr = 1;
+    let focal = 700;            // how strongly near things look bigger
+    const cam = { x: 0, y: 0, z: 0, d: 1900, yaw: 0.5, pitch: 0.6 };
+    let flight = null;          // the camera's way to somewhere else
+    let sway = 0;               // the slow turn while nothing happens
+    let open = -1;              // the opened star
+    let world = null;           // its cards and links, once loaded
+    let picked = -1;            // the chosen card (an index in world.nodes)
+    let chain = null;           // the chain being played
+    let hoverCard = -1, hoverStar = -1;
+    let dust = [], labelOrder = [];
+    const shown = KINDS.map(() => true);
+
+    // ---------- Pictures ----------
+
+    const glows = new Map();
+    function glow(ink) {
+        if (!glows.has(ink)) {
+            const c = document.createElement('canvas');
+            c.width = c.height = 64;
+            const g = c.getContext('2d');
+            const light = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+            light.addColorStop(0, '#fff');
+            light.addColorStop(0.16, ink);
+            light.addColorStop(0.4, `${ink}55`);
+            light.addColorStop(1, `${ink}00`);
+            g.fillStyle = light;
+            g.fillRect(0, 0, 64, 64);
+            glows.set(ink, c);
+        }
+        return glows.get(ink);
+    }
+
+    // Per passcode the card as it's drawn: first a plain face with its name, then the real image
+    const faces = new Map();
+    function face(card) {
+        if (!faces.has(card.id)) {
+            const c = document.createElement('canvas');
+            c.width = FACE_W;
+            c.height = FACE_H;
+            const g = c.getContext('2d');
+            g.fillStyle = FRAME_INK[card.kind];
+            g.fillRect(0, 0, FACE_W, FACE_H);
+            g.fillStyle = 'rgba(0, 0, 0, 0.18)';
+            g.fillRect(15, 122, FACE_W - 30, FACE_H - 137);
+            g.fillStyle = LIGHT_FRAMES.includes(card.kind) ? '#161b27' : '#fff';
+            g.font = '700 26px Inter, sans-serif';
+            g.textBaseline = 'top';
+            let line = '', y = 15;
+            for (const word of `${card.name} `.split(/(?<=[ -])/)) {
+                if (line && g.measureText(line + word).width > FACE_W - 28) {
+                    g.fillText(line.trim(), 15, y);
+                    y += 30;
+                    line = '';
+                }
+                line += word;
+            }
+            g.fillText(line.trim(), 15, y);
+            faces.set(card.id, c);
+        }
+        return faces.get(card.id);
+    }
+
+    const asked = new Set();
+    let queue = [], loading = 0;
+    /** Fetches the real images of these cards, a few at a time; the ones asked for last go first. */
+    function wantImages(cards) {
+        if (saveData) return;
+        const fresh = cards.filter(c => !asked.has(c.id));
+        queue = [...fresh, ...queue.filter(c => !fresh.includes(c))];
+        nextImage();
+    }
+    function nextImage() {
+        while (loading < LOADS && queue.length) {
+            const card = queue.shift();
+            if (asked.has(card.id)) continue;
+            asked.add(card.id);
+            loading++;
+            const image = new Image();
+            const done = () => { loading--; nextImage(); };
+            image.onload = () => {
+                const c = document.createElement('canvas');
+                c.width = FACE_W;
+                c.height = FACE_H;
+                const g = c.getContext('2d');
+                g.imageSmoothingQuality = 'high';
+                g.drawImage(image, 0, 0, FACE_W, FACE_H);
+                faces.set(card.id, c);
+                done();
+            };
+            image.onerror = done; // the plain face stays
+            image.src = `${IMAGE_BASE}/${card.id}.png`;
+        }
+    }
+
+    // ---------- Looking ----------
+
+    const narrow = () => W < 700;
+    const topStrip = () => (narrow() ? 60 : 0);          // the buttons' strip on a phone
+    const tall = () => H - topStrip() > W * 1.25;
+    const mapTilt = () => (H > W ? 0.95 : 0.6);
+    const mapDistance = () => (narrow() ? 1500 : 1150) * focal / Math.min(W, H * 1.25) * 1.08;
+
+    /** The camera's angles, worked out once per frame. */
+    function lens() {
+        const yaw = cam.yaw + sway;
+        return { cy: Math.cos(yaw), sy: Math.sin(yaw), cp: Math.cos(cam.pitch), sp: Math.sin(cam.pitch), mx: W / 2, my: (H + topStrip()) / 2 };
+    }
+
+    /** Where a point in space is on the canvas: x, y, how big things are there and how far away it is. */
+    function project(x, y, z, o) {
+        x -= cam.x;
+        y -= cam.y;
+        z -= cam.z;
+        const across = x * o.cy + z * o.sy;
+        const depth = z * o.cy - x * o.sy;
+        const up = y * o.cp - depth * o.sp;
+        const away = y * o.sp + depth * o.cp + cam.d;
+        if (away < 0.02) return null;
+        const scale = focal / away;
+        return { x: o.mx + across * scale, y: o.my + up * scale, scale, away };
+    }
+
+    // ---------- One archetype's constellation ----------
+
+    function buildWorld(star, data) {
+        const cards = data.cards.map(([id, name, kind, line, tops, home, forbidden]) => ({ id, name, kind, line, tops, home, forbidden: !!forbidden }));
+        const nodes = cards.map((card, i) => ({
+            id: i, card, part: i < data.own ? OWN : i < data.own + data.finders ? FINDER : FOUND,
+            out: [], into: [], x: 0, y: 0, z: 0, at: null, box: null
+        }));
+        const links = data.links.map(([from, to, kind, say], n) => ({ from, to, kind, say, bend: ((n * 37) % 11 - 5) / 26, phase: (n * 0.6180339) % 1, via: null }));
+        links.forEach(l => {
+            nodes[l.from].out.push(l);
+            nodes[l.to].into.push(l);
+        });
+        const own = nodes.filter(n => n.part === OWN);
+        const core = own.filter(n => n.out.length || n.into.length);
+        const loose = own.filter(n => !n.out.length && !n.into.length);
+        arrange(core, nodes, links);
+
+        // Cards from elsewhere stand in a column on either side, unlinked cards in a row along the bottom
+        const column = (list, x) => list.forEach((n, i) => {
+            const t = list.length > 1 ? i / (list.length - 1) * 2 - 1 : 0;
+            n.x = x * (1 - t * t * 0.1);
+            n.y = t * 0.8;
+            n.z = 0.2 - (i % 2) * 0.4;
+        });
+        column(nodes.filter(n => n.part === FINDER), -1.72);
+        column(nodes.filter(n => n.part === FOUND), 1.72);
+        loose.forEach((n, i) => {
+            const t = (i + 0.5) / loose.length * 2 - 1;
+            n.x = t * 1.25;
+            n.y = 1.12 + Math.abs(t) * 0.05;
+            n.z = 0.7;
+        });
+        const size = clamp(1.22 / Math.sqrt(nodes.length + 3), 0.15, 0.36);
+        nodes.forEach(n => { n.size = size * (n.part !== OWN ? 0.82 : n.out.length || n.into.length ? 1 : 0.6); });
+
+        return { star, nodes, links, core, says: data.says, near: data.near };
+    }
+
+    /** Places the archetype's own cards: those that find others drift to one side, what they find to the other. */
+    function arrange(core, nodes, links) {
+        if (!core.length) return;
+        const random = dice(11);
+        core.forEach(n => {
+            const finds = n.out.filter(l => nodes[l.to].part === OWN).length;
+            const found = n.into.filter(l => nodes[l.from].part === OWN).length;
+            n.flow = finds + found ? (found - finds) / (finds + found) : 0;
+            n.x = n.flow * 0.9 + (random() - 0.5) * 0.5;
+            n.y = (random() - 0.5) * 1.6;
+            n.z = (random() - 0.5) * 1.4;
+        });
+        const inner = links.filter(l => nodes[l.from].part === OWN && nodes[l.to].part === OWN);
+        const push = 1.05 * 1.05 / core.length * 1.5;
+        const ROUNDS = 260;
+        for (let round = 0; round < ROUNDS; round++) {
+            const step = (0.05 * (1 - round / ROUNDS) + 0.004) * 2.2;
+            core.forEach(n => { n.force = { x: (n.flow * 1.05 - n.x) * 0.9, y: -n.y * 0.55, z: -n.z * 0.8 }; });
+            for (let a = 0; a < core.length; a++) {
+                for (let b = a + 1; b < core.length; b++) {
+                    const p = core[a], q = core[b];
+                    const dx = p.x - q.x, dy = (p.y - q.y) * 0.8, dz = (p.z - q.z) * 0.35;
+                    const k = push / (dx * dx + dy * dy + dz * dz + 0.002);
+                    p.force.x += dx * k * 4; p.force.y += dy * k * 5; p.force.z += dz * k * 5;
+                    q.force.x -= dx * k * 4; q.force.y -= dy * k * 5; q.force.z -= dz * k * 5;
+                }
+            }
+            inner.forEach(l => {
+                const p = nodes[l.from], q = nodes[l.to];
+                const k = 0.1 / Math.sqrt(p.out.length + q.into.length);
+                const dy = (q.y - p.y) * k, dz = (q.z - p.z) * k;
+                p.force.y += dy; q.force.y -= dy;
+                p.force.z += dz; q.force.z -= dz;
+            });
+            core.forEach(n => ['x', 'y', 'z'].forEach(axis => { n[axis] += clamp(n.force[axis] * step, -0.12, 0.12); }));
+        }
+        const few = core.length < 4;
+        fit(core, 'x', few ? 0.6 : 1.12);
+        fit(core, 'y', few ? 0.4 : 0.84);
+        fit(core, 'z', 0.55, true);
+    }
+
+    function fit(list, axis, half, onlyShrink) {
+        const values = list.map(n => n[axis]);
+        const lo = Math.min(...values), hi = Math.max(...values);
+        let k = hi - lo > 0.01 ? half * 2 / (hi - lo) : 1;
+        if (onlyShrink) k = Math.min(1, k);
+        list.forEach(n => { n[axis] = (n[axis] - (lo + hi) / 2) * k; });
+    }
+
+    /** A card's place in the big map. Finders are at the left of a wide stage and at the top of a tall one. */
+    function placeOf(n, wide) {
+        const [x, y, z] = map.stars[open].at;
+        return tall() ? [x + n.y * 0.84 * wide * LOCAL, y + n.x * 0.92 * LOCAL, z + n.z * LOCAL]
+            : [x + n.x * LOCAL, y + n.y * wide * LOCAL, z + n.z * LOCAL];
+    }
+    /** The camera distance that shows a whole constellation. */
+    function starDistance() {
+        const w = W / 2, h = (H - topStrip()) / 2;
+        return (tall() ? Math.max(1.02 * focal / w, 2.02 * focal / h) : Math.max(2.16 * focal / w, 1.32 * focal / h)) * LOCAL;
+    }
+    /** How far the shorter way across can stretch to fill the stage. */
+    function stretch() {
+        const seen = (tall() ? W : H) / 2 * starDistance() / LOCAL / focal;
+        return clamp(seen / (tall() ? 1.06 : 1.32), 1, 1.55);
+    }
+
+    /** Everything a card can lead to, step by step. What's sent to the GY or Forbidden doesn't carry the chain on. */
+    function reach(from) {
+        const step = new Map([[from, 0]]);
+        const line = [from];
+        const used = new Set();
+        for (const n of line) {
+            for (const l of world.nodes[n].out) {
+                if (l.kind === SENDS || !shown[l.kind] || world.nodes[l.to].card.forbidden) continue;
+                if (!step.has(l.to)) {
+                    step.set(l.to, step.get(n) + 1);
+                    line.push(l.to);
+                }
+                if (step.get(l.to) === step.get(n) + 1) used.add(l);
+            }
+        }
+        return { from, step, used, steps: Math.max(...step.values()) };
+    }
+
+    // ---------- Moving around ----------
+
+    function flyTo(to, ms, hop) {
+        if (still.matches || !ms) {
+            Object.assign(cam, to);
+            flight = null;
+            return;
+        }
+        flight = { from: { ...cam }, to: { ...cam, ...to }, began: performance.now(), ms, hop };
+    }
+
+    function showMap() {
+        open = -1;
+        world = null;
+        picked = hoverCard = -1;
+        chain = null;
+        queue = [];
+        flyTo({ x: 0, y: 0, z: 0, d: mapDistance(), pitch: mapTilt() }, 1900);
+        renderSide();
+    }
+
+    /** Opens an archetype, and picks one of its cards when a passcode is given. */
+    function showStar(i, passcode) {
+        const star = map.stars[i];
+        if (i === open && world) {
+            pickPasscode(passcode);
+            return;
+        }
+        const [x, y, z] = star.at;
+        // From one constellation to another the camera rises, crosses and dives
+        const hop = open < 0 ? 0 : Math.min(500, 60 + Math.hypot(cam.x - x, cam.y - y, cam.z - z) * 0.55);
+        open = i;
+        world = null;
+        picked = hoverCard = hoverStar = -1;
+        chain = null;
+        queue = [];
+        flyTo({ x, y, z, d: starDistance(), yaw: 0, pitch: 0.06 }, hop ? 2600 : 2300, hop);
+        renderSide();
+        getJson(`archetypes/${star.slug}.json`).then(data => {
+            if (open !== i || world) return; // moved on in the meantime
+            world = buildWorld(i, data);
+            const best = [...world.nodes].sort((a, b) => b.out.length + b.into.length - a.out.length - a.into.length).map(n => n.card);
+            wantImages(best);
+            pickPasscode(passcode);
+        }).catch(() => {
+            if (open === i) side.insertAdjacentHTML('beforeend', '<p>These cards could not be loaded. Check your connection and open the archetype again.</p>');
+        });
+    }
+
+    function pickPasscode(passcode) {
+        const node = world.nodes.find(n => n.card.id === passcode);
+        picked = node ? node.id : -1;
+        chain = null;
+        if (node) litImages(node.id);
+        renderSide();
+    }
+
+    function pick(i) {
+        picked = i;
+        chain = null;
+        litImages(i);
+        remember();
+        renderSide();
+    }
+
+    function play(i) {
+        picked = i;
+        chain = { ...reach(i), began: performance.now() - (still.matches ? 1e6 : 0), told: -1 };
+        wantImages([...chain.step.keys()].map(n => world.nodes[n].card));
+        remember();
+        renderSide();
+    }
+
+    function unpick() {
+        picked = -1;
+        chain = null;
+        remember();
+        renderSide();
+    }
+
+    /** The picked card and what it's linked with get their real images first. */
+    function litImages(i) {
+        const n = world.nodes[i];
+        wantImages([n.card, ...n.out.map(l => world.nodes[l.to].card), ...n.into.map(l => world.nodes[l.from].card)]);
+    }
+
+    // The address: #archetype or #archetype/passcode. Opening an archetype is a step for the back button, a card isn't.
+    const starAddress = i => `#${map.stars[i].slug}`;
+    function goToStar(i) {
+        if (i !== open) history.pushState(null, '', starAddress(i));
+        showStar(i);
+    }
+    function goToMap() {
+        history.pushState(null, '', location.pathname + location.search);
+        showMap();
+    }
+    function remember() {
+        history.replaceState(null, '', starAddress(open) + (picked >= 0 ? `/${world.nodes[picked].card.id}` : ''));
+    }
+    /** Shows what the address says. Returns false for an archetype the map doesn't have. */
+    function followAddress() {
+        const [name, passcode] = location.hash.slice(1).split('/');
+        const i = map.bySlug.get(name);
+        if (i !== undefined) showStar(i, Number(passcode));
+        else showMap();
+        return !name || i !== undefined;
+    }
+
+    // ---------- Every frame ----------
+
+    const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(2 - 2 * t, 3) / 2);
+
+    function frame(now) {
+        requestAnimationFrame(frame);
+        if (flight) moveCamera(now);
+        if (!still.matches && !hands.size) {
+            if (open < 0) {
+                cam.yaw += 0.00045;
+                sway *= 0.96;
+            } else sway += (Math.sin(now / 4200) * 0.2 - sway) * 0.02;
+        }
+        cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        cx.clearRect(0, 0, W, H);
+        const o = lens();
+        drawMap(o, now);
+        if (world && cam.d < CLOSE) drawCards(o, now);
+        cx.globalAlpha = 1;
+    }
+
+    function moveCamera(now) {
+        const { from, to, hop } = flight;
+        const t = Math.min(1, (now - flight.began) / flight.ms);
+        const e = ease(t);
+        // The distance changes by the same factor each moment, so a dive feels even from the map down to a card
+        let d = Math.exp(Math.log(from.d) + (Math.log(to.d) - Math.log(from.d)) * e);
+        if (hop) d += Math.sin(Math.PI * t) ** 2 * hop;
+        let along = 1;
+        if (hop) along = ease(clamp((t - 0.15) / 0.7, 0, 1));
+        else if (Math.abs(to.d - from.d) > 0.001) along = (d - from.d) / (to.d - from.d);
+        ['x', 'y', 'z'].forEach(axis => { cam[axis] = from[axis] + (to[axis] - from[axis]) * along; });
+        cam.yaw = from.yaw + (to.yaw - from.yaw) * e;
+        cam.pitch = from.pitch + (to.pitch - from.pitch) * e;
+        cam.d = d;
+        if (t === 1) {
+            Object.assign(cam, to);
+            flight = null;
+        }
+    }
+
+    function drawMap(o, now) {
+        const fade = open >= 0 ? clamp((cam.d - 4) / 90, 0, 1) : 1; // how much of the map still shows
+        const behind = open >= 0 && fade < 0.5;                      // it's the background of a constellation
+        cx.fillStyle = '#c9d4ff';
+        for (const [x, y, z, alpha, size] of dust) {
+            const depth = z * o.cy - x * o.sy;
+            const away = y * o.sp + depth * o.cp;
+            if (away < 0.12) continue;
+            cx.globalAlpha = alpha;
+            cx.fillRect(o.mx + (x * o.cy + z * o.sy) * focal / away, o.my + (y * o.cp - depth * o.sp) * focal / away, size, size);
+        }
+
+        const stars = map.stars;
+        stars.forEach(s => { s.seen = project(s.at[0], s.at[1], s.at[2], o); });
+        const hot = open < 0 ? hoverStar : open;
+        const line = (a, b) => {
+            cx.moveTo(a.x, a.y);
+            cx.lineTo(b.x, b.y);
+        };
+        if (fade > 0.02) {
+            cx.globalAlpha = (open < 0 && hot >= 0 ? 0.07 : 0.2) * fade;
+            cx.lineWidth = 1;
+            cx.strokeStyle = '#7f92e8';
+            cx.beginPath();
+            map.arcs.forEach(([from, to]) => {
+                const a = stars[from].seen, b = stars[to].seen;
+                if (a && b && Math.hypot(a.x - b.x, a.y - b.y) < 2400) line(a, b);
+            });
+            cx.stroke();
+            // Now and then a spark, from the card that searches to what it finds
+            if (!still.matches) {
+                map.arcs.forEach(([from, to], i) => {
+                    const t = (now / 7000 + i * 0.618) % 1 * 5;
+                    const a = stars[from].seen, b = stars[to].seen;
+                    if (t > 1 || !a || !b || (open < 0 && hot >= 0 && from !== hot && to !== hot)) return;
+                    spark(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, 5, '#9fb4ff', Math.sin(Math.PI * t) * fade);
+                });
+            }
+        }
+        if (hot >= 0 && stars[hot].seen) {
+            cx.globalAlpha = open >= 0 ? 0.16 : 0.85;
+            cx.lineWidth = open >= 0 ? 1 : 1.6;
+            cx.strokeStyle = open >= 0 ? '#7f92e8' : '#c3cdff';
+            cx.beginPath();
+            stars[hot].near.forEach(i => { if (stars[i].seen) line(stars[hot].seen, stars[i].seen); });
+            cx.stroke();
+        }
+        stars.forEach((s, i) => {
+            const p = s.seen;
+            if (!p || (i === open && cam.d < 22)) return;
+            const r = clamp(s.size * p.scale, behind ? 3 : 4, i === open ? 90 : 30) * (open < 0 && i === hot ? 1.5 : 1);
+            if (p.x < -r || p.y < -r || p.x > W + r || p.y > H + r) return;
+            const dim = hot >= 0 && i !== hot && !stars[hot].near.includes(i);
+            cx.globalAlpha = i === open ? clamp((cam.d - 22) / 40, 0, 1) : dim ? 0.3 : behind ? 0.75 : 1;
+            cx.drawImage(glow(s.ink), p.x - r, p.y - r, r * 2, r * 2);
+        });
+        drawStarNames(hot, behind);
+    }
+
+    function spark(x, y, r, ink, alpha) {
+        cx.globalAlpha = alpha;
+        cx.drawImage(glow(ink), x - r, y - r, r * 2, r * 2);
+    }
+
+    /** White text with a dark edge, when it doesn't touch a name that's already there. */
+    function writeName(name, x, y, taken, edge) {
+        const half = cx.measureText(name).width / 2 + 5;
+        if (taken.some(t => Math.abs(t.x - x) < t.half + half && Math.abs(t.y - y) < 18)) return false;
+        taken.push({ x, y, half });
+        cx.strokeStyle = '#070b17';
+        cx.lineWidth = edge;
+        cx.strokeText(name, x, y);
+        cx.fillStyle = '#eef2fb';
+        cx.fillText(name, x, y);
+        return true;
+    }
+    function nameFont() {
+        cx.font = '600 13px Inter, sans-serif';
+        cx.textAlign = 'center';
+        cx.textBaseline = 'top';
+        cx.lineJoin = 'round';
+    }
+
+    /** The names of the brightest stars, or of those linked to the one under the mouse. */
+    function drawStarNames(hot, behind) {
+        const taken = [];
+        const limit = narrow() ? 12 : 34;
+        nameFont();
+        for (const i of hot >= 0 ? [hot, ...map.stars[hot].near] : labelOrder) {
+            if (taken.length >= limit) break;
+            const s = map.stars[i], p = s.seen;
+            if (!p || i === open || p.x < 40 || p.x > W - 40 || p.y < 20 || p.y > H - 40) continue;
+            if (behind && Math.abs(p.x - W / 2) < W * 0.4 && Math.abs(p.y - H / 2) < H * 0.4) continue; // under the cards
+            cx.globalAlpha = behind ? 0.6 : hot >= 0 ? 1 : clamp(1.5 - p.away / cam.d * 0.6, 0.5, 1);
+            writeName(s.name, p.x, p.y + Math.min(16, s.size * p.scale * 0.5) + 3, taken, 4);
+        }
+    }
+
+    /** A point on the curve from a to b that bends towards c. */
+    function onCurve(a, c, b, t) {
+        const u = 1 - t;
+        return { x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y };
+    }
+
+    function drawCards(o, now) {
+        const { nodes, links } = world;
+        const bloom = clamp((CLOSE - cam.d) / 55, 0, 1); // the cards unfold while the camera comes close
+        const wide = stretch();
+        const age = chain ? (now - chain.began) / STEP_MS : 0;
+        const [sx, sy, sz] = map.stars[open].at;
+        const spread = 0.1 + 0.9 * bloom;
+        nodes.forEach(n => {
+            const [x, y, z] = placeOf(n, wide);
+            n.at = project(sx + (x - sx) * spread, sy + (y - sy) * spread, sz + (z - sz) * spread, o);
+        });
+
+        const eye = hoverCard >= 0 ? hoverCard : picked;
+        const busy = !!chain || eye >= 0;
+        const lit = new Set();
+        if (chain) chain.step.forEach((step, i) => { if (age >= step - 0.15) lit.add(i); });
+        else if (eye >= 0) {
+            lit.add(eye);
+            nodes[eye].out.forEach(l => { if (shown[l.kind]) lit.add(l.to); });
+            nodes[eye].into.forEach(l => { if (shown[l.kind]) lit.add(l.from); });
+        }
+
+        links.forEach(l => drawLink(l, now, age, eye, busy, bloom, links.length > 180 ? 0.2 : 0.38));
+        nodes.filter(n => n.at).sort((a, b) => b.at.away - a.at.away)
+            .forEach(n => drawCard(n, age, eye, busy, lit.has(n.id), bloom, Math.sqrt(wide)));
+
+        if (busy && bloom === 1) {
+            const taken = [];
+            nameFont();
+            cx.globalAlpha = 1;
+            [...lit].sort((a, b) => (b === eye) - (a === eye)).forEach(i => {
+                const n = nodes[i];
+                if (!n.box) return;
+                const name = n.card.name.length > 27 ? `${n.card.name.slice(0, 25).trim()}…` : n.card.name;
+                const half = cx.measureText(name).width / 2 + 8;
+                writeName(name, clamp(n.box.x + n.box.w / 2, half, W - half), n.box.y + n.box.h + 5, taken, 5);
+            });
+        }
+        if (chain) {
+            const step = Math.min(chain.steps, Math.floor(age));
+            if (step !== chain.told) {
+                chain.told = step;
+                renderSteps(step);
+            }
+        }
+    }
+
+    function drawLink(l, now, age, eye, busy, bloom, normal) {
+        const from = world.nodes[l.from], to = world.nodes[l.to];
+        const a = from.at, b = to.at;
+        if (!a || !b || !shown[l.kind]) return;
+        const outside = from.part !== OWN || to.part !== OWN;
+        const c = { x: (a.x + b.x) / 2 - (b.y - a.y) * l.bend, y: (a.y + b.y) / 2 + (b.x - a.x) * l.bend };
+        let grown = 1, strong = false;
+        if (chain) {
+            strong = chain.used.has(l);
+            if (strong) {
+                const t = age - chain.step.get(l.from);
+                if (t <= 0) return;
+                grown = Math.min(1, t / 0.8);
+            }
+        } else if (eye >= 0) strong = l.from === eye || l.to === eye;
+        const { ink } = KINDS[l.kind];
+        cx.strokeStyle = ink;
+        cx.globalAlpha = bloom * (strong ? 0.95 : busy ? 0.05 : outside ? 0.3 : normal);
+        cx.lineWidth = strong ? 2.4 : 1.2;
+        if (outside) cx.setLineDash([6, 6]);
+        cx.beginPath();
+        cx.moveTo(a.x, a.y);
+        if (grown === 1) cx.quadraticCurveTo(c.x, c.y, b.x, b.y);
+        else {
+            const end = onCurve(a, c, b, grown);
+            cx.quadraticCurveTo(a.x + (c.x - a.x) * grown, a.y + (c.y - a.y) * grown, end.x, end.y);
+        }
+        cx.stroke();
+        cx.setLineDash([]);
+        if (still.matches) return;
+
+        // The spark runs from the card that searches to the card it finds
+        let t = -1;
+        if (grown < 1) t = grown;
+        else if (strong) t = (now / 1500 + l.phase) % 1;
+        else if (!busy) t = (now / 9000 + l.phase) % 1 * 6;
+        if (t < 0 || t > 1) return;
+        const p = onCurve(a, c, b, t);
+        spark(p.x, p.y, strong ? 11 : 8, ink, bloom * (grown < 1 ? 1 : Math.sin(Math.PI * t)));
+    }
+
+    function drawCard(n, age, eye, busy, isLit, bloom, grow) {
+        const flare = chain && chain.step.has(n.id) ? age - chain.step.get(n.id) : -1; // since the chain got here
+        const main = n.id === (chain ? chain.from : eye);
+        let w = n.size * grow * LOCAL * n.at.scale * (narrow() ? 1.3 : 1);
+        if (n.id === eye) w *= 1.14;
+        if (flare >= 0 && flare < 0.5) w *= 1 + Math.sin(flare * 2 * Math.PI) * 0.12;
+        const h = w * FACE_H / FACE_W, x = n.at.x - w / 2, y = n.at.y - h / 2, r = w * 0.03;
+        n.box = { x, y, w, h };
+        const dim = busy && !isLit;
+        const depth = clamp(1.45 - n.at.away / cam.d * 0.45, 0.55, 1);
+        const outline = by => {
+            cx.beginPath();
+            cx.roundRect(x - by, y - by, w + 2 * by, h + 2 * by, r + by);
+        };
+
+        cx.globalAlpha = bloom;
+        cx.fillStyle = '#0a1020';
+        outline(0);
+        cx.fill();
+        cx.save();
+        cx.clip();
+        cx.globalAlpha = bloom * (dim ? 0.22 : n.out.length || n.into.length ? depth : 0.5);
+        cx.drawImage(face(n.card), x, y, w, h);
+        cx.restore();
+        cx.strokeStyle = '#fff';
+        if (busy && !dim) {
+            cx.globalAlpha = bloom;
+            cx.lineWidth = main ? 3 : 1.5;
+            cx.stroke();
+        }
+        if (flare >= 0 && flare < 0.9) {
+            cx.globalAlpha = bloom * (1 - flare / 0.9);
+            cx.lineWidth = 2;
+            outline(flare * 26);
+            cx.stroke();
+        }
+        if (flare >= 0 && w > 26 && n.id !== chain.from) { // the number of the step
+            const q = Math.min(13, w * 0.22);
+            cx.globalAlpha = 1;
+            cx.fillStyle = '#fff';
+            cx.beginPath();
+            cx.arc(x + 2, y + 2, q, 0, 7);
+            cx.fill();
+            cx.fillStyle = '#0b1120';
+            cx.font = `800 ${q * 1.3}px Inter, sans-serif`;
+            cx.textAlign = 'center';
+            cx.textBaseline = 'middle';
+            cx.fillText(chain.step.get(n.id), x + 2, y + 3);
+        }
+    }
+
+    // ---------- The list beside the map ----------
+
+    const cardButton = i => {
+        const n = world.nodes[i];
+        return `<button type="button" data-card="${i}"${n.part === OWN ? '' : ' class="is-out"'}>${esc(n.card.name)}</button>`;
+    };
+    const cardButtons = list => `<div class="sm-names">${list.map(cardButton).join('')}</div>`;
+    const starButton = (i, more) => `<button type="button" class="sm-pill" data-star="${i}">${esc(map.stars[i].name)}${more ? `<small>${more}</small>` : ''}</button>`;
+    const title = (tag, text) => `<${tag} class="sm-title" id="sm-title" tabindex="-1">${esc(text)}</${tag}>`;
+
+    function renderSide() {
+        const hadFocus = side.contains(document.activeElement);
+        $('sm-back').hidden = open < 0;
+        side.innerHTML = open < 0 ? mapHtml() : !world ? `${title('h1', map.stars[open].name)}<p role="status">Loading its cards…</p>` : picked < 0 ? starHtml() : cardHtml();
+        document.title = `${open < 0 ? 'Search Map: Which Yu-Gi-Oh! Cards Find Each Other' : `${picked < 0 ? map.stars[open].name : world.nodes[picked].card.name} | Search map`} | Archetype Nexus`;
+        if (open < 0) bindFind();
+        if (chain) chain.told = -1;
+        side.scrollTop = 0;
+        if (stacked.matches && window.scrollY > stage.offsetTop) window.scrollTo(0, 0);
+        if (hadFocus) $('sm-title').focus({ preventScroll: true });
+    }
+    const stacked = window.matchMedia('(max-width: 900px)');
+
+    function mapHtml() {
+        const linked = map.stars.map((s, i) => ({ i, n: s.near.length })).sort((a, b) => b.n - a.n).slice(0, 6);
+        const inks = [...new Set(map.stars.map(s => s.attribute))].filter(a => a !== 'DIVINE').sort();
+        return `${title('h1', 'Search map')}
+            <p>Every star is an archetype. A line means a card of one can find a card of the other in the Deck. Open a star to see its cards.</p>
+            <input id="sm-find" class="sm-find" type="search" autocomplete="off" spellcheck="false" placeholder="Find an archetype" aria-label="Find an archetype">
+            <div id="sm-hits" class="sm-row sm-hits" aria-live="polite"></div>
+            <h3>Start with</h3>
+            <div class="sm-row">${START.filter(name => map.byName.has(name)).map(name => starButton(map.byName.get(name))).join('')}</div>
+            <h3>Linked to the most archetypes</h3>
+            <ul class="sm-rank">${linked.map(({ i, n }) => `<li><button type="button" data-star="${i}" style="--w: ${Math.round(n / linked[0].n * 100)}%">${esc(map.stars[i].name)}<span>${n}</span></button></li>`).join('')}</ul>
+            <h3>Reading the map</h3>
+            <p>Bigger stars have more cards that find each other. The colour is the archetype’s main Attribute.</p>
+            <div class="sm-inks">${inks.map(a => `<span><i style="--ink: ${ATTRIBUTE_INK[a]}"></i>${a}</span>`).join('')}</div>
+            <p class="sm-note">${count(map.stars.length, 'archetype')} and ${count(map.arcs.length, 'link')} between them, read from the card texts and refreshed every Sunday.</p>`;
+    }
+
+    /** The cards that find others, the one that finds the most itself first. */
+    function finders() {
+        return world.core.filter(n => n.out.length && !n.card.forbidden).map(n => {
+            const steps = [...reach(n.id).step.values()];
+            return { n, first: steps.filter(s => s === 1).length, all: steps.length - 1 };
+        }).filter(f => f.first).sort((a, b) => b.first - a.first || b.n.card.tops - a.n.card.tops);
+    }
+
+    function kindsHtml() {
+        const counts = KINDS.map((_, k) => world.links.filter(l => l.kind === k).length);
+        return `<div class="sm-kinds" role="group" aria-label="Kinds of links to show">${KINDS.map((k, i) => (counts[i] ? `
+            <button type="button" class="sm-kind" data-kind="${i}" aria-pressed="${shown[i]}" style="--ink: ${k.ink}"><i></i>${k.name}<span>${counts[i]}</span></button>` : '')).join('')}</div>`;
+    }
+
+    function starHtml() {
+        const star = map.stars[open];
+        const best = finders();
+        const linked = world.core.length;
+        const own = world.nodes.filter(n => n.part === OWN).length;
+        const ids = part => world.nodes.filter(n => n.part === part).map(n => n.id);
+        const from = ids(FINDER), to = ids(FOUND);
+        const chains = best.slice(0, 7).map(({ n, first, all }) => `
+            <li><button type="button" data-play="${n.id}" style="--w: ${Math.round(first / best[0].first * 100)}%">${esc(n.card.name)}<span>${all > first ? `${first}, then ${all - first} more` : count(first, 'card')}</span></button></li>`).join('');
+        return `${title('h1', star.name)}
+            ${star.linked ? `<p>${star.linked === star.cards ? `All <b>${star.cards}</b> cards` : `<b>${star.linked}</b> of its ${count(star.cards, 'card')}`} find or are found by each other.${best.length ? ` <b>${esc(best[0].n.card.name)}</b> finds the most.` : ''}</p>` : '<p>None of its cards find another card of the archetype in the Deck.</p>'}
+            ${world.links.length ? kindsHtml() : ''}
+            ${chains ? `<h3>Play a chain from</h3><ul class="sm-rank">${chains}</ul>` : ''}
+            ${from.length ? `<h3>Cards from elsewhere that find them</h3>${cardButtons(from)}` : ''}
+            ${to.length ? `<h3>Cards from elsewhere they find</h3>${cardButtons(to)}` : ''}
+            ${world.near.length ? `<h3>Linked archetypes</h3><ul class="sm-near">${world.near.map(nearHtml).join('')}</ul>` : ''}
+            <a href="Card-Browser.html?archetype=${encodeURIComponent(star.name)}">Card browser</a><a href="${encodeURIComponent(star.page)}">Deck guide</a>
+            ${star.cards > own ? `<p class="sm-note">The map shows the ${own} best linked and most played of its ${star.cards} cards.</p>` : ''}
+            ${linked && !best.length ? '<p class="sm-note">Turn a kind of link back on to see chains.</p>' : ''}`;
+    }
+
+    const nearHtml = ([name, outward, card, n]) => (map.byName.has(name) ? `
+        <li><button type="button" data-star="${map.byName.get(name)}">${esc(name)}<span>${esc(card)} finds ${outward ? `${count(n, 'card')} of it` : `${count(n, 'card')} here`}</span></button></li>` : '');
+
+    function cardHtml() {
+        const n = world.nodes[picked], { card } = n;
+        const reached = card.forbidden ? 0 : reach(picked).step.size - 1;
+        const searches = new Map();
+        n.out.filter(l => shown[l.kind]).forEach(l => {
+            const key = `${l.kind}|${l.say}`;
+            if (!searches.has(key)) searches.set(key, []);
+            searches.get(key).push(l);
+        });
+        const by = [...new Set(n.into.filter(l => shown[l.kind]).map(l => l.from))];
+        const home = card.home && map.byName.get(card.home);
+        return `<button type="button" class="sm-up" data-up>Back to ${esc(map.stars[open].name)}</button>
+            <div class="sm-card">
+                <img src="${IMAGE_BASE}/${card.id}.png" alt="" width="92" height="134">
+                <div>${title('h1', card.name)}
+                    <p>${esc(card.line)}${card.home ? `, ${esc(card.home)}` : ''}</p>
+                    ${card.forbidden ? '<p>Forbidden in the TCG</p>' : ''}
+                </div>
+            </div>
+            ${reached ? `<button type="button" class="sm-play" data-play="${picked}">${chain ? 'Play it again' : `Play the chain: ${count(reached, 'card')}`}</button>` : ''}
+            <div id="sm-steps"></div>
+            ${chain ? '' : `
+            ${searches.size ? `<h3>What it finds here</h3>${[...searches.values()].map(ls => `
+                <div class="sm-say" style="--ink: ${KINDS[ls[0].kind].ink}">${esc(world.says[ls[0].say])}.${cardButtons([...new Set(ls.map(l => l.to))])}</div>`).join('')}` : '<p>It doesn’t find any of these cards itself.</p>'}
+            ${by.length ? `<h3>What finds it</h3>${cardButtons(by)}` : ''}`}
+            <a href="All-Cards.html?card=${card.id}">Card text and who plays it</a>
+            ${home !== undefined && home !== '' && home !== open ? `<h3>Its own archetype</h3><div class="sm-row">${starButton(home)}</div>` : ''}`;
+    }
+
+    function renderSteps(step) {
+        const box = $('sm-steps');
+        if (!box) return;
+        const rows = [];
+        for (let s = 1; s <= step; s++) rows.push([...chain.step].filter(([, at]) => at === s).map(([i]) => i));
+        box.innerHTML = rows.map((list, i) => `<div class="sm-step"><b>${i + 1}</b>${cardButtons(list)}</div>`).join('')
+            + (step < chain.steps ? '' : `
+            <p>Everything ${esc(world.nodes[chain.from].card.name)} can lead to: <b>${count(chain.step.size - 1, 'card')}</b> in ${count(chain.steps, 'step')}.</p>
+            <p class="sm-note">Costs, conditions and once-per-turn limits aren’t counted, so this is what’s possible, not one combo. Forbidden cards are left out.</p>`);
+    }
+
+    /** The archetype search: names that have a word starting with what's typed. */
+    function bindFind() {
+        const input = $('sm-find'), box = $('sm-hits');
+        input.addEventListener('input', () => {
+            const typed = plain(input.value);
+            const hits = !typed ? [] : map.stars.map((s, i) => ({ i, name: plain(s.name) }))
+                .filter(s => ` ${s.name}`.includes(` ${typed}`)).sort((a, b) => a.name.length - b.name.length).slice(0, 6);
+            box.innerHTML = hits.map(h => starButton(h.i, count(map.stars[h.i].cards, 'card'))).join('') || (typed ? '<p>No archetype with that name.</p>' : '');
+            hoverStar = hits.length ? hits[0].i : -1; // lights up on the map
+        });
+        input.addEventListener('keydown', e => {
+            const first = box.querySelector('[data-star]');
+            if (e.key === 'Enter' && first) goToStar(Number(first.dataset.star));
+        });
+    }
+
+    side.addEventListener('click', e => {
+        const button = e.target.closest('button');
+        if (!button) return;
+        const { star, card, kind, play: from, up } = button.dataset;
+        if (star !== undefined) goToStar(Number(star));
+        else if (from !== undefined) play(Number(from));
+        else if (card !== undefined) pick(Number(card));
+        else if (up !== undefined) unpick();
+        else if (kind !== undefined) {
+            shown[kind] = !shown[kind];
+            renderSide();
+            side.querySelector(`[data-kind="${kind}"]`).focus();
+        }
+    });
+    // Pointing at a name lights it up on the map
+    side.addEventListener('pointerover', e => {
+        if (e.pointerType !== 'mouse') return;
+        const { star, card } = (e.target.closest('[data-star], [data-card]') || { dataset: {} }).dataset;
+        if (open < 0) hoverStar = star === undefined ? -1 : Number(star);
+        else if (!chain) hoverCard = card === undefined ? -1 : Number(card);
+    });
+    side.addEventListener('pointerleave', () => { hoverCard = hoverStar = -1; });
+
+    // ---------- Mouse and touch on the map ----------
+
+    const hands = new Map();    // pointers that are down, and where
+    let travelled = 0;          // how far they moved: a click hardly does
+
+    function zoom(by) {
+        flight = null;
+        if (open < 0) {
+            cam.d = clamp(cam.d * by, 140, mapDistance() * 1.4);
+            return;
+        }
+        cam.d = Math.max(starDistance() * 0.35, cam.d * by);
+        if (cam.d > starDistance() * 2.1) goToMap(); // far enough out to leave
+    }
+
+    const pointOf = e => {
+        const box = canvas.getBoundingClientRect();
+        return { x: e.clientX - box.left, y: e.clientY - box.top };
+    };
+    /** The card, or on the map the star, at this point; -1 for none. */
+    function under({ x, y }) {
+        if (open >= 0) {
+            if (!world) return -1;
+            const hits = world.nodes.filter(({ at, box }) => at && box && x >= box.x - 4 && x <= box.x + box.w + 4 && y >= box.y - 4 && y <= box.y + box.h + 4);
+            return hits.length ? hits.reduce((a, b) => (b.at.away < a.at.away ? b : a)).id : -1;
+        }
+        let best = -1, nearest = 26;
+        map.stars.forEach((s, i) => {
+            if (!s.seen) return;
+            const d = Math.hypot(s.seen.x - x, s.seen.y - y) - Math.min(14, s.size * s.seen.scale * 0.4);
+            if (d < nearest) {
+                nearest = d;
+                best = i;
+            }
+        });
+        return best;
+    }
+
+    function showTip(i, at) {
+        tip.hidden = i < 0;
+        if (i < 0) return;
+        if (open >= 0) {
+            const n = world.nodes[i];
+            const finds = new Set(n.out.map(l => l.to)).size, by = new Set(n.into.map(l => l.from)).size;
+            tip.innerHTML = `<b>${esc(n.card.name)}</b><span>${finds ? `Finds ${finds}` : 'Finds none'}, found by ${by || 'none'}</span>`;
+        } else {
+            const s = map.stars[i];
+            tip.innerHTML = `<b>${esc(s.name)}</b><span>${s.linked} of ${s.cards} cards linked${s.near.length ? `, ${count(s.near.length, 'linked archetype')}` : ''}</span>`;
+        }
+        const w = tip.offsetWidth, h = tip.offsetHeight;
+        const y = at.y + 18 + h > H ? at.y - h - 12 : at.y + 18;
+        tip.style.transform = `translate(${Math.min(W - w - 8, at.x + 16)}px, ${y}px)`;
+    }
+
+    canvas.addEventListener('pointerdown', e => {
+        if (!map) return;
+        canvas.setPointerCapture(e.pointerId);
+        if (!hands.size) travelled = 0;
+        hands.set(e.pointerId, pointOf(e));
+        canvas.classList.add('is-grab');
+        tip.hidden = true;
+    });
+    canvas.addEventListener('pointermove', e => {
+        if (!map) return;
+        const at = pointOf(e), was = hands.get(e.pointerId);
+        if (was) {
+            if (hands.size === 2) {
+                const other = [...hands].find(([id]) => id !== e.pointerId)[1];
+                const before = Math.hypot(was.x - other.x, was.y - other.y), after = Math.hypot(at.x - other.x, at.y - other.y);
+                travelled = 99;
+                hands.set(e.pointerId, at);
+                if (before && after) zoom(before / after);
+                return;
+            }
+            const dx = at.x - was.x, dy = at.y - was.y;
+            travelled += Math.abs(dx) + Math.abs(dy);
+            if (travelled > 5) {
+                flight = null;
+                cam.yaw += dx * 0.005;
+                cam.pitch = clamp(cam.pitch - dy * 0.004, -1.3, 1.3);
+            }
+            hands.set(e.pointerId, at);
+            return;
+        }
+        if (e.pointerType !== 'mouse') return;
+        const i = under(at);
+        if (open < 0) hoverStar = i;
+        else hoverCard = chain ? -1 : i;
+        canvas.classList.toggle('is-point', i >= 0);
+        showTip(i, at);
+    });
+    function lift(e) {
+        if (!hands.delete(e.pointerId) || hands.size) return;
+        canvas.classList.remove('is-grab');
+        if (travelled > 5 || e.type === 'pointercancel') return;
+        const i = under(pointOf(e));
+        hoverCard = hoverStar = -1;
+        tip.hidden = true;
+        if (open < 0) {
+            if (i >= 0) goToStar(i);
+        } else if (i >= 0) {
+            if (picked === i && !chain && !world.nodes[i].card.forbidden && reach(i).steps) play(i); // a second click plays its chain
+            else pick(i);
+        } else if (picked >= 0) unpick();
+    }
+    canvas.addEventListener('pointerup', lift);
+    canvas.addEventListener('pointercancel', lift);
+    canvas.addEventListener('pointerleave', () => {
+        if (hands.size) return;
+        hoverCard = hoverStar = -1;
+        tip.hidden = true;
+    });
+    canvas.addEventListener('wheel', e => {
+        e.preventDefault();
+        if (map) zoom(Math.exp(clamp(e.deltaY, -60, 60) * 0.0035));
+    }, { passive: false });
+
+    $('sm-back').addEventListener('click', goToMap);
+    $('sm-in').addEventListener('click', () => { if (map) zoom(0.75); });
+    $('sm-out').addEventListener('click', () => { if (map) zoom(1.35); });
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape' || !map || e.target.id === 'sm-find') return;
+        if (picked >= 0) unpick();
+        else if (open >= 0) goToMap();
+    });
+    window.addEventListener('popstate', () => { if (map) followAddress(); });
+
+    // ---------- Start ----------
+
+    async function getJson(file) {
+        const res = await fetch(DATA + file);
+        if (!res.ok) throw new Error(`${file}: ${res.status}`);
+        return res.json();
+    }
+
+    function measure() {
+        W = stage.clientWidth;
+        H = stage.clientHeight;
+        dpr = Math.min(2, window.devicePixelRatio || 1);
+        canvas.width = W * dpr;
+        canvas.height = H * dpr;
+        focal = Math.min(W, H) * 1.15;
+        if (!map) return;
+        const d = open >= 0 ? starDistance() : mapDistance();
+        if (flight) flight.to.d = d;
+        else cam.d = d;
+    }
+    measure(); // the distances below need the stage's size, and the observer can come later than the data
+    new ResizeObserver(measure).observe(stage);
+
+    getJson('map.json').then(data => {
+        const stars = data.stars.map(([name, slug, page, attribute, cards, linked, x, y, z]) => ({
+            name, slug, page, attribute, cards, linked, at: [x, y, z], near: [], seen: null,
+            size: 7 + Math.sqrt(linked) * 3.2, ink: ATTRIBUTE_INK[attribute] || '#ffffff'
+        }));
+        const weights = stars.map(() => new Map());
+        data.arcs.forEach(([a, b, weight]) => {
+            weights[a].set(b, (weights[a].get(b) || 0) + weight);
+            weights[b].set(a, (weights[b].get(a) || 0) + weight);
+        });
+        stars.forEach((s, i) => { s.near = [...weights[i]].sort((a, b) => b[1] - a[1]).map(([to]) => to); });
+        labelOrder = stars.map((_, i) => i).sort((a, b) => stars[b].near.length * 1.5 + stars[b].linked - stars[a].near.length * 1.5 - stars[a].linked);
+        const random = dice(5);
+        dust = Array.from({ length: 900 }, () => {
+            const y = random() * 2 - 1, turn = random() * 2 * Math.PI, r = Math.sqrt(1 - y * y);
+            return [r * Math.cos(turn), y, r * Math.sin(turn), 0.12 + random() * 0.45, random() > 0.9 ? 1.8 : 1.1];
+        });
+        map = {
+            stars, arcs: data.arcs,
+            bySlug: new Map([...stars.map((s, i) => [s.slug, i]), ...Object.entries(data.also)]),
+            byName: new Map(stars.map((s, i) => [s.name, i]))
+        };
+        $('sm-load').remove();
+        Object.assign(cam, { d: mapDistance(), pitch: mapTilt() });
+        if (!followAddress()) side.querySelector('p').insertAdjacentHTML('beforebegin', '<p><b>That archetype isn’t on the map.</b> It has fewer than three cards or no deck guide yet.</p>');
+        requestAnimationFrame(frame);
+    }).catch(err => {
+        console.error('Search map:', err);
+        $('sm-load').textContent = 'The map could not be loaded. Reload the page to try again.';
+    });
+})();

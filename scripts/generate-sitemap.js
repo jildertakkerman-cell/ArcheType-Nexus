@@ -74,6 +74,7 @@ sitemapXml += `  <url>
 const staticPages = [
     ['pages/Banlist.html', 'weekly', '0.9'],
     ['pages/All-Cards.html', 'weekly', '0.9'],
+    ['pages/Search-Map.html', 'weekly', '0.8'],
     ['pages/Replay-Analyzer.html', 'monthly', '0.6'],
     ['pages/Replay-Converter.html', 'monthly', '0.6'],
     ['pages/Contributing.html', 'yearly', '0.3']

@@ -1,0 +1,465 @@
+/*
+ * Search map (pages/Search-Map.html, drawn by assets/js/search-map.js).
+ *
+ * Colours, top bar and buttons come from card-browser.css; this file has the map and the list beside it.
+ * Wide screens show them side by side at the height of the window. Up to 900px the map sticks to the top and the
+ * list scrolls under it with the page.
+ */
+
+.sm-page {
+    --sm-bar: 0px; /* height of the top bar while it sticks (phones, see card-browser.css) */
+}
+
+/* The map runs from edge to edge, so the top bar does too */
+.sm-page .cb-topbar-inner {
+    max-width: none;
+}
+
+.sm-main {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 380px;
+    height: calc(100vh - 61px);
+    height: calc(100dvh - 61px);
+    min-height: 460px;
+}
+
+/* ---------- The map ---------- */
+
+.sm-stage {
+    position: relative;
+    overflow: hidden;
+    background:
+        radial-gradient(60% 50% at 28% 30%, #1a2450 0, transparent 70%),
+        radial-gradient(50% 55% at 78% 72%, #241c4d 0, transparent 70%),
+        #070b17;
+}
+
+.sm-sky {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+}
+.sm-sky.is-point { cursor: pointer; }
+.sm-sky.is-grab { cursor: grabbing; }
+
+.sm-load {
+    position: absolute;
+    inset: 0;
+    height: 3em;
+    margin: auto;
+    padding: 0 20px;
+    text-align: center;
+    font-size: 15px;
+    color: var(--cb-muted);
+    pointer-events: none;
+}
+
+.sm-tip {
+    position: absolute;
+    left: 0;
+    top: 0;
+    max-width: 240px;
+    padding: 8px 12px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.95);
+    font-size: 14px;
+    line-height: 1.35;
+    pointer-events: none;
+}
+.sm-tip b { display: block; }
+.sm-tip span {
+    color: var(--cb-muted);
+    font-size: 13px;
+}
+
+.sm-back,
+.sm-zoom button {
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 12px;
+    background: rgba(19, 28, 49, 0.9);
+    font-weight: 600;
+}
+.sm-back:hover,
+.sm-zoom button:hover {
+    border-color: var(--cb-accent);
+}
+.sm-back {
+    position: absolute;
+    left: 16px;
+    top: 16px;
+    height: 44px;
+    padding: 0 16px 0 38px;
+    font-size: 15px;
+}
+.sm-back::before {
+    content: '';
+    position: absolute;
+    left: 18px;
+    top: 16px;
+    width: 9px;
+    height: 9px;
+    border: solid currentColor;
+    border-width: 0 0 2px 2px;
+    transform: rotate(45deg);
+}
+.sm-zoom {
+    position: absolute;
+    right: 16px;
+    bottom: 16px;
+    display: flex;
+    gap: 8px;
+}
+.sm-zoom button {
+    width: 44px;
+    height: 44px;
+    font-size: 21px;
+    line-height: 1;
+}
+.sm-hint {
+    position: absolute;
+    left: 84px; /* beside the cookie settings button */
+    bottom: 26px;
+    margin: 0;
+    font-size: 13px;
+    color: var(--cb-faint);
+    pointer-events: none;
+}
+
+/* ---------- The list beside it ---------- */
+
+.sm-side {
+    min-width: 0;
+    padding: 24px 22px 32px;
+    border-left: 1px solid var(--cb-line);
+    background: var(--cb-bg);
+    overflow-y: auto;
+}
+.sm-side:focus,
+.sm-title:focus {
+    outline: none;
+}
+.sm-title {
+    margin: 0;
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    line-height: 1.12;
+    text-wrap: balance;
+    color: #fff;
+}
+.sm-side h3 {
+    margin: 26px 0 10px;
+    font-size: 15px;
+    font-weight: 700;
+    color: #fff;
+}
+.sm-side p {
+    margin: 10px 0 0;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--cb-muted);
+}
+.sm-side p b {
+    font-weight: 700;
+    color: var(--cb-text);
+}
+.sm-side p.sm-note {
+    font-size: 13px;
+    color: var(--cb-faint);
+}
+.sm-side ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.sm-find {
+    width: 100%;
+    height: 46px;
+    margin-top: 18px;
+    padding: 0 14px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 12px;
+    background: var(--cb-surface-2);
+    font-size: 16px; /* smaller makes iPhones zoom in */
+}
+.sm-find::placeholder { color: var(--cb-faint); }
+
+.sm-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.sm-hits:not(:empty) { margin-top: 12px; }
+.sm-hits p { margin: 0; }
+.sm-pill {
+    min-height: 40px;
+    padding: 0 14px;
+    border: 1px solid var(--cb-border);
+    border-radius: 12px;
+    background: var(--cb-surface-2);
+    font-size: 14px;
+    font-weight: 600;
+}
+.sm-pill small {
+    margin-left: 7px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--cb-faint);
+}
+
+.sm-inks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 14px;
+    margin-top: 12px;
+    font-size: 13px;
+    color: var(--cb-muted);
+}
+.sm-inks i {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    margin-right: 6px;
+    border-radius: 50%;
+    background: var(--ink);
+}
+
+/* Kinds of links: the legend, and switches */
+.sm-kinds {
+    display: grid;
+    gap: 6px;
+    margin-top: 18px;
+}
+.sm-kind {
+    display: grid;
+    grid-template-columns: 30px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    padding: 0 12px;
+    border: 1px solid var(--cb-border);
+    border-radius: 10px;
+    background: var(--cb-surface-2);
+    text-align: left;
+    font-size: 14px;
+    font-weight: 600;
+}
+.sm-kind i {
+    height: 4px;
+    border-radius: 2px;
+    background: var(--ink);
+}
+.sm-kind span {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--cb-muted);
+}
+.sm-kind[aria-pressed="false"] {
+    background: none;
+    color: var(--cb-faint);
+}
+.sm-kind[aria-pressed="false"] i { opacity: 0.25; }
+
+/* Rows with a bar for their number */
+.sm-rank li + li { margin-top: 4px; }
+.sm-rank button {
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 42px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    background: var(--cb-surface-2);
+    overflow: hidden;
+    text-align: left;
+    font-size: 14px;
+    font-weight: 600;
+}
+.sm-rank button::before {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    z-index: -1;
+    width: var(--w);
+    background: #333f8a;
+}
+.sm-rank span {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--cb-muted);
+}
+
+/* Linked archetypes, with the card that links them */
+.sm-near li + li { margin-top: 4px; }
+.sm-near button {
+    width: 100%;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--cb-surface-2);
+    text-align: left;
+    font-size: 14px;
+    font-weight: 600;
+}
+.sm-near span {
+    display: block;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--cb-muted);
+}
+.sm-pill:hover,
+.sm-names button:hover { border-color: var(--cb-accent); }
+.sm-rank button:hover,
+.sm-near button:hover { box-shadow: inset 0 0 0 1px var(--cb-accent); }
+
+.sm-names {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.sm-names button {
+    min-height: 34px;
+    padding: 4px 10px;
+    border: 1px solid var(--cb-border);
+    border-radius: 9px;
+    background: var(--cb-surface-2);
+    text-align: left;
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.25;
+}
+/* A card from outside the archetype; its lines are dashed too */
+.sm-names button.is-out {
+    border-style: dashed;
+    border-color: var(--cb-border-strong);
+}
+
+/* One card */
+.sm-up {
+    min-height: 32px;
+    margin: -4px 0 12px;
+    font-size: 15px;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    color: var(--cb-accent);
+}
+.sm-card {
+    display: grid;
+    grid-template-columns: 92px minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+}
+.sm-card img {
+    width: 92px;
+    height: auto;
+    border-radius: 4px;
+    background: var(--cb-surface);
+}
+.sm-card .sm-title { font-size: 23px; }
+.sm-play {
+    width: 100%;
+    height: 48px;
+    margin-top: 18px;
+    border-radius: 12px;
+    background: var(--cb-accent-fill);
+    font-size: 15px;
+    font-weight: 700;
+    color: #fff;
+}
+.sm-play:hover { background: #5d55ee; }
+.sm-say {
+    margin-top: 14px;
+    padding-left: 14px;
+    border-left: 4px solid var(--ink);
+    font-size: 14px;
+    line-height: 1.45;
+    color: var(--cb-muted);
+}
+.sm-say .sm-names { margin-top: 8px; }
+.sm-step {
+    display: grid;
+    grid-template-columns: 34px minmax(0, 1fr);
+    gap: 12px;
+    margin-top: 14px;
+}
+.sm-step > b {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    background: #fff;
+    font-size: 15px;
+    color: var(--cb-bg-deep);
+}
+.sm-side a {
+    display: inline-block;
+    margin: 18px 18px 0 0;
+    font-size: 15px;
+    font-weight: 600;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    color: var(--cb-accent);
+}
+.sm-side a:hover { color: #fff; }
+
+/* ---------- Up to 900px: the list under the map ---------- */
+
+@media (max-width: 900px) {
+    .sm-main {
+        display: block;
+        height: auto;
+        min-height: 0;
+    }
+    .sm-stage {
+        position: sticky;
+        top: var(--sm-bar);
+        z-index: 30;
+        height: 52vh;
+        height: 52svh;
+        border-bottom: 1px solid var(--cb-line);
+    }
+    .sm-side {
+        min-height: 60vh; /* so choosing something never makes the page jump */
+        padding: 18px 16px 28px;
+        border: 0;
+        overflow: visible;
+    }
+    .sm-title { font-size: 24px; }
+    .sm-hint { display: none; }
+    .sm-back {
+        left: 12px;
+        top: 10px;
+    }
+    .sm-zoom {
+        right: 12px;
+        top: 10px;
+        bottom: auto;
+    }
+    .sm-kinds { grid-template-columns: 1fr 1fr; }
+    .sm-kind {
+        grid-template-columns: 12px minmax(0, 1fr) auto;
+        gap: 6px;
+        padding: 0 8px;
+    }
+}
+
+@media (max-width: 760px) {
+    .sm-page { --sm-bar: 57px; }
+    .sm-page .cb-top-actions .cb-btn { order: 3; } /* right of the title */
+}
+
+@media (max-width: 400px) {
+    .sm-kind { font-size: 13px; }
+}

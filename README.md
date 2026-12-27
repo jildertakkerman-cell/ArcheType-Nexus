@@ -65,6 +65,7 @@ Every archetype features an individual deep-dive page detailing:
 
 ### 🔎 All Cards
 - **All Cards** (`pages/All-Cards.html`): Every TCG and OCG card, searchable by name, card text or what it does (hand trap, starter, negate and 29 more), with its banlist status, Genesys points and the decks that play it. The homepage search, the archetype card browser and the card pop-ups on deck pages lead there.
+- **Search Map** (`pages/Search-Map.html`): A 3D star map of which cards find each other in the Deck. Every star is an archetype; open one to see its cards, joined by the searches between them, and play the chain a card can start. The same links are listed on the All cards page.
 
 ### ⚖️ Banlist & Genesys Format Tracker
 - Real-time updates for official TCG and OCG Forbidden & Limited card lists.
@@ -88,6 +89,7 @@ ArcheType-Nexus/
 ├── pages/                       # 500+ archetype analyses, tools, and guide pages
 │   ├── Beginners-Guide.html     # Comprehensive player onboarding guide
 │   ├── All-Cards.html           # Every card, by name or by what it does
+│   ├── Search-Map.html          # 3D map of which cards find each other
 │   ├── Banlist.html             # Live banlist viewer & Genesys format tracker
 │   ├── Replay-Analyzer.html     # Match report of an EDOPro replay
 │   ├── Replay-Converter.html    # Replay-to-PDF conversion tool
@@ -102,6 +104,7 @@ ArcheType-Nexus/
 │   │   ├── card-loader.js       # Dynamic card hovering, tooltips & API integration
 │   │   ├── card-browser.js      # Card browser of one archetype
 │   │   ├── all-cards.js         # The All cards page: search, filters & card panel
+│   │   ├── search-map.js        # The Search map: 3D canvas & the list beside it
 │   │   ├── card-name-search.js  # Card name matching, shared by All cards & the homepage
 │   │   ├── home-card-hits.js    # Matching cards in the homepage search
 │   │   ├── combo-system.js      # Step-by-step combo sequence engine
@@ -119,6 +122,7 @@ ArcheType-Nexus/
 │   │   └── duel-chart.js        # Cards per move, chart and timeline of a replay
 │   ├── data/                    # Central JSON data storage:
 │   │   ├── all-cards/           # Card list, names & texts of the All cards page (built weekly)
+│   │   ├── search-links/        # Which cards find which in the Deck (built weekly)
 │   │   ├── banlist.json         # Current TCG & OCG banlists
 │   │   ├── genesys_points.json  # Genesys format card point values
 │   │   ├── decklists/           # Curated test deck JSON profiles
@@ -131,6 +135,7 @@ ArcheType-Nexus/
 ├── scripts/                     # Automation, validation & maintenance tooling
 │   ├── update-genesys-points.js # Synchronizes banlist & Genesys points from API
 │   ├── build-all-cards.js       # Rebuilds the All cards page's data from Supabase
+│   ├── build-search-links.js    # Reads the searches between cards from their texts
 │   ├── build-extra-packages.js  # Rebuilds Extra Deck packages based on weekly trends
 │   ├── check-decklists.js       # Validates test decks against active banlists
 │   ├── generate-sitemap.js      # Regenerates sitemap.xml for SEO indexing
