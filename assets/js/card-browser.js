@@ -22,6 +22,8 @@
  *
  * Dependencies: CardLoader (card-loader.js), supabase-config.js. Optional:
  * auth.js + follow-archetype.js for the Follow button.
+ *
+ * pages/All-Cards.html (all-cards.js) is this page for every card; the links to it carry the filters along.
  */
 
 window.CardBrowser = (function () {
@@ -135,6 +137,7 @@ window.CardBrowser = (function () {
         copy: '<rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path>',
         info: '<circle cx="12" cy="12" r="9"></circle><path d="M12 11v5M12 8h.01"></path>',
         expand: '<path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"></path>',
+        trophy: '<path d="M8 4h8v6a4 4 0 0 1-8 0ZM8 5H4.5c0 3 1.2 5 3.7 5M16 5h3.5c0 3-1.2 5-3.7 5M12 14v4M8.5 20h7"></path>',
         link: '<path d="M10 13a5 5 0 0 0 7.07 0l3-3a5 5 0 0 0-7.07-7.07l-1.5 1.5"></path><path d="M14 11a5 5 0 0 0-7.07 0l-3 3a5 5 0 0 0 7.07 7.07l1.5-1.5"></path>',
         book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5v14Z"></path><path d="M6.5 17A2.5 2.5 0 0 0 4 19.5 2.5 2.5 0 0 0 6.5 22H20v-5"></path>'
     };
@@ -858,9 +861,11 @@ window.CardBrowser = (function () {
                         <p class="cb-empty-title">No cards match these filters</p>
                         <p class="cb-empty-note">Try removing a tag, or switch tag matching to “any tag”.</p>
                         <button type="button" class="cb-btn cb-btn--primary" data-action="clear-all">Clear all filters</button>
+                        <a class="cb-btn" data-all-cards href="All-Cards.html">Search all cards</a>
                     </div>
                     ${sections}
                     ${anime.length ? animeHtml() : ''}
+                    <p class="cb-elsewhere">Looking beyond ${esc(archetype)}? <a data-all-cards href="All-Cards.html">Search all cards</a></p>
                 </div>
                 <div class="cb-detail" id="cb-detail" tabindex="-1" hidden></div>
             </div>
@@ -1107,6 +1112,27 @@ window.CardBrowser = (function () {
         badge.textContent = String(count);
         $('cb-filters-btn').setAttribute('aria-label', count ? `Filters, ${count} active` : 'Filters');
         $('cb-apply').textContent = `Show ${shown} card${shown === 1 ? '' : 's'}`;
+
+        document.querySelectorAll('[data-all-cards]').forEach(link => {
+            link.href = allCardsHref();
+            link.textContent = chips.length ? 'Use these filters on all cards' : 'Search all cards';
+        });
+    }
+
+    /** The All cards page with this page's filters. Tags it doesn't filter by are left out there. */
+    function allCardsHref() {
+        const p = new URLSearchParams();
+        const put = (key, value) => { if (value) p.set(key, value); };
+        put('q', state.q.trim());
+        put('text', state.q.trim() ? '1' : ''); // this page's search reads the card text too
+        put('role', state.tags.join(','));
+        put('attr', state.attr);
+        put('type', state.race);
+        put('print', state.print);
+        put('era', state.era === '2024' ? '' : state.era); // split differently there
+        put('zone', state.zone === 'all' ? '' : state.zone);
+        const query = p.toString();
+        return `All-Cards.html${query ? `?${query}` : ''}`;
     }
 
     function renderSections(byZone, phone) {
@@ -1550,6 +1576,7 @@ window.CardBrowser = (function () {
             </div>
             <div class="cb-detail-actions">
                 ${guide}
+                <a class="cb-btn" href="All-Cards.html?card=${encodeURIComponent(c.id)}" data-focus="who-plays">${icon('trophy')}<span>Who plays it</span></a>
                 <button type="button" class="cb-btn" data-action="copy-name" data-focus="copy">${icon('copy')}<span>Copy name</span></button>
                 <button type="button" class="cb-btn" data-action="copy-link" data-focus="copy-link" title="A link to this card with the current filters">${icon('link')}<span>Copy link</span></button>
                 <button type="button" class="cb-btn" data-action="full-art" data-focus="full-art">${icon('expand')}<span>Full art</span></button>

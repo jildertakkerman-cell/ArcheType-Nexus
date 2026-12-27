@@ -1279,6 +1279,8 @@ class ArchetypeLoader {
         this.displayedArchetypes = filtered;
         this.updateCounter();
         this.updateAlphabetButtons();
+        // Cards by that name, in a row above the archetypes
+        if (window.HomeCardHits) window.HomeCardHits.show(this.searchQuery, filtered.length);
     }
 
     compareDates(dateA, dateB, ascending) {
@@ -1750,12 +1752,8 @@ class ArchetypeLoader {
 
     updateDeckTotals() {
         const deskTotal = document.getElementById('desktop-deck-total');
-        const searchInput = document.getElementById('search-input');
         const n = this.archetypes.length;
-        if (n > 0) {
-            if (deskTotal) deskTotal.textContent = `${n} archetypes & series`;
-            if (searchInput) searchInput.placeholder = `Search ${n} archetypes...`;
-        }
+        if (n > 0 && deskTotal) deskTotal.textContent = `${n} archetypes & series`;
     }
 
     updateCounter() {

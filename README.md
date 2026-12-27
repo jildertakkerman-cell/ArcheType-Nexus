@@ -63,6 +63,9 @@ Every archetype features an individual deep-dive page detailing:
 - **Replay-to-PDF Converter** (`pages/Replay-Converter.html`): Turn match replays into printable or shareable PDF play sheets.
 - **My Replays & Accounts** (`pages/My-Replays.html`): Supabase-powered authentication for bookmarking followed archetypes and managing saved replays.
 
+### 🔎 All Cards
+- **All Cards** (`pages/All-Cards.html`): Every TCG and OCG card, searchable by name, card text or what it does (hand trap, starter, negate and 29 more), with its banlist status, Genesys points and the decks that play it. The homepage search, the archetype card browser and the card pop-ups on deck pages lead there.
+
 ### ⚖️ Banlist & Genesys Format Tracker
 - Real-time updates for official TCG and OCG Forbidden & Limited card lists.
 - Integrated **Genesys Format** point values tracking deck construction limits.
@@ -84,6 +87,7 @@ ArcheType-Nexus/
 │
 ├── pages/                       # 500+ archetype analyses, tools, and guide pages
 │   ├── Beginners-Guide.html     # Comprehensive player onboarding guide
+│   ├── All-Cards.html           # Every card, by name or by what it does
 │   ├── Banlist.html             # Live banlist viewer & Genesys format tracker
 │   ├── Replay-Analyzer.html     # Match report of an EDOPro replay
 │   ├── Replay-Converter.html    # Replay-to-PDF conversion tool
@@ -96,7 +100,10 @@ ArcheType-Nexus/
 │   ├── css/                     # Component stylesheets (styles.css, cookie-consent, etc.)
 │   ├── js/                      # Modular client engines:
 │   │   ├── card-loader.js       # Dynamic card hovering, tooltips & API integration
-│   │   ├── card-browser.js      # Card database lookup interface
+│   │   ├── card-browser.js      # Card browser of one archetype
+│   │   ├── all-cards.js         # The All cards page: search, filters & card panel
+│   │   ├── card-name-search.js  # Card name matching, shared by All cards & the homepage
+│   │   ├── home-card-hits.js    # Matching cards in the homepage search
 │   │   ├── combo-system.js      # Step-by-step combo sequence engine
 │   │   ├── combo-sounds.js      # Interactive combo audio engine
 │   │   ├── deck-dock.js         # Slide-out deck drawer component
@@ -111,6 +118,7 @@ ArcheType-Nexus/
 │   │   ├── replay-browser.js    # The board that plays a replay, in the page or full screen
 │   │   └── duel-chart.js        # Cards per move, chart and timeline of a replay
 │   ├── data/                    # Central JSON data storage:
+│   │   ├── all-cards/           # Card list, names & texts of the All cards page (built weekly)
 │   │   ├── banlist.json         # Current TCG & OCG banlists
 │   │   ├── genesys_points.json  # Genesys format card point values
 │   │   ├── decklists/           # Curated test deck JSON profiles
@@ -122,6 +130,7 @@ ArcheType-Nexus/
 │
 ├── scripts/                     # Automation, validation & maintenance tooling
 │   ├── update-genesys-points.js # Synchronizes banlist & Genesys points from API
+│   ├── build-all-cards.js       # Rebuilds the All cards page's data from Supabase
 │   ├── build-extra-packages.js  # Rebuilds Extra Deck packages based on weekly trends
 │   ├── check-decklists.js       # Validates test decks against active banlists
 │   ├── generate-sitemap.js      # Regenerates sitemap.xml for SEO indexing

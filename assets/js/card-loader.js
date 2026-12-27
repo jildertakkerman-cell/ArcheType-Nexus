@@ -3296,6 +3296,10 @@ window.CardLoader = (function () {
                     <button type="button" id="popup-full-art-btn" class="cp-artbtn">
                         <i class="fas fa-image"></i><span>View Full Art</span>
                     </button>
+                    ${/^\d+$/.test(cardInfo.id) && !cardInfo.is_dummy && !/token|skill/i.test(cardInfo.type || '') ? `
+                    <a class="cp-artbtn" href="../pages/All-Cards.html?card=${encodeURIComponent(cardInfo.name || cardInfo.id)}" target="_blank" rel="noopener" title="Decks that play this card, and similar cards">
+                        <i class="fas fa-trophy"></i><span>Who Plays It</span>
+                    </a>` : ''}
 
                     <!-- Tab Navigation -->
                     <div class="cp-tabs">
