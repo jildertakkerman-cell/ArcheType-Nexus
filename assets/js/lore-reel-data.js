@@ -75,6 +75,20 @@
  * Crowley turning into Omega beside Endymion and Rilliona; Magistus Theurgy shows
  * the four Magistus.
  *
+ * Endymion (checked December 2026, via Yugipedia): Act I follows the Master Guide 4
+ * storyline "The Wisdom of the Latest Magical Research, and the Fate of One Boy" and
+ * Master Guide 6 File No. 08; Act II follows THE CHRONICLES episodes 14 and 16
+ * (Magistus II and IV); Act III follows the OCG Stories "Great Magic War" arc,
+ * chapters 1-20 (chapter summaries; the arc was still running). The three don't agree
+ * with each other, and the page says so. The art pairings come from card trivia:
+ * Selene is Reflection of Endymion unmasked, and an older Artemis, the Magistus Moon
+ * Maiden; Servant of Endymion is Witchcrafter Genni before she changed guilds; the
+ * Crescent Magistus shows Endymion with Artemis; the Lord of Magistus is episode 16's
+ * spell stone; Trinitas Magistus shows the Three Sages; Empire of Endymion, Verre and
+ * Genni, the Maids of Endymion are chapter 1 panels and Regulus' Arrow a chapter 3
+ * panel. Rogue, the Dagger of Endymion is the manga's own Rogue; Rogue of Endymion,
+ * the card it retrains, stands in until its art is in the bucket.
+ *
  * Elfnote (checked September 2026, via Yugipedia): The Valuable Book EX 6 card
  * storylines, Story III ("The Weavers of Sacred Poems: Elfnotes") and Story IV
  * ("The Opened Power Patron Portal"). Card trivia: Elfnotes: Welcome Home shows
@@ -7373,6 +7387,83 @@
             { name: 'Sphinx', color: '#2dd4bf', forms: [{ from: 0, card: 'Zenet-Nakhte Sphinx', face: [0.6, 0.11] }] },
             { name: 'Adjat', color: '#5eead4', forms: [{ from: 0, card: 'Tau-Zenet Adjat', face: [0.46, 0.23] }] },
             { name: 'Nekhbet', color: '#6ee7b7', forms: [{ from: 0, card: 'Zenet-Mose Nekhbet', face: [0.43, 0.09] }] }
+        ]
+    };
+
+    window.LoreReelData['endymion'] = {
+        label: 'The story of Endymion in card art',
+        slides: [
+            // Master Guides 4 and 6: the king of the Magical Citadel
+            { card: 'Magical Citadel of Endymion', title: 'The citadel', color: '#86efac', pan: [0.25, 0.6] },
+            { card: 'Endymion, the Master Magician', title: 'The king', color: '#a78bfa', pan: [0.6, 0.25] },
+            { card: 'Reaper of Prophecy', title: 'The invasion', color: '#cbd5e1', pan: [0.55, 0.28], on: ['Endymion'] },
+            { card: 'Endymion, the Mighty Master of Magic', title: 'The Mighty Master', color: '#f87171', pan: [0.5, 0.2] },
+            { card: 'Servant of Endymion', title: 'The aides', color: '#5eead4', pan: [0.45, 0.2] },
+            { card: 'Selene, Queen of the Master Magicians', title: 'The empress', color: '#fde68a', pan: [0.5, 0.22] },
+            { card: 'Mythical Institution', title: 'Mythical Beasts', color: '#fbbf24', pan: [0.25, 0.65] },
+            '|',
+            // THE CHRONICLES, episodes 14 and 16
+            { card: 'Crusader of Endymion', title: 'The haven', color: '#93c5fd', pan: [0.5, 0.25] },
+            { card: 'Artemis, the Magistus Moon Maiden', title: 'The trial', color: '#7dd3fc', pan: [0.45, 0.25] },
+            { card: 'Endymion, the Crescent Magistus', title: 'A foolish king', color: '#c4b5fd', pan: [0.55, 0.25] },
+            { card: 'Zoroa, the Magistus Conflagrant Calamity', title: 'Vahram', color: '#f97316', pan: [0.6, 0.25] },
+            { card: 'Endymion, the Lord of Magistus', title: 'The spell stone', color: '#e879f9', pan: [0.6, 0.32] },
+            { card: 'Trinitas Magistus', title: 'The Three Sages', color: '#fca5a5', pan: [0.5, 0.25] },
+            '|',
+            // OCG Stories: the Great Magic War
+            { card: 'Empire of Endymion', title: 'The omen', color: '#a5b4fc', pan: [0.7, 0.3] },
+            { card: 'Verre, the Maid of Endymion', title: 'The maids', color: '#67e8f9', pan: [0.55, 0.25] },
+            { card: 'Rogue of Endymion', title: 'The duel', color: '#fb7185', pan: [0.55, 0.22] },
+            { card: "Regulus' Arrow", title: 'The arrow', color: '#4ade80', pan: [0.3, 0.55] },
+            { card: 'Witchcrafter Madame Verre', title: 'Pentamerone', color: '#f9a8d4', pan: [0.45, 0.22] },
+            { card: 'The Grand Spellbook Tower', title: 'To the tower', color: '#38bdf8', pan: [0.7, 0.25] },
+            { card: 'Regulus, the Prince of Endymion', title: "The prince's war", color: '#fde047', pan: [0.55, 0.25] }
+        ],
+        cast: [
+            {
+                name: 'Endymion', color: '#fcd34d', forms: [
+                    { from: 0, card: 'Endymion, the Master Magician', as: 'Master Magician', face: [0.53, 0.23], zoom: 3 },
+                    { from: 3, card: 'Endymion, the Mighty Master of Magic', as: 'Mighty Master', face: [0.53, 0.2] },
+                    { from: 7, card: 'Endymion, the Master Magician', as: 'Master Magician', face: [0.53, 0.23], zoom: 3 },
+                    { from: 11, card: 'Endymion, the Lord of Magistus', as: 'Lord of Magistus', face: [0.42, 0.3] },
+                    { from: 12, card: 'Endymion, the Master Magician', as: 'Master Magician', face: [0.53, 0.23], zoom: 3 }
+                ]
+            },
+            {
+                name: 'Artemis', color: '#fde68a', names: ['Artemis', 'Reflection', 'Selene'], forms: [
+                    { from: 0, card: 'Reflection of Endymion', as: 'Reflection', face: [0.42, 0.2] },
+                    { from: 5, card: 'Selene, Queen of the Master Magicians', as: 'Selene', face: [0.56, 0.16] },
+                    { from: 7, card: 'Artemis, the Magistus Moon Maiden', face: [0.38, 0.23] }
+                ]
+            },
+            {
+                name: 'Genni', color: '#5eead4', names: ['Genni', 'Servant'], forms: [
+                    { from: 0, card: 'Servant of Endymion', as: 'Servant', face: [0.53, 0.2] },
+                    { from: 13, card: 'Genni, the Maid of Endymion', as: 'Maid', face: [0.47, 0.17] }
+                ]
+            },
+            {
+                name: 'Zoroa', color: '#f87171', names: ['Zoroa', 'Vahram'], forms: [
+                    { from: 0, card: 'Zoroa, the Magistus of Flame', face: [0.5, 0.2] },
+                    { from: 10, card: 'Zoroa, the Magistus Conflagrant Calamity', as: 'Vahram', face: [0.48, 0.14] },
+                    { from: 12, card: 'Zoroa, the Magistus of Flame', face: [0.5, 0.2] }
+                ]
+            },
+            {
+                name: 'Aleister', color: '#c084fc', names: ['Aleister', 'Crowley'], forms: [
+                    { from: 0, card: 'Aleister the Reminiscent', as: 'Reminiscent', face: [0.45, 0.2] },
+                    { from: 13, card: 'Crowley, the First Propheseer', as: 'Crowley', face: [0.5, 0.63], zoom: 2.8 }
+                ]
+            },
+            {
+                name: 'Verre', color: '#93c5fd', forms: [
+                    { from: 0, card: 'Witchcrafter Madame Verre', face: [0.45, 0.2] },
+                    { from: 13, card: 'Verre, the Maid of Endymion', as: 'Maid', face: [0.5, 0.24] },
+                    { from: 17, card: 'Witchcrafter Madame Verre', as: 'Madame Verre', face: [0.45, 0.2] }
+                ]
+            },
+            { name: 'Regulus', color: '#4ade80', forms: [{ from: 0, card: 'Regulus, the Prince of Endymion', face: [0.51, 0.21] }] },
+            { name: 'Rogue', color: '#fb7185', forms: [{ from: 0, card: 'Rogue of Endymion', face: [0.49, 0.17] }] }
         ]
     };
 })();

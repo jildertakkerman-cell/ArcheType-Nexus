@@ -359,6 +359,12 @@
                 moods: ['wonder', 'calm',
                     'mystic', 'ceremony', 'triumph',
                     'battle', 'mystic', 'dread', 'ceremony', 'chaos', 'hope']
+            },
+            'endymion': {
+                palette: 'fantasy',
+                moods: ['wonder', 'ceremony', 'battle', 'triumph', 'calm', 'mystic', 'vision',
+                    'dread', 'calm', 'ceremony', 'chaos', 'battle', 'sorrow',
+                    'vision', 'mystic', 'battle', 'hope', 'wonder', 'dread', 'battle']
             }
         }
     };

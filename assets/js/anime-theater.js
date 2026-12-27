@@ -15,6 +15,7 @@
  *       </li>
  *     </ol>
  *   </div>
+ * An episode with data-start is the one shown first, for a page that is about a later episode of its arc.
  * This file turns the <ol> into the player. Nothing comes from YouTube until the reader presses play, and
  * only one video is ever loaded. The styles are in assets/css/anime-theater.css.
  *
@@ -59,7 +60,8 @@
             title: link.textContent.trim(),
             line: line ? line.textContent.trim() : '',
             length: li.dataset.length || '',
-            released: li.dataset.released || ''
+            released: li.dataset.released || '',
+            start: 'start' in li.dataset
         };
     }
 
@@ -143,7 +145,7 @@
         list.append(...buttons);
         stage.append(player, list, caption);
         source.replaceWith(stage);
-        choose(0);
+        choose(Math.max(0, episodes.findIndex(episode => episode.start)));
     }
 
     function init() {
