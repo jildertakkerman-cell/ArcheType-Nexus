@@ -270,7 +270,7 @@ window.TournamentTops = (function () {
             const rest = builds.slice(BUILDS - 1).reduce((s, b) => s + b[1], 0);
             builds = [...builds.slice(0, BUILDS - 1), ['Other builds', rest]];
         }
-        const max = builds[0][1];
+        const max = Math.max(...builds.map(b => b[1]));   // "Other builds" comes last but can be the largest
         const bars = builds.length > 1 ? `
             <div class="tt-builds">
                 <span class="tt-label">Builds</span>
