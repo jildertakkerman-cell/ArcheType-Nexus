@@ -1236,7 +1236,10 @@
         });
     }
 
-    const audible = () => A.on && !!A.active && A.active.visible && !document.hidden;
+    // Held: an anime episode is playing on the page (anime-theater.js). The saved choice stays as it is, and
+    // pressing a speaker lifts the hold (lore-reel.js).
+    const isOn = () => A.on && !window.LoreMusicHeld;
+    const audible = () => isOn() && !!A.active && A.active.visible && !document.hidden;
 
     function startScore() {
         const r = A.active;
@@ -1339,14 +1342,14 @@
     function sync() {
         document.querySelectorAll('.lore-reel-sound').forEach(button => {
             const mine = !!A.active && A.active.root.contains(button);
-            button.setAttribute('aria-pressed', String(A.on));
-            button.setAttribute('aria-label', A.on ? 'Turn the music off' : 'Play music');
-            button.classList.toggle('is-loading', A.on && mine && !!A.loading);
-            button.classList.toggle('is-live', A.on && mine && !!A.player && audible());
+            button.setAttribute('aria-pressed', String(isOn()));
+            button.setAttribute('aria-label', isOn() ? 'Turn the music off' : 'Play music');
+            button.classList.toggle('is-loading', isOn() && mine && !!A.loading);
+            button.classList.toggle('is-live', isOn() && mine && !!A.player && audible());
         });
         reels.forEach(r => {
             let credit = r.root.querySelector(':scope > .lore-reel-credit');
-            const show = A.on && A.active === r;
+            const show = isOn() && A.active === r;
             if (!show) { if (credit) credit.hidden = true; return; }
             if (!credit) {
                 credit = document.createElement('p');
@@ -1385,6 +1388,7 @@
     }
 
     document.addEventListener('visibilitychange', refresh);
+    document.addEventListener('lore-music:hold', refresh);
 
     // Leaving for another page: the music fades out over a moment instead of stopping dead, then the link
     // is followed. Only while it plays, and only for an ordinary click on a link that replaces this page

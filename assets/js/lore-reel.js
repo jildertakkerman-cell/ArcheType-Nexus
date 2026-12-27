@@ -228,7 +228,10 @@
     function soundButton(root) {
         const button = controlButton('lore-reel-btn lore-reel-sound', ICONS.sound, 'Play music');
         button.setAttribute('aria-pressed', String(musicWanted()));
-        button.addEventListener('click', () => setMusic(button.getAttribute('aria-pressed') !== 'true', root));
+        button.addEventListener('click', () => {
+            window.LoreMusicHeld = false;   // set while an anime episode plays (anime-theater.js)
+            setMusic(button.getAttribute('aria-pressed') !== 'true', root);
+        });
         return button;
     }
 
