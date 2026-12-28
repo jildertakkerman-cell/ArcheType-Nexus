@@ -773,8 +773,9 @@
     // opened archetype each have their level, as one can be much heavier than the other.
     const SHARES = [1, 0.75, 0.6];
     const SLOW_MS = 22, WATCHED = 30;       // too slow when half of this many pictures take longer than that
-    const MOST_TRIES = 2;                   // so often it goes up again
-    const levels = [0, 1].map(() => ({ at: 0, slow: 0, fast: 0, tries: 0, gaps: [] }));
+    const VERY_SLOW_MS = 40, SOON = 10;     // then this many are enough, and it's two levels at once
+    const MOST_TRIES = 2;                   // so often it goes up again and turns out to be too slow after all
+    const levels = [0, 1].map(() => ({ at: 0, slow: 0, fast: 0, tries: 0, up: -1e9, off: false, gaps: [] }));
     let sharp = 1, lastTick = 0, drew = false;
     const ratioAt = level => Math.max(Math.min(1, sharp), sharp * SHARES[level]);
     function setRatio(ratio) {
@@ -788,24 +789,29 @@
      * Takes the time a picture took. Too long: a level down. If even the lowest one doesn't help, something else holds
      * it up, such as a battery saver, and it gets all its pixels back for good. With time to spare it goes up again.
      */
-    function watchSpeed(gap) {
+    function watchSpeed(gap, now) {
         const level = levels[open < 0 ? 0 : 1];
-        if (level.tries > MOST_TRIES) return;
-        level.gaps.push(gap);
-        if (level.gaps.length < WATCHED) return;
-        const ms = level.gaps.sort((a, b) => a - b)[WATCHED >> 1];
+        if (level.off) return;
+        const { gaps } = level;
+        gaps.push(gap);
+        if (gaps.length < SOON) return;
+        const ms = [...gaps].sort((a, b) => a - b)[gaps.length >> 1];
+        if (gaps.length < WATCHED && ms < VERY_SLOW_MS) return;
         level.gaps = [];
         level.fast = ms < SLOW_MS * 0.8 ? level.fast + 1 : 0;
+        const lowest = SHARES.findIndex((_, i) => i === SHARES.length - 1 || ratioAt(i + 1) === ratioAt(i));
         if (ms > SLOW_MS) {
             if (!level.at) level.slow = ms;
-            if (level.at < SHARES.length - 1 && ratioAt(level.at + 1) < ratioAt(level.at)) level.at++;
-            else if (level.at && ms > level.slow * 0.9) {
+            if (level.at < lowest) {
+                if (now - level.up < 10000) level.tries++;
+                level.at = ms > VERY_SLOW_MS ? lowest : level.at + 1;
+            } else if (level.at && ms > level.slow * 0.9) {
                 level.at = 0;
-                level.tries = MOST_TRIES + 1;
+                level.off = true;
             }
-        } else if (level.at && level.fast > 8 && level.tries < MOST_TRIES) {
+        } else if (level.at && level.fast > 5 && level.tries < MOST_TRIES) {
             level.at--;
-            level.tries++;
+            level.up = now;
             level.fast = 0;
         }
     }
@@ -819,7 +825,7 @@
             return;
         }
         requestAnimationFrame(frame);
-        if (drew) watchSpeed(now - lastTick);
+        if (drew && !flight) watchSpeed(now - lastTick, now);
         lastTick = now;
         drew = now - lastFrame >= (busy ? BUSY_GAP : DRIFT_GAP);
         if (!drew) return;
@@ -1261,6 +1267,34 @@
 
     /** A line of one pixel of the screen takes a fraction of the time of a wider one, so on a sharp screen it's brighter instead. */
     const thin = () => 1 + 0.45 * (dpr - 1);
+    // Such thin lines are drawn in groups that look the same: fewer, bigger strokes. Wider ones take longer that way.
+    const groups = new Map();
+    const GROUP = 250;
+    function thinLine(ink, alpha, dashed) {
+        const key = `${ink} ${Math.round(alpha * 100)} ${dashed}`;
+        let g = groups.get(key);
+        if (g && g.lines === GROUP) {
+            strokeGroup(g);
+            g = null;
+        }
+        if (!g) groups.set(key, g = { ink, alpha, dashed, lines: 0, path: new Path2D() });
+        g.lines++;
+        return g.path;
+    }
+    function strokeGroup({ ink, alpha, dashed, path }) {
+        cx.strokeStyle = ink;
+        cx.globalAlpha = alpha;
+        cx.lineWidth = 1 / dpr;
+        if (dashed) cx.setLineDash([6, 6]);
+        cx.stroke(path);
+        if (dashed) cx.setLineDash([]);
+    }
+    function strokeGroups() {
+        groups.forEach(strokeGroup);
+        groups.clear();
+    }
+    /** Nothing of what's between these points can be in the picture. */
+    const outside = (...at) => at.every(p => p.x < 0) || at.every(p => p.y < 0) || at.every(p => p.x > W) || at.every(p => p.y > H);
 
     function drawMap(o, now) {
         const fade = open >= 0 ? clamp((cam.d - 4) / 90, 0, 1) : 1; // how much of the map still shows
@@ -1282,21 +1316,20 @@
             cx.lineTo(b.x, b.y);
         };
         if (fade > 0.02) {
-            cx.globalAlpha = (open < 0 && hot >= 0 ? 0.07 : 0.2) * thin() * fade;
-            cx.lineWidth = 1 / dpr;
-            cx.strokeStyle = '#7f92e8';
-            map.arcs.forEach(([from, to], i) => { // each on its own: all of them as one shape take many times longer
+            const alpha = (open < 0 && hot >= 0 ? 0.07 : 0.2) * thin() * fade;
+            map.arcs.forEach(([from, to], i) => {
                 if (arcShow(i) < 1) return;
                 let a = stars[from].seen, b = stars[to].seen;
                 if (open < 0) {
                     if (!b && a) b = cutOff(stars[from].at, stars[to].at, o);
                     else if (!a && b) a = cutOff(stars[to].at, stars[from].at, o);
                 } else if (a && b && Math.hypot(a.x - b.x, a.y - b.y) >= 2400) return;
-                if (!a || !b || (a.x < 0 && b.x < 0) || (a.y < 0 && b.y < 0) || (a.x > W && b.x > W) || (a.y > H && b.y > H)) return;
-                cx.beginPath();
-                line(a, b);
-                cx.stroke();
+                if (!a || !b || outside(a, b)) return;
+                const path = thinLine('#7f92e8', alpha, false);
+                path.moveTo(a.x, a.y);
+                path.lineTo(b.x, b.y);
             });
+            strokeGroups(); // leaves the colour and width for the new ones
             if (time) drawNewArcs(line, fade);
             // Now and then a spark, from the card that searches to what it finds
             if (!still.matches) {
@@ -1424,7 +1457,10 @@
         }
 
         gates.forEach(g => drawGate(g, now, near, eye, busy, gateFade));
-        links.forEach(l => drawLink(l, now, age, near, eye, busy, bloom, links.length > 180 ? 0.2 : 0.38));
+        const sparks = [], apart = Math.max(6, links.length / SPARKS);
+        links.forEach(l => drawLink(l, now, age, near, eye, busy, bloom, links.length > 180 ? 0.2 : 0.38, sparks, apart));
+        strokeGroups();
+        sparks.forEach(draw => draw());
         nodes.filter(n => n.at).sort((a, b) => b.at.away - a.at.away)
             .forEach(n => drawCard(n, age, eye, busy, lit.has(n.id), bloom * n.clear));
 
@@ -1514,14 +1550,17 @@
         });
     }
 
-    function drawLink(l, now, age, near, eye, busy, bloom, normal) {
+    const SPARKS = 80;          // about so many run at once when nothing's pointed at
+    /** Faint lines go to the groups; the few strong ones, and all sparks, are drawn after those. */
+    function drawLink(l, now, age, near, eye, busy, bloom, normal, later, apart) {
         const from = world.nodes[l.from], to = world.nodes[l.to];
         const a = from.at, b = to.at;
         if (!a || !b || !shown[l.kind]) return;
         if (l.aside && !near && !(chain ? chain.used.has(l) : from.part === EXTRA && l.from === eye || to.part === EXTRA && l.to === eye)) return;
         bloom *= Math.min(from.clear, to.clear);
-        const outside = from.part !== OWN || to.part !== OWN;
+        const foreign = from.part !== OWN || to.part !== OWN;
         const c = { x: (a.x + b.x) / 2 - (b.y - a.y) * l.bend, y: (a.y + b.y) / 2 + (b.x - a.x) * l.bend };
+        if (bloom < 0.01 || outside(a, b, c)) return;
         let grown = 1, strong = false;
         if (chain) {
             strong = chain.used.has(l);
@@ -1533,29 +1572,35 @@
         } else if (near) strong = near.from.includes(l.from) && near.to.includes(l.to);
         else if (eye >= 0) strong = l.from === eye || l.to === eye;
         const { ink } = KINDS[l.kind];
-        cx.strokeStyle = ink;
-        cx.globalAlpha = bloom * (strong ? 0.95 : (busy ? 0.05 : outside ? 0.3 : normal) * thin());
-        cx.lineWidth = strong ? 2.4 : 1 / dpr;
-        if (outside) cx.setLineDash([6, 6]);
-        cx.beginPath();
-        cx.moveTo(a.x, a.y);
-        if (grown === 1) cx.quadraticCurveTo(c.x, c.y, b.x, b.y);
-        else {
-            const end = onCurve(a, c, b, grown);
-            cx.quadraticCurveTo(a.x + (c.x - a.x) * grown, a.y + (c.y - a.y) * grown, end.x, end.y);
-        }
-        cx.stroke();
-        cx.setLineDash([]);
+        const curve = path => {
+            path.moveTo(a.x, a.y);
+            if (grown === 1) path.quadraticCurveTo(c.x, c.y, b.x, b.y);
+            else {
+                const end = onCurve(a, c, b, grown);
+                path.quadraticCurveTo(a.x + (c.x - a.x) * grown, a.y + (c.y - a.y) * grown, end.x, end.y);
+            }
+        };
+        if (!strong) curve(thinLine(ink, bloom * (busy ? 0.05 : foreign ? 0.3 : normal) * thin(), foreign));
+        else later.push(() => {
+            cx.strokeStyle = ink;
+            cx.globalAlpha = bloom * 0.95;
+            cx.lineWidth = 2.4;
+            if (foreign) cx.setLineDash([6, 6]);
+            cx.beginPath();
+            curve(cx);
+            cx.stroke();
+            cx.setLineDash([]);
+        });
         if (still.matches) return;
 
         // The spark runs from the card that searches to the card it finds
         let t = -1;
         if (grown < 1) t = grown;
         else if (strong) t = (now / 1500 + l.phase) % 1;
-        else if (!busy) t = (now / 9000 + l.phase) % 1 * 6;
+        else if (!busy) t = (now / (1500 * apart) + l.phase) % 1 * apart;
         if (t < 0 || t > 1) return;
         const p = onCurve(a, c, b, t);
-        spark(p.x, p.y, strong ? 11 : 8, ink, bloom * (grown < 1 ? 1 : Math.sin(Math.PI * t)));
+        later.push(() => spark(p.x, p.y, strong ? 11 : 8, ink, bloom * (grown < 1 ? 1 : Math.sin(Math.PI * t))));
     }
 
     function drawCard(n, age, eye, busy, isLit, bloom) {
