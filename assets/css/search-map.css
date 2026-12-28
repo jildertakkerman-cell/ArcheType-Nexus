@@ -577,7 +577,16 @@
     color: #fff;
 }
 
-.sm-grip { display: none; }
+.sm-grip,
+.sm-centre,
+.sm-foot { display: none; }
+.sm-only-read {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
 @media not all and (any-pointer: coarse) {
     .sm-side .sm-touch { display: none; }
 }
@@ -784,6 +793,12 @@
 }
 
 /* One card */
+.sm-steps {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+}
+.sm-walk { display: none; }
 .sm-up {
     min-height: 32px;
     margin: -4px 0 12px;
@@ -962,12 +977,12 @@
         height: auto;
         min-height: 0;
 
-        --sm-map: 52vh;
+        --sm-map: 58vh;
     }
     .sm-main[data-size="list"] { --sm-map: max(30vh, 150px); }
     .sm-main[data-size="map"] { --sm-map: calc(100vh - var(--sm-bar) - 100px); } /* the grip and the list's title stay */
     @supports (height: 1svh) {
-        .sm-main { --sm-map: 52svh; }
+        .sm-main { --sm-map: 58svh; }
         .sm-main[data-size="list"] { --sm-map: max(30svh, 150px); }
         .sm-main[data-size="map"] { --sm-map: calc(100svh - var(--sm-bar) - 100px); }
     }
@@ -1014,7 +1029,6 @@
         border: 0;
         overflow: visible;
     }
-    [data-size="map"] .sm-side { padding-left: 84px; } /* only its top shows then, beside the cookie settings button */
     .sm-title { font-size: 24px; }
     .sm-hint { display: none; }
     .sm-top {
@@ -1033,24 +1047,153 @@
         top: 10px;
         bottom: auto;
     }
-    .sm-gates { bottom: 16px; }
-    .sm-gates.is-strip { bottom: 8px; }
-    .is-strip + .sm-caption {
+    /* The linked archetypes: those that find its cards in a row above them, those they find in a row below */
+    .sm-gates.is-rows { inset: 60px 0 0; }
+    .is-rows .sm-gate-side {
+        left: 0;
+        right: 0;
+        top: 0;
+        bottom: auto;
+        width: auto;
+        height: 50px;
+        padding-right: 40px;
+        flex-direction: row;
+        align-items: center;
+        justify-content: flex-start;
+        gap: 6px;
+        overflow-x: auto;
+        scrollbar-width: none;
+        -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent);
+        mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent);
+    }
+    .is-rows.is-on .sm-gate-side { pointer-events: auto; }
+    .is-rows .sm-gate-side.is-found {
+        top: auto;
+        bottom: 0;
+    }
+    .is-rows .sm-gate-side p,
+    .is-rows .sm-gate-side.is-finder p {
+        position: sticky;
+        left: 0;
+        z-index: 1;
+        flex: none;
+        align-self: stretch;
+        display: grid;
+        align-items: center;
+        margin: 0;
+        padding: 0 10px 0 12px;
+        background: linear-gradient(90deg, #0a1022 85%, transparent);
+        text-align: left;
+        white-space: nowrap;
+        color: var(--cb-text);
+    }
+    .is-rows .sm-gate-side button,
+    .is-rows .sm-gate-side.is-finder button {
+        grid-template-columns: 18px auto;
+        flex: none;
+        height: 40px;
+        margin: 0;
+        padding: 0 12px 0 7px;
+        border: 1px solid var(--cb-border-strong);
+        background: rgba(19, 28, 49, 0.9);
+        text-align: left;
+        white-space: nowrap;
+    }
+    .is-rows .sm-gate-side.is-finder i { order: 0; }
+    .is-rows .sm-gate-side button.is-on {
+        border-color: var(--cb-accent);
+        background: #333f8a;
+    }
+    .sm-centre {
+        position: absolute;
+        right: 12px;
+        bottom: 58px;
+        display: block;
+        height: 44px;
+        padding: 0 14px;
+        border: 1px solid var(--cb-border-strong);
+        border-radius: 12px;
+        background: rgba(19, 28, 49, 0.95);
+        font-size: 14px;
+        font-weight: 600;
+    }
+    .sm-centre[hidden] { display: none; }
+
+    /* The floating button would lie over the list; the same thing is at its end */
+    .sm-page .cc-icon-btn { display: none; }
+    .sm-foot {
+        display: block;
+        margin: 0;
+        padding: 0 16px 24px;
+    }
+    .sm-foot button {
+        min-height: 44px;
+        font-size: 14px;
+        text-decoration: underline;
+        text-underline-offset: 3px;
+        color: var(--cb-muted);
+    }
+
+    .sm-whole {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        margin-top: 14px;
+        padding: 3px;
+        border: 1px solid var(--cb-border);
+        border-radius: 12px;
+    }
+    .sm-whole button {
+        min-height: 40px;
+        border-radius: 9px;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--cb-muted);
+    }
+    .sm-whole [aria-pressed="true"] {
+        background: #333f8a;
+        color: #fff;
+    }
+    .sm-steps {
+        align-items: center;
+        margin-bottom: 10px;
+    }
+    .sm-steps .sm-up {
+        min-width: 0;
+        min-height: 44px;
+        margin: 0;
+        text-align: left;
+    }
+    .sm-walk {
+        display: flex;
+        flex: none;
+        align-items: center;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        color: var(--cb-muted);
+    }
+    .sm-walk button {
+        display: grid;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+    }
+    .sm-walk button::before {
+        content: '';
+        width: 10px;
+        height: 10px;
+        border: solid var(--cb-text);
+        border-width: 0 0 2px 2px;
+        transform: rotate(45deg);
+    }
+    .sm-walk button:last-child::before { transform: rotate(225deg); }
+
+    .is-rows + .sm-caption {
         left: 50%;
         bottom: 56px;
         max-width: 90%;
         transform: translateX(-50%);
     }
-    .sm-move,
-    .sm-gates.is-strip ~ .sm-move {
-        right: 2px;
-        top: 62px;
-        bottom: auto;
-    }
-    .sm-gate-side.is-found { /* the zoom buttons and the arrows are above it here */
-        top: 166px;
-        bottom: 0;
-    }
+    .sm-move { display: none; } /* it would lie over the cards of so small a map */
     .sm-kinds { grid-template-columns: 1fr 1fr; }
     .sm-kind {
         grid-template-columns: 12px minmax(0, 1fr) auto;
@@ -1070,7 +1213,6 @@
         margin-left: 0;
     }
     .sm-search input { height: 44px; }
-    .sm-move { display: none; } /* it would lie over the cards of so small a map */
     .has-trail .sm-back { padding-right: 13px; }
     .has-trail .sm-back span,
     .sm-trail [aria-current] { display: none; } /* the list's title is right under the map */

@@ -21,9 +21,14 @@
  *                            more cards link them, then the places in "cards" of those that find and those found]
  *   find.json                the cards on the map, most played first, loaded when someone searches:
  *                            [passcode, name, kind, place of its archetype in stars]
- * On a touch screen one finger moves the big map or turns a constellation, two fingers move and zoom, and a double tap
- * zooms in. A tap on a star first says what it is, in a bar with a button to open it. Up to 900px wide the grip under
- * the map makes it higher or lower.
+ * On a touch screen one finger moves the map, two fingers move and zoom, and a double tap zooms in. A tap on a star
+ * first says what it is, in a bar with a button to open it.
+ *
+ * Up to 900px wide (stacked) the grip under the map makes it higher or lower, and an opened archetype shows only the
+ * cards that matter, in rows that fill the stage, always from what finds down to what's found: its best linked cards, a
+ * picked card between what finds it and what it finds, a chain step by step, or the cards that link another archetype.
+ * The archetypes that find its cards stand in a row above, those its cards find in a row below. "Show all" has the
+ * whole constellation, as on a wide screen; there one finger turns it.
  *
  * The picked card's text comes from the All cards page's files, assets/data/all-cards/text-<n>.json; card-text.js splits
  * it into its effects.
@@ -64,6 +69,10 @@
     const TRAIL_MAX = 8;                    // archetypes the trail remembers
     const NEAR_LISTED = 5;                  // linked archetypes listed per direction before "Show all"
     const MANY = 8;                         // a card's lists with more cards than this start closed
+    const BEST = 14;                        // cards a small map starts with
+    const ROW_MOST = 8;                     // cards on either side of a picked one, twice that on a high map
+    const ROWS_HALF = 2;                    // half the width of the rows, in the units of a constellation
+    const GATES_H = 50;                     // a row of linked archetypes on a small map
     const TEXT_FILES = 16;                  // build-all-cards.js has the same number
 
     const $ = id => document.getElementById(id);
@@ -103,7 +112,10 @@
     let chain = null;           // the chain being played
     let hoverCard = -1, hoverStar = -1;
     let peek = -1;              // the star that was tapped on a touch screen, not opened yet
-    let low = false;            // the grip made the map so low that there's no room for the linked archetypes
+    let nearOpen = -1;          // the linked archetype whose cards a small map shows (an index in world.near)
+    let whole = false;          // a small map shows the whole constellation
+    let walk = [];              // the cards the arrows in a card's panel go through
+    let low = false;            // the map is so low that there's no room for the linked archetypes
     let hoverNear = -1;         // the linked archetype pointed at (an index in world.near)
     let trail = [];             // the archetypes visited, in order, the opened one last
     let gates = [];             // where the linked archetypes stand: { near, button, x, y }
@@ -197,22 +209,23 @@
     // ---------- Looking ----------
 
     const narrow = () => W < 700;
-    const topStrip = () => (narrow() ? 60 : 0);          // the buttons' strip on a phone
+    const topStrip = () => (stacked.matches || narrow() ? 60 : 0); // the buttons' strip on a phone
     const tall = () => H - topStrip() > W * 1.25;
-    const gateStrip = () => narrow() || tall() || H < 420; // too little room at the sides
+    const gateStrip = () => stacked.matches || narrow() || tall() || H < 420; // too little room at the sides
     /** The room the linked archetypes take from the opened constellation, in pixels. */
     function gateRoom() {
-        const { finders, found } = map.stars[open], strip = gateStrip();
+        const { finders, found } = map.stars[open], strip = gateStrip(), rows = stacked.matches;
         return {
             left: !strip && finders ? GATES_W : 0,
             right: !strip && found ? GATES_W : 0,
-            bottom: strip && !low && finders + found ? (stacked.matches ? 54 : 130) : 0
+            top: rows && !low && !chain && finders ? GATES_H : 0,
+            bottom: low || (rows && chain) ? 0 : rows ? (found ? GATES_H : 0) : strip && finders + found ? 130 : 0
         };
     }
     /** Where the middle of an opened constellation is, seen from the middle of the stage. */
     function middle() {
-        const { left, right, bottom } = gateRoom();
-        return { sx: (left - right) / 2, sy: -bottom / 2 };
+        const { left, right, top, bottom } = gateRoom();
+        return { sx: (left - right) / 2, sy: (top - bottom) / 2 };
     }
     const mapTilt = () => (H > W ? 0.95 : 0.6);
     const mapDistance = () => (narrow() ? 1500 : 1150) * focal / Math.min(W, H * 1.25) * 1.08;
@@ -344,10 +357,96 @@
         const across = n.part !== OWN && left + right ? n.x * 0.87 : n.x; // closer in, next to the gates
         return [x + across * LOCAL, y + n.y * wide * LOCAL, z + n.z * LOCAL];
     }
+    // ---------- A small map: only the cards that matter, in rows ----------
+
+    const busyRows = () => !!chain || picked >= 0 || nearOpen >= 0;
+    const inRows = () => stacked.matches && (!whole || busyRows());
+    const ends = (n, way) => [...new Set(n[way].filter(l => shown[l.kind]).map(l => (way === 'out' ? l.to : l.from)))];
+    const degree = n => n.out.length + n.into.length;
+    const byDegree = (a, b) => degree(b) - degree(a) || b.card.tops - a.card.tops;
+
+    /** The archetype's cards with the most links. */
+    function bestCards() {
+        const own = world.core.length ? world.core : world.nodes.filter(n => n.part === OWN);
+        return [...own].sort(byDegree).slice(0, BEST);
+    }
+    /** The rows, from what finds to what's found: { ids, more: how many are left out }. */
+    function layers(most) {
+        const cut = list => ({ ids: list.map(i => world.nodes[i]).sort(byDegree).slice(0, most).map(n => n.id), more: Math.max(0, list.length - most) });
+        if (chain) {
+            return Array.from({ length: chain.steps + 1 }, (_, s) => ({ ids: [...chain.step].filter(([, at]) => at === s).map(([i]) => i), more: 0 }));
+        }
+        if (nearOpen >= 0) {
+            const { from, to } = world.near[nearOpen];
+            return [cut(from), cut(to.filter(i => !from.includes(i)))];
+        }
+        if (picked >= 0) {
+            const n = world.nodes[picked], into = ends(n, 'into').filter(i => i !== picked);
+            return [cut(into), { ids: [picked], more: 0 }, cut(ends(n, 'out').filter(i => i !== picked && !into.includes(i)))];
+        }
+        return [{ ids: bestCards().sort((a, b) => (a.flow || 0) - (b.flow || 0)).map(n => n.id), more: 0 }];
+    }
+
+    /** The largest cards with which the rows fit in w by h pixels. */
+    function fitRows(list, w, h) {
+        const gap = 14;
+        for (let c = 84; ; c--) {
+            const across = Math.max(1, Math.floor(w / (c * 1.14)));
+            const rows = list.flatMap(({ ids, more }, layer) => {
+                const n = Math.ceil(ids.length / across), each = Math.ceil(ids.length / n);
+                return Array.from({ length: n }, (_, r) => ({ layer, ids: ids.slice(r * each, (r + 1) * each), more: r === n - 1 ? more : 0 }));
+            });
+            const space = Math.min(w / Math.max(...rows.map(r => r.ids.length + (r.more ? 0.5 : 0))), c * 2);
+            const pitch = c * FACE_H / FACE_W * 1.08 + (space >= 70 ? 16 : 0);
+            const high = rows.length * pitch + (list.length - 1) * gap;
+            const spare = list.length > 1 || rows.length < 2 ? 0 : clamp((h - high) / (rows.length - 1), 0, 40); // to see the lines
+            if (high <= h || c <= 12) return { c, rows, space, spare, pitch: pitch + spare, gap: list.length > 1 ? gap + clamp((h - high) / (list.length - 1), 0, 22) : 0 };
+        }
+    }
+
+    /** Gives every card its place in the rows, and brings the camera back to where it shows them all. */
+    function settle(atOnce) {
+        if (!world || !stacked.matches) return;
+        world.nodes.forEach(n => { n.slot = null; });
+        if (inRows()) {
+            const { top, bottom } = gateRoom();
+            const h = Math.max(40, H - topStrip() - top - bottom - 12);
+            const list = layers(ROW_MOST * (h > 300 ? 2 : 1)).filter(l => l.ids.length);
+            const { c, rows, space, spare, pitch, gap } = fitRows(list, W - 20, h);
+            const unit = ROWS_HALF / (W / 2);
+            const full = rows.length * pitch - spare + (list.length - 1) * gap;
+            rows.forEach(({ layer, ids, more }, r) => {
+                const y = -full / 2 + r * pitch + layer * gap + c * FACE_H / FACE_W / 2;
+                ids.forEach((i, k) => {
+                    const x = (k - (ids.length - 1 + (more ? 0.5 : 0)) / 2) * space;
+                    world.nodes[i].slot = { x: x * unit, y: y * unit, w: c * unit, space: space * unit, more: k === ids.length - 1 ? more : 0 };
+                });
+            });
+        }
+        if (atOnce) world.nodes.forEach(n => { n.now = null; });
+        const home = { ...overview(), ...middle() };
+        if (flight) Object.assign(flight.to, home);
+        else if (atOnce) return;
+        else flyTo({ ...home, yaw: 0, pitch: 0.06 }, 450);
+    }
+
+    /** Where a card is now: on a small map it glides to its place, or fades. */
+    function glide(n, wide, part) {
+        const [x, y, z] = placeOf(n, wide), size = n.size * Math.sqrt(wide) * LOCAL * (narrow() ? 1.3 : 1);
+        if (!stacked.matches) return { x, y, z, w: size, show: 1 };
+        const [sx, sy, sz] = map.stars[open].at;
+        const to = !inRows() ? { x, y, z, w: size, show: 1 } : n.slot ? { x: sx + n.slot.x, y: sy + n.slot.y, z: sz, w: n.slot.w, show: 1 } : null;
+        if (!n.now || (to && n.now.show < 0.03)) n.now = { ...(to || { x, y, z, w: size }), show: n.now || !to ? 0 : 1 };
+        if (!to) n.now.show *= 1 - part;
+        else Object.keys(to).forEach(key => { n.now[key] += (to[key] - n.now[key]) * part; });
+        return n.now;
+    }
+
     /** The camera distance that shows a whole constellation. */
     function starDistance() {
-        const { left, right, bottom } = gateRoom();
-        const w = (W - left - right) / 2, h = (H - topStrip() - bottom) / 2;
+        if (inRows()) return ROWS_HALF * focal / (W / 2);
+        const { left, right, top, bottom } = gateRoom();
+        const w = (W - left - right) / 2, h = (H - topStrip() - top - bottom) / 2;
         return (tall() ? Math.max(1.02 * focal / w, 2.02 * focal / h) : Math.max((left + right ? 1.95 : 2.16) * focal / w, 1.32 * focal / h)) * LOCAL;
     }
     /** Where the camera stands to show the whole map, or the whole opened constellation. */
@@ -357,7 +456,7 @@
     }
     /** How far the shorter way across can stretch to fill the stage. */
     function stretch() {
-        const seen = (tall() ? W : H - gateRoom().bottom) / 2 * starDistance() / LOCAL / focal;
+        const seen = (tall() ? W : H - gateRoom().bottom - gateRoom().top) / 2 * starDistance() / LOCAL / focal;
         return clamp(seen / (tall() ? 1.06 : 1.32), 1, 1.55);
     }
 
@@ -395,7 +494,7 @@
         open = -1;
         world = null;
         showPeek(-1);
-        picked = hoverCard = -1;
+        picked = hoverCard = nearOpen = -1;
         chain = null;
         queue = [];
         flyTo({ x: 0, y: 0, z: 0, d: mapDistance(), pitch: mapTilt(), sx: 0, sy: 0 }, 1900);
@@ -419,7 +518,7 @@
         peekBox.hidden = i < 0;
         if (i < 0) return;
         const s = map.stars[i];
-        $('sm-peek-say').innerHTML = `<b>${esc(s.name)}</b><span>${linkedSay(s)}</span>`;
+        $('sm-peek-say').innerHTML = `<b>${esc(s.name)}</b><span>${s.finders || s.found ? `${count(s.finders, 'archetype')} can find its cards, its cards find ${s.found || 'none'}` : 'Not linked to other archetypes'}</span>`;
         centreStar(i);
     }
 
@@ -436,7 +535,8 @@
         open = i;
         world = null;
         showPeek(-1);
-        picked = hoverCard = hoverStar = -1;
+        picked = hoverCard = hoverStar = nearOpen = -1;
+        whole = false;
         chain = null;
         queue = [];
         flyTo({ x, y, z, d: starDistance(), yaw: 0, pitch: 0.06, ...middle() }, hop ? 2600 : 2300, hop);
@@ -458,13 +558,24 @@
 
     function pickPasscode(passcode) {
         const node = world.nodes.find(n => n.card.id === passcode);
-        picked = node ? node.id : -1;
+        picked = -1;
+        nearOpen = -1;
         chain = null;
+        if (node) setWalk(node.id);
+        picked = node ? node.id : -1;
         if (node) litImages(node.id);
         renderSide();
     }
 
-    function pick(i) {
+    /** From a card to one it's linked with, the arrows go through all of those; else through the best linked cards. */
+    function setWalk(i) {
+        const from = world.nodes[picked];
+        walk = from ? [...new Set([...ends(from, 'into'), ...ends(from, 'out')])] : bestCards().map(n => n.id);
+        if (!walk.includes(i)) walk = bestCards().map(n => n.id);
+    }
+    function pick(i, walking) {
+        if (!walking && i !== picked) setWalk(i);
+        nearOpen = -1;
         picked = i;
         chain = null;
         litImages(i);
@@ -473,6 +584,8 @@
     }
 
     function play(i) {
+        if (i !== picked) setWalk(i);
+        nearOpen = -1;
         picked = i;
         chain = { ...reach(i), began: performance.now() - (still.matches ? 1e6 : 0), told: -1, rung: -1 };
         wantImages([...chain.step.keys()].map(n => world.nodes[n].card));
@@ -480,8 +593,19 @@
         renderSide();
     }
 
-    function unpick() {
+    /** Shows the cards that link this archetype with another one. */
+    function showNear(id) {
         picked = -1;
+        chain = null;
+        nearOpen = id;
+        const { from, to } = world.near[id];
+        wantImages([...from, ...to].map(i => world.nodes[i].card));
+        remember();
+        renderSide();
+    }
+
+    function unpick() {
+        picked = nearOpen = -1;
         chain = null;
         remember();
         renderSide();
@@ -503,7 +627,7 @@
     }
     function goToStar(i, passcode) {
         if (i === open && !passcode) {
-            if (picked >= 0) unpick();
+            if (picked >= 0 || nearOpen >= 0) unpick();
             return;
         }
         if (i !== open) {
@@ -544,11 +668,12 @@
         else if (aim) fly(seconds);
         if (zooming) zoomOn(seconds);
         showBack();
+        showCentre();
         if (!still.matches && !hands.size) {
             if (open < 0) {
                 if (peek < 0 && !(touched && astray())) cam.yaw += 0.00045; // it lies still for a finger that's looking for a star
                 sway *= 0.96;
-            } else sway += (Math.sin(now / 4200) * 0.2 - sway) * 0.02;
+            } else sway += (Math.sin(now / 4200) * (inRows() ? 0.05 : 0.2) - sway) * 0.02;
         }
         paint(now);
     }
@@ -558,7 +683,7 @@
         cx.clearRect(0, 0, W, H);
         const o = lens();
         const there = !!world && cam.d < CLOSE / 2 && !(flight && now < flight.began + flight.ms * 0.7);
-        gateBox.classList.toggle('is-on', there);
+        gateBox.classList.toggle('is-on', there && !(chain && stacked.matches)); // a chain needs their room
         gateFade = there ? Math.min(1, gateFade + 0.05) : 0;
         drawMap(o, now);
         if (world && cam.d < CLOSE) drawCards(o, now);
@@ -627,13 +752,8 @@
 
     /** Zooms so that what was under one point of the stage ends up under the other. */
     function pinch(by, was, at) {
-        if (open >= 0 && cam.d * by > starDistance() * 2.1) { // far enough out to leave
-            spent = true;
-            goToMap();
-            return;
-        }
         flight = null;
-        const d = clamp(cam.d * by, nearest(), open < 0 ? mapDistance() * 1.4 : Infinity), real = d / cam.d;
+        const d = clamp(cam.d * by, nearest(), open < 0 ? mapDistance() * 1.4 : Math.max(cam.d, starDistance() * 1.15)), real = d / cam.d; // the button leaves, not a pinch
         const o = lens();
         slide((at.x - o.mx) * real - (was.x - o.mx), (at.y - o.my) * real - (was.y - o.my), Math.max(1, real * real));
         cam.d = d;
@@ -661,6 +781,15 @@
         if ($('sm-back').hidden === hide) return;
         $('sm-back').hidden = hide;
         fitTrail();
+    }
+    /** On a small map an archetype that's been moved or zoomed has a button to put it back. */
+    function showCentre() {
+        let moved = false;
+        if (world && stacked.matches && !flight) {
+            const home = overview();
+            moved = Math.hypot(cam.x - home.x, cam.y - home.y, cam.z - home.z) > 0.35 || Math.abs(Math.log(cam.d / home.d)) > 0.12 || Math.abs(Math.sin(cam.yaw / 2)) > 0.2 || Math.abs(cam.pitch - 0.06) > 0.4;
+        }
+        if ($('sm-centre').hidden === moved) $('sm-centre').hidden = !moved;
     }
 
     function moveCamera(now) {
@@ -807,18 +936,22 @@
     function drawCards(o, now) {
         const { nodes, links } = world;
         const bloom = clamp((CLOSE - cam.d) / 55, 0, 1); // the cards unfold while the camera comes close
-        const wide = stretch();
+        const wide = stretch(), rows = inRows();
+        const ms = clamp(now - drawn, 0, 60);
+        drawn = now;
+        const part = still.matches ? 1 : 1 - Math.exp(-ms / 110);
         const age = chain ? (now - chain.began) / STEP_MS : 0;
         const [sx, sy, sz] = map.stars[open].at;
         const spread = 0.1 + 0.9 * bloom;
         nodes.forEach(n => {
-            const [x, y, z] = placeOf(n, wide);
+            const { x, y, z, w, show } = glide(n, wide, part);
+            n.wide = w;
             n.at = project(sx + (x - sx) * spread, sy + (y - sy) * spread, sz + (z - sz) * spread, o);
-            n.clear = n.at ? clamp((n.at.away - 0.45) / 0.6, 0, 1) : 0; // the camera flies through the ones right in front of it
+            n.clear = n.at && show > 0.03 ? clamp((n.at.away - 0.45) / 0.6, 0, 1) * show : 0; // the camera flies through the ones right in front of it
             if (!n.clear) n.at = n.box = null;
         });
 
-        const near = !chain && hoverNear >= 0 ? world.near[hoverNear] : null;
+        const near = chain ? null : world.near[hoverNear >= 0 ? hoverNear : nearOpen] || null;
         const eye = near ? -1 : hoverCard >= 0 ? hoverCard : picked;
         const busy = !!chain || !!near || eye >= 0;
         const lit = new Set(near ? [...near.from, ...near.to] : []);
@@ -832,9 +965,10 @@
         gates.forEach(g => drawGate(g, now, near, eye, busy, gateFade));
         links.forEach(l => drawLink(l, now, age, near, eye, busy, bloom, links.length > 180 ? 0.2 : 0.38));
         nodes.filter(n => n.at).sort((a, b) => b.at.away - a.at.away)
-            .forEach(n => drawCard(n, age, eye, busy, lit.has(n.id), bloom * n.clear, Math.sqrt(wide)));
+            .forEach(n => drawCard(n, age, eye, busy, lit.has(n.id), bloom * n.clear));
 
-        if (busy && bloom === 1) {
+        if (rows && bloom === 1) rowNames(eye, lit, busy);
+        else if (busy && bloom === 1) {
             const taken = [];
             const { left, right } = gateRoom();
             const free = room => (room ? room + 32 : 0); // past the linked archetypes
@@ -861,14 +995,45 @@
         }
     }
 
+    let drawn = 0;              // when the cards were last drawn
+    /** In rows a name stands under its card and never gets wider than its place, so it's left out until there's room. */
+    function rowNames(eye, lit, busy) {
+        nameFont();
+        cx.font = '600 12px Inter, sans-serif';
+        world.nodes.forEach(n => {
+            if (!n.box || !n.slot) return;
+            const main = n.id === (chain ? chain.from : eye), room = main ? Math.max(170, n.slot.space * n.at.scale) : n.slot.space * n.at.scale - 6;
+            const { x, y, w, h } = n.box;
+            cx.globalAlpha = n.clear * (busy && !lit.has(n.id) ? 0.4 : 1);
+            if (n.slot.more) {
+                cx.textAlign = 'left';
+                writeName(`+${n.slot.more}`, x + w + 5, y + h / 2 - 6, [], 4);
+                cx.textAlign = 'center';
+            }
+            if (room < 62) return;
+            let { name } = n.card;
+            if (cx.measureText(name).width > room) {
+                while (name && cx.measureText(`${name}…`).width > room) name = name.slice(0, -1);
+                name = `${name.trim()}…`;
+            }
+            const half = cx.measureText(name).width / 2 + 4;
+            writeName(name, main ? clamp(x + w / 2, half, W - half) : x + w / 2, y + h + 3, [], 4);
+        });
+    }
+
     /** The line between a linked archetype and the cards that link it. */
     function drawGate({ near, button, x, y }, now, only, eye, busy, fade) {
         const strong = only ? near === only : !chain && eye >= 0 && (near.from.includes(eye) || near.to.includes(eye));
         button.classList.toggle('is-dim', busy && !strong);
+        button.classList.toggle('is-on', stacked.matches && near.id === nearOpen);
         if (x < 0 || x > W) return; // scrolled out of the strip
         const { nodes } = world;
         const joins = i => i === eye || nodes[i].out.some(l => l.to === eye) || nodes[i].into.some(l => l.from === eye);
-        const ends = !strong ? near.ends.slice(0, 1) : eye >= 0 ? near.ends.filter(joins) : near.ends;
+        let ends = !strong ? near.ends.slice(0, 1) : eye >= 0 ? near.ends.filter(joins) : near.ends;
+        if (inRows()) { // of the cards that show; the nearest row is theirs, if it's there
+            const seen = list => list.filter(i => nodes[i].slot);
+            ends = (seen(near.ends).length ? seen(near.ends) : seen([...near.from, ...near.to])).slice(0, strong ? 8 : 1);
+        }
         const { ink } = map.stars[near.star];
         cx.strokeStyle = ink;
         cx.lineWidth = strong ? 2 : 1.2;
@@ -931,10 +1096,10 @@
         spark(p.x, p.y, strong ? 11 : 8, ink, bloom * (grown < 1 ? 1 : Math.sin(Math.PI * t)));
     }
 
-    function drawCard(n, age, eye, busy, isLit, bloom, grow) {
+    function drawCard(n, age, eye, busy, isLit, bloom) {
         const flare = chain && chain.step.has(n.id) ? age - chain.step.get(n.id) : -1; // since the chain got here
         const main = n.id === (chain ? chain.from : eye);
-        let w = n.size * grow * LOCAL * n.at.scale * (narrow() ? 1.3 : 1);
+        let w = n.wide * n.at.scale;
         if (n.id === eye) w *= 1.14;
         if (flare >= 0 && flare < 0.5) w *= 1 + Math.sin(flare * 2 * Math.PI) * 0.12;
         const h = w * FACE_H / FACE_W, x = n.at.x - w / 2, y = n.at.y - h / 2, r = w * 0.03;
@@ -993,6 +1158,7 @@
     // ---------- The linked archetypes at the edges of the map ----------
 
     const NEAR_TITLES = ['Archetypes that find them', 'Archetypes they find'];
+    const ROW_TITLES = ['Find its<br>cards ↓', 'Its cards<br>find ↓']; // read on in the names behind it
     /** "Diabellze the White Witch and 1 more find 3 cards here" */
     const nearSay = ({ outward, card, found, more }, here) =>
         `${esc(card)} ${more ? `and ${more} more find` : 'finds'} ${here && outward ? `${found} of its cards` : count(found, 'card')}${here && !outward ? ' here' : ''}`;
@@ -1001,9 +1167,10 @@
     function renderGates() {
         hoverNear = -1;
         caption.hidden = true;
-        const strip = gateStrip();
+        const strip = gateStrip(), rows = stacked.matches;
         const height = near => (near.ends.length ? world.nodes[near.ends[0]].y : 0);
-        gateBox.classList.toggle('is-strip', strip);
+        gateBox.classList.toggle('is-strip', strip && !rows);
+        gateBox.classList.toggle('is-rows', rows);
         gateBox.innerHTML = !world || low ? '' : NEAR_TITLES.map((text, outward) => {
             const all = world.near.filter(n => n.outward === !!outward);
             if (!all.length) return '';
@@ -1016,7 +1183,7 @@
             while (n > 1 && !fits(n)) n--;
             const list = all.slice(0, n);
             if (!strip) list.sort((a, b) => height(a) - height(b)); // the lines cross less
-            return `<div class="sm-gate-side ${outward ? 'is-found' : 'is-finder'}"><p>${text}</p>${list.map(near => `
+            return `<div class="sm-gate-side ${outward ? 'is-found' : 'is-finder'}"><p>${rows ? `<span aria-hidden="true">${ROW_TITLES[outward]}</span><span class="sm-only-read">${text}</span>` : text}</p>${list.map(near => `
                 <button type="button" data-star="${near.star}" data-near="${near.id}">${nearDot(near)}<span>${esc(map.stars[near.star].name)}</span></button>`).join('')}
                 ${all.length > list.length ? `<button type="button" class="sm-gate-more" data-more="${outward}">${all.length - list.length} more</button>` : ''}</div>`;
         }).join('');
@@ -1034,7 +1201,7 @@
 
     function lightGate(button) {
         hoverNear = button && !chain ? Number(button.dataset.near) : -1;
-        caption.hidden = !button;
+        caption.hidden = !button || stacked.matches; // there a tap shows it, and the list has the words
         if (!button) return;
         const near = world.near[button.dataset.near];
         caption.innerHTML = `<b>${esc(map.stars[near.star].name)}</b><span>${nearSay(near, true)}</span>`;
@@ -1043,11 +1210,11 @@
     gateBox.addEventListener('pointerleave', () => lightGate(null));
     gateBox.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) lightGate(e.target.closest('[data-near]')); });
     gateBox.addEventListener('focusout', () => lightGate(null));
-    gateBox.addEventListener('scroll', placeGates, { passive: true });
+    gateBox.addEventListener('scroll', placeGates, { passive: true, capture: true }); // also of a row in it
     gateBox.addEventListener('wheel', e => {
         e.preventDefault();
         if (gateStrip()) {
-            gateBox.scrollLeft += e.deltaX || e.deltaY;
+            (stacked.matches ? e.target.closest('.sm-gate-side') || gateBox : gateBox).scrollLeft += e.deltaX || e.deltaY;
             lightGate(null); // another one is under the mouse now
         } else zoom(wheelZoom(e));
     }, { passive: false });
@@ -1055,7 +1222,9 @@
     gateBox.addEventListener('click', e => {
         const button = e.target.closest('button');
         if (!button) return;
-        if (button.dataset.star !== undefined) goToStar(Number(button.dataset.star));
+        const near = Number(button.dataset.near);
+        if (button.dataset.star !== undefined && stacked.matches && near !== nearOpen) showNear(near); // first how they're linked
+        else if (button.dataset.star !== undefined) goToStar(Number(button.dataset.star));
         else {
             if (picked >= 0) unpick();
             showAllNear(side.querySelector(`[data-more="${button.dataset.more}"]`));
@@ -1112,12 +1281,13 @@
     function renderSide() {
         const hadFocus = side.contains(document.activeElement) || (!world && [gateBox, trailBox].some(box => box.contains(document.activeElement)));
         $('sm-back').hidden = open < 0;
-        side.innerHTML = open < 0 ? mapHtml() : !world ? `${title('h1', map.stars[open].name)}<p role="status">Loading its cards…</p>` : picked < 0 ? starHtml() : cardHtml();
+        side.innerHTML = open < 0 ? mapHtml() : !world ? `${title('h1', map.stars[open].name)}<p role="status">Loading its cards…</p>` : nearOpen >= 0 ? linkHtml() : picked < 0 ? starHtml() : cardHtml();
         document.title = `${open < 0 ? 'Search Map: Which Yu-Gi-Oh! Cards Find Each Other' : `${picked < 0 ? map.stars[open].name : world.nodes[picked].card.name} | Search map`} | Archetype Nexus`;
         if (chain) chain.told = -1;
         if ($('sm-text')) fillText(world.nodes[picked].card);
         side.scrollTop = 0;
-        if (stacked.matches && window.scrollY > stage.offsetTop) window.scrollTo(0, 0);
+        if (stacked.matches && window.scrollY) window.scrollTo(0, 0);
+        settle();
         if (hadFocus) $('sm-title').focus({ preventScroll: true });
     }
 
@@ -1126,7 +1296,7 @@
         const inks = [...new Set(map.stars.map(s => s.attribute))].filter(a => a !== 'DIVINE').sort();
         return `${title('h1', 'Search map')}
             <p>Every star is an archetype. A line means a card of one can find a card of the other in the Deck. Open a star to see its cards, or search for an archetype or card at the top.</p>
-            <p class="sm-note sm-touch">Drag to move the map, pinch or double-tap to zoom. Tap a star to see its name and links.</p>
+            <p class="sm-note sm-touch">Drag to move the map, pinch or double-tap to zoom. Tap a star to see its name and links, then open it.</p>
             <h3>Start with</h3>
             <div class="sm-row">${START.filter(name => map.byName.has(name)).map(name => starButton(map.byName.get(name))).join('')}</div>
             <h3>Linked to the most archetypes</h3>
@@ -1161,13 +1331,36 @@
             <li><button type="button" data-play="${n.id}" style="--w: ${Math.round(first / best[0].first * 100)}%">${esc(n.card.name)}<span>${all > first ? `${first}, then ${all - first} more` : count(first, 'card')}</span></button></li>`).join('');
         return `${title('h1', star.name)}
             ${star.linked ? `<p>${star.linked === star.cards ? `All <b>${star.cards}</b> cards` : `<b>${star.linked}</b> of its ${count(star.cards, 'card')}`} find or are found by each other.${best.length ? ` <b>${esc(best[0].n.card.name)}</b> finds the most.` : ''}</p>` : '<p>None of its cards find another card of the archetype in the Deck.</p>'}
+            ${stacked.matches ? wholeHtml() : ''}
             <div class="sm-go"><a href="${encodeURIComponent(star.page)}">Deck guide</a><a href="Card-Browser.html?archetype=${encodeURIComponent(star.name)}">Card browser</a></div>
             ${world.links.length ? kindsHtml() : ''}
+            ${stacked.matches ? nearHtml(0) + nearHtml(1) : ''}
             ${chains ? `<h3>Play a chain from</h3><ul class="sm-rank">${chains}</ul>` : ''}
-            ${nearHtml(0)}${nearHtml(1)}
+            ${stacked.matches ? '' : nearHtml(0) + nearHtml(1)}
             ${from.length ? `<h3>Cards from elsewhere that find them</h3>${cardButtons(from)}` : ''}
             ${to.length ? `<h3>Cards from elsewhere they find</h3>${cardButtons(to)}` : ''}
             ${linked && !best.length ? '<p class="sm-note">Turn a kind of link back on to see chains.</p>' : ''}`;
+    }
+
+    /** On a small map: whether it shows the best linked cards or all of them. */
+    function wholeHtml() {
+        const best = bestCards().length, all = world.nodes.length;
+        return best >= all ? '' : `<div class="sm-whole" role="group" aria-label="Cards on the map">
+            <button type="button" data-whole="" aria-pressed="${!whole}">${world.core.length ? (world.core.length > best ? `Best ${best} cards` : `${best} linked cards`) : count(best, 'card')}</button><button type="button" data-whole="1" aria-pressed="${whole}">All ${all} cards</button></div>`;
+    }
+
+    /** How this archetype and another one are linked. */
+    function linkHtml() {
+        const near = world.near[nearOpen], here = map.stars[open].name, there = map.stars[near.star].name;
+        const [finds, isFound] = near.outward ? [here, there] : [there, here];
+        const other = world.near.find(n => n.star === near.star && n.outward !== near.outward);
+        return `<button type="button" class="sm-up" data-up>Back to ${esc(here)}</button>
+            ${title('h1', `${finds} finds ${isFound}`)}
+            <p>${nearSay(near, true)}.</p>
+            <button type="button" class="sm-play" data-star="${near.star}">Open ${esc(there)}</button>
+            ${near.from.length ? `<h3>${esc(finds)} cards that find</h3>${cardButtons(near.from)}` : ''}
+            ${near.to.length ? `<h3>${esc(isFound)} cards they find</h3>${cardButtons(near.to)}` : ''}
+            ${other ? `<h3>The other way round</h3><div class="sm-row"><button type="button" class="sm-pill" data-link="${other.id}">${esc(isFound)} finds ${esc(finds)}</button></div>` : ''}`;
     }
 
     /** The linked archetypes in one direction: the strongest links, the rest behind a button. */
@@ -1207,7 +1400,10 @@
         });
         const by = [...new Set(n.into.filter(l => shown[l.kind]).map(l => l.from))];
         const home = card.home && map.byName.get(card.home);
-        return `<button type="button" class="sm-up" data-up>Back to ${esc(map.stars[open].name)}</button>
+        const at = walk.indexOf(picked);
+        const arrow = (way, name) => `<button type="button" data-step="${way}" aria-label="${name}"></button>`;
+        return `<div class="sm-steps"><button type="button" class="sm-up" data-up>Back to ${esc(map.stars[open].name)}</button>
+            ${at < 0 || walk.length < 2 ? '' : `<span class="sm-walk">${arrow(-1, 'Previous card')}<span>${at + 1} of ${walk.length}</span>${arrow(1, 'Next card')}</span>`}</div>
             <div class="sm-card">
                 <img src="${IMAGE_BASE}/${card.id}.png" alt="" width="92" height="134">
                 <div>${title('h1', card.name)}
@@ -1255,8 +1451,16 @@
     side.addEventListener('click', e => {
         const button = e.target.closest('button');
         if (!button) return;
-        const { star, card, kind, play: from, up, more } = button.dataset;
-        if (star !== undefined) goToStar(Number(star));
+        const { star, card, kind, play: from, up, more, step, link, whole: all } = button.dataset;
+        if (step !== undefined) {
+            pick(walk[(walk.indexOf(picked) + Number(step) + walk.length) % walk.length], true);
+            side.querySelector(`[data-step="${step}"]`).focus({ preventScroll: true });
+        } else if (link !== undefined) showNear(Number(link));
+        else if (all !== undefined) {
+            whole = !!all;
+            renderSide();
+            side.querySelector(`[data-whole="${all}"]`).focus({ preventScroll: true });
+        } else if (star !== undefined) goToStar(Number(star));
         else if (more !== undefined) showAllNear(button);
         else if (from !== undefined) play(Number(from));
         else if (card !== undefined) pick(Number(card));
@@ -1426,7 +1630,6 @@
     const hands = new Map();    // pointers that are down, and where
     let travelled = 0;          // how far they moved: a click hardly does
     let touched = false;        // the map was last used with a finger or pen, not a mouse
-    let spent = false;          // these fingers zoomed out of a constellation, and do nothing more until they're lifted
     let tapped = null;          // the last tap: { when, x, y }
 
     function zoom(by) {
@@ -1440,6 +1643,10 @@
             return;
         }
         cam.d = Math.max(starDistance() * 0.35, cam.d * by);
+        if (stacked.matches) { // it's easily too far there, and the button leaves too
+            cam.d = Math.min(cam.d, starDistance() * 1.15);
+            return;
+        }
         if (cam.d > starDistance() * 2.1) goToMap(); // far enough out to leave
     }
 
@@ -1517,10 +1724,7 @@
         if (!map) return;
         canvas.setPointerCapture(e.pointerId);
         touched = e.pointerType !== 'mouse';
-        if (!hands.size) {
-            travelled = 0;
-            spent = false;
-        }
+        if (!hands.size) travelled = 0;
         hands.set(e.pointerId, pointOf(e));
         canvas.classList.add('is-grab');
         tip.hidden = true;
@@ -1532,7 +1736,7 @@
             if (hands.size > 1) {
                 travelled = 99;
                 hands.set(e.pointerId, at);
-                if (hands.size > 2 || spent || diving()) return;
+                if (hands.size > 2 || diving()) return;
                 const other = [...hands].find(([id]) => id !== e.pointerId)[1];
                 const middleOf = p => ({ x: (p.x + other.x) / 2, y: (p.y + other.y) / 2 });
                 const before = Math.hypot(was.x - other.x, was.y - other.y), after = Math.hypot(at.x - other.x, at.y - other.y);
@@ -1547,9 +1751,9 @@
             const dx = at.x - was.x, dy = at.y - was.y;
             travelled += Math.abs(dx) + Math.abs(dy);
             if (touched) {
-                if (travelled > SLIP && !spent && !diving()) {
+                if (travelled > SLIP && !diving()) {
                     flight = null;
-                    if (open < 0) slide(dx, dy);
+                    if (open < 0 || inRows()) slide(dx, dy);
                     else turn(dx, dy);
                 }
             } else if (travelled > 5) {
@@ -1589,7 +1793,7 @@
         } else if (i >= 0) {
             if (picked === i && !chain && !world.nodes[i].card.forbidden && reach(i).steps) play(i); // a second click plays its chain
             else pick(i);
-        } else if (picked >= 0) unpick();
+        } else if (picked >= 0 || nearOpen >= 0) unpick();
     }
     canvas.addEventListener('pointerup', lift);
     canvas.addEventListener('pointercancel', lift);
@@ -1679,11 +1883,13 @@
     $('sm-out').addEventListener('click', () => { if (map) zoom(1.35); });
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape' || !map || e.target.id === 'sm-find') return;
-        if (picked >= 0) unpick();
+        if (picked >= 0 || nearOpen >= 0) unpick();
         else if (open >= 0) goToMap();
         else if (peek >= 0) showPeek(-1);
         else if (astray()) showMap();
     });
+    $('sm-centre').addEventListener('click', () => { if (world) flyTo({ ...overview(), ...middle(), yaw: 0, pitch: 0.06 }, 450); });
+    $('sm-cookies').addEventListener('click', () => { if (window.silktideCookieBannerManager) window.silktideCookieBannerManager.showPreferences(); });
     $('sm-peek-open').addEventListener('click', () => { if (peek >= 0) goToStar(peek); });
 
     // ---------- The grip under the map, up to 900px ----------
@@ -1769,7 +1975,7 @@
         canvas.width = W * dpr;
         canvas.height = H * dpr;
         focal = Math.min(W, H) * 1.15;
-        low = stacked.matches && H < window.innerHeight * 0.4;
+        low = stacked.matches && (H < window.innerHeight * 0.4 || H < 260);
         if (!map) return;
         // What's in the middle stays there, as near as it was; only the other arrangement of the cards starts from its overview
         const to = flight ? flight.to : cam, all = overview();
@@ -1778,6 +1984,7 @@
         if (open >= 0) Object.assign(to, middle());
         renderGates();
         fitTrail();
+        settle(true);
         if (lastFrame) paint(lastFrame); // a new size empties the canvas, and the next frame is too late for this picture
     }
     measure(); // the distances below need the stage's size, and the observer can come later than the data
