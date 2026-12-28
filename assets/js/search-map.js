@@ -10,15 +10,17 @@
  * The data comes from scripts/build-search-links.js, in assets/data/search-links/:
  *   map.json                 stars: [name, slug, page, attribute, cards, linked cards, x, y, z], the map's radius is 1000;
  *                            also: other names for a star; arcs: [from star, to star, weight]
- *   archetypes/<slug>.json   own, finders: how many of the cards are the archetype's own, then how many from elsewhere
- *                            find them; the rest are cards from elsewhere they find.
+ *   archetypes/<slug>.json   own, finders, found: how many of the cards are the archetype's own, then how many from
+ *                            elsewhere find them, then how many from elsewhere they find. The rest only show at an
+ *                            earlier moment, or where they link another archetype.
+ *                            past: the cards from elsewhere for earlier moments, those that find and those that are
+ *                            found, best first: the first ones that are out by then count.
  *                            cards: [passcode, name, kind, "FIRE Level 1 Pyro", tops, archetype if from elsewhere,
- *                            Forbidden in the TCG]; says: sentences from the card texts;
- *                            links: [from card, to card, kind of link, sentence];
+ *                            Forbidden in the TCG, month of release as year * 12 + the month from 0, or 0]; says: sentences from the card texts;
+ *                            links: [from card, to card, kind of link, sentence]; more: those of the other cards;
  *                            notes: [from card, sentence, why it finds a card with another name];
  *                            near: linked archetypes, strongest first: [archetype, 1 if this one finds cards of it or 0
- *                            if it finds cards of this one, best card that links them, how many cards are found, how many
- *                            more cards link them, then the places in "cards" of those that find and those found]
+ *                            if it finds cards of this one, [[card that finds, [cards it finds]], ...] best first]
  *   time.json                loaded when someone opens the time slider. Months count from "first" (a year * 12 + the
  *                            month, from 0); the last of "ends" is the map as it is now. ends: the end of every year;
  *                            arcs: per arc of map.json the month it came; stars: per star [the month it came, the months
@@ -62,6 +64,8 @@
     const LIGHT_FRAMES = [0, 4];
 
     const OWN = 0, FINDER = 1, FOUND = 2;   // a card's part in a constellation
+    const EXTRA = 3;                        // not in it: only shows where it links another archetype
+    const MAX_FINDERS = 7, MAX_FOUND = 5;   // build-search-links.js has the same numbers
     const LOCAL = 1.5;                      // size of an opened constellation in the big map
     const STEP_MS = 1000;                   // one step of a chain
     const ROW = 26;                         // the most cards without a link in one row
@@ -112,6 +116,7 @@
     let zooming = null;         // the zoom in the middle of the axes: { way, held, left: what a short press still has to do }
     let lastFrame = 0;
     let open = -1;              // the opened star
+    let worldData = null;       // the file it's from
     let world = null;           // its cards and links, once loaded
     let picked = -1;            // the chosen card (an index in world.nodes)
     let chain = null;           // the chain being played
@@ -220,7 +225,7 @@
     const gateStrip = () => stacked.matches || narrow() || tall() || H < 420; // too little room at the sides
     /** The room the linked archetypes take from the opened constellation, in pixels. */
     function gateRoom() {
-        const { finders, found } = map.stars[open], strip = gateStrip(), rows = stacked.matches;
+        const { finders, found } = map.stars[open].then, strip = gateStrip(), rows = stacked.matches;
         return {
             left: !strip && finders ? GATES_W : 0,
             right: !strip && found ? GATES_W : 0,
@@ -258,21 +263,46 @@
 
     // ---------- One archetype's constellation ----------
 
+    /** Which part each card of the file has at the time slider's moment; the ones that aren't out yet have none. */
+    function partsOf(data) {
+        const rows = [...data.links, ...data.more], { own, finders, found } = data;
+        if (!past()) return data.cards.map((_, i) => (i < own ? OWN : i < own + finders ? FINDER : i < own + finders + found ? FOUND : EXTRA));
+        const era = time.first + time.goal;
+        const parts = data.cards.map((card, i) => (!card[7] || card[7] > era ? -1 : i < own ? OWN : EXTRA));
+        // A link's one end is always a card of the archetype
+        const linked = end => new Set(rows.filter(l => parts[l[0]] >= 0 && parts[l[1]] >= 0 && l[1 - end] < own).map(l => l[end]));
+        const finds = linked(0), isFound = linked(1);
+        data.past[0].filter(i => finds.has(i)).slice(0, MAX_FINDERS).forEach(i => { parts[i] = FINDER; });
+        data.past[1].filter(i => isFound.has(i) && parts[i] === EXTRA).slice(0, MAX_FOUND).forEach(i => { parts[i] = FOUND; });
+        return parts;
+    }
+
     function buildWorld(star, data) {
-        const cards = data.cards.map(([id, name, kind, line, tops, home, forbidden]) => ({ id, name, kind, line, tops, home, forbidden: !!forbidden }));
-        const nodes = cards.map((card, i) => ({
-            id: i, card, part: i < data.own ? OWN : i < data.own + data.finders ? FINDER : FOUND,
-            out: [], into: [], x: 0, y: 0, z: 0, at: null, box: null
-        }));
-        const links = data.links.map(([from, to, kind, say], n) => ({ from, to, kind, say, bend: ((n * 37) % 11 - 5) / 26, phase: (n * 0.6180339) % 1, via: null }));
+        const parts = partsOf(data), place = new Map();
+        parts.forEach((part, i) => { if (part >= 0) place.set(i, place.size); });
+        const nodes = [...place].map(([i, id]) => {
+            const [passcode, name, kind, line, tops, home, forbidden] = data.cards[i];
+            return {
+                id, card: { id: passcode, name, kind, line, tops, home, forbidden: !!forbidden && !past() }, part: parts[i],
+                out: [], into: [], x: 0, y: 0, z: 0, at: null, box: null
+            };
+        });
+        const cast = nodes.filter(n => n.part !== EXTRA);
+        const links = [...data.links, ...data.more].filter(([from, to]) => place.has(from) && place.has(to)).map(([from, to, kind, say], n) => {
+            const a = nodes[place.get(from)], b = nodes[place.get(to)];
+            // "aside": not one of the constellation's own lines
+            const aside = !((a.part === OWN || a.part === FINDER) && (b.part === OWN || b.part === FOUND));
+            return { from: a.id, to: b.id, kind, say, aside, bend: ((n * 37) % 11 - 5) / 26, phase: (n * 0.6180339) % 1, via: null };
+        });
         links.forEach(l => {
-            nodes[l.from].out.push(l);
-            nodes[l.to].into.push(l);
+            const a = nodes[l.from], b = nodes[l.to];
+            if (!l.aside || a.part === EXTRA) a.out.push(l);
+            if (!l.aside || b.part === EXTRA) b.into.push(l);
         });
         const own = nodes.filter(n => n.part === OWN);
         const core = own.filter(n => n.out.length || n.into.length);
         const loose = own.filter(n => !n.out.length && !n.into.length);
-        const size = clamp(1.22 / Math.sqrt(nodes.length - Math.max(0, loose.length - ROW) + 3), core.length > CROWD ? 0.125 : 0.15, 0.36);
+        const size = clamp(1.22 / Math.sqrt(cast.length - Math.max(0, loose.length - ROW) + 3), core.length > CROWD ? 0.125 : 0.15, 0.36);
         nodes.forEach(n => { n.size = size * (n.part !== OWN ? 0.82 : n.out.length || n.into.length ? 1 : 0.6); });
 
         // Cards from elsewhere stand in a column on either side, unlinked cards in rows along the bottom
@@ -295,12 +325,21 @@
             n.z = 0.7;
         });
 
-        const near = data.near.filter(([name]) => map.byName.has(name)).map(([name, outward, card, found, more = 0, from = [], to = []], id) => {
-            const theirs = outward ? to : from, ours = outward ? from : to;
-            return { id, star: map.byName.get(name), outward: !!outward, card, found, more, from, to, ends: theirs.length ? theirs : ours };
+        const near = [];
+        data.near.forEach(([name, outward, rows]) => {
+            const other = map.byName.get(name);
+            if (other === undefined || (past() && map.stars[other].born > time.goal)) return;
+            const via = rows.filter(([i]) => place.has(i)).map(([i, found]) => [place.get(i), found.filter(t => place.has(t)).map(t => place.get(t))]).filter(([, found]) => found.length);
+            if (!via.length) return;
+            const from = via.map(([i]) => i), to = [...new Set(via.flatMap(([, found]) => found))];
+            const theirs = outward ? to : from, inCast = list => list.filter(i => nodes[i].part !== EXTRA);
+            near.push({
+                id: near.length, star: other, outward: !!outward, card: nodes[from[0]].card.name, found: to.length, more: from.length - 1, from, to, theirs,
+                ends: inCast(theirs).length ? inCast(theirs) : inCast(outward ? from : to)
+            });
         });
-        const notes = new Map((data.notes || []).map(([from, say, note]) => [`${from} ${say}`, note]));
-        return { star, nodes, links, core, near, says: data.says, notes };
+        const notes = new Map((data.notes || []).filter(([from]) => place.has(from)).map(([from, say, note]) => [`${place.get(from)} ${say}`, note]));
+        return { star, nodes, cast, links, core, near, says: data.says, notes };
     }
 
     /** Places the archetype's own cards: those that find others drift to one side, what they find to the other. */
@@ -373,7 +412,8 @@
 
     /** The archetype's cards with the most links. */
     function bestCards() {
-        const own = world.core.length ? world.core : world.nodes.filter(n => n.part === OWN);
+        const all = world.nodes.filter(n => n.part === OWN);
+        const own = world.core.length && all.length > BEST ? world.core : all;
         return [...own].sort(byDegree).slice(0, BEST);
     }
     /** The rows, from what finds to what's found: { ids, more: how many are left out }. */
@@ -439,9 +479,10 @@
     /** Where a card is now: on a small map it glides to its place, or fades. */
     function glide(n, wide, part) {
         const [x, y, z] = placeOf(n, wide), size = n.size * Math.sqrt(wide) * LOCAL * (narrow() ? 1.3 : 1);
-        if (!stacked.matches) return { x, y, z, w: size, show: 1 };
+        const extra = n.part === EXTRA;
+        if (!stacked.matches) return { x, y, z, w: size, show: extra ? 0 : 1 };
         const [sx, sy, sz] = map.stars[open].at;
-        const to = !inRows() ? { x, y, z, w: size, show: 1 } : n.slot ? { x: sx + n.slot.x, y: sy + n.slot.y, z: sz, w: n.slot.w, show: 1 } : null;
+        const to = !inRows() ? (extra ? null : { x, y, z, w: size, show: 1 }) : n.slot ? { x: sx + n.slot.x, y: sy + n.slot.y, z: sz, w: n.slot.w, show: 1 } : null;
         if (!n.now || (to && n.now.show < 0.03)) n.now = { ...(to || { x, y, z, w: size }), show: n.now || !to ? 0 : 1 };
         if (!to) n.now.show *= 1 - part;
         else Object.keys(to).forEach(key => { n.now[key] += (to[key] - n.now[key]) * part; });
@@ -557,8 +598,9 @@
         renderTrail();
         getJson(`archetypes/${star.slug}.json`).then(data => {
             if (open !== i || world) return; // moved on in the meantime
+            worldData = data;
             world = buildWorld(i, data);
-            const best = [...world.nodes].sort((a, b) => b.out.length + b.into.length - a.out.length - a.into.length).map(n => n.card);
+            const best = [...world.cast].sort((a, b) => b.out.length + b.into.length - a.out.length - a.into.length).map(n => n.card);
             wantImages(best);
             pickPasscode(passcode);
             renderGates();
@@ -569,6 +611,10 @@
 
     function pickPasscode(passcode) {
         const node = world.nodes.find(n => n.card.id === passcode);
+        if (!node && past() && worldData.cards.some(([id]) => id === passcode)) { // it came later
+            toNow(passcode);
+            return;
+        }
         picked = -1;
         nearOpen = -1;
         chain = null;
@@ -584,6 +630,17 @@
         walk = from ? [...new Set([...ends(from, 'into'), ...ends(from, 'out')])] : bestCards().map(n => n.id);
         if (!walk.includes(i)) walk = bestCards().map(n => n.id);
     }
+    /** Leaves the time slider's moment, in an opened archetype. */
+    function toNow(passcode) {
+        setTime(time.last);
+        holdTime();
+        world = buildWorld(open, worldData);
+        wantImages([...world.cast].sort(byDegree).map(n => n.card));
+        pickPasscode(passcode);
+        renderGates();
+        if (!stacked.matches) flyTo({ ...overview(), ...middle(), yaw: 0, pitch: 0.06 }, 450);
+    }
+
     function pick(i, walking) {
         if (!walking && i !== picked) setWalk(i);
         nearOpen = -1;
@@ -820,6 +877,7 @@
         let j = ends.findIndex(end => end >= at);
         if (j < 0) j = ends.length - 1;
         const t = j ? (at - ends[j - 1]) / (ends[j] - ends[j - 1]) : 1;
+        const home = open >= 0 ? [...map.stars[open].at] : null;
         map.stars.forEach(s => {
             const skip = ends.length - s.places.length;
             const a = s.places[Math.max(0, j - 1 - skip)], b = s.places[Math.max(0, j - skip)];
@@ -828,7 +886,11 @@
         const radius = Math.max(120, (radii[j - 1] || radii[j]) * (1 - t) + radii[j] * t);
         const scale = (radius / radii[radii.length - 1]) ** 0.65, by = scale / time.scale;
         time.scale = scale;
-        if (open >= 0) return;
+        if (home) { // the camera stays with the archetype it's in
+            const { at: now } = map.stars[open];
+            [cam, ...(flight ? [flight.from, flight.to] : [])].forEach(c => ['x', 'y', 'z'].forEach((axis, k) => { c[axis] += now[k] - home[k]; }));
+            return;
+        }
         cam.d *= by;
         if (flight) {
             flight.to.d *= by;
@@ -1329,7 +1391,7 @@
         let ends = !strong ? near.ends.slice(0, 1) : eye >= 0 ? near.ends.filter(joins) : near.ends;
         if (inRows()) { // of the cards that show; the nearest row is theirs, if it's there
             const seen = list => list.filter(i => nodes[i].slot);
-            ends = (seen(near.ends).length ? seen(near.ends) : seen([...near.from, ...near.to])).slice(0, strong ? 8 : 1);
+            ends = (seen(near.theirs).length ? seen(near.theirs) : seen([...near.from, ...near.to])).slice(0, strong ? 8 : 1);
         }
         const { ink } = map.stars[near.star];
         cx.strokeStyle = ink;
@@ -1354,6 +1416,7 @@
         const from = world.nodes[l.from], to = world.nodes[l.to];
         const a = from.at, b = to.at;
         if (!a || !b || !shown[l.kind]) return;
+        if (l.aside && !near && !(chain ? chain.used.has(l) : from.part === EXTRA && l.from === eye || to.part === EXTRA && l.to === eye)) return;
         bloom *= Math.min(from.clear, to.clear);
         const outside = from.part !== OWN || to.part !== OWN;
         const c = { x: (a.x + b.x) / 2 - (b.y - a.y) * l.bend, y: (a.y + b.y) / 2 + (b.x - a.x) * l.bend };
@@ -1623,22 +1686,23 @@
     }
 
     function kindsHtml() {
-        const counts = KINDS.map((_, k) => world.links.filter(l => l.kind === k).length);
+        const counts = KINDS.map((_, k) => world.links.filter(l => l.kind === k && !l.aside).length);
         return `<div class="sm-kinds" role="group" aria-label="Kinds of links to show">${KINDS.map((k, i) => (counts[i] ? `
             <button type="button" class="sm-kind" data-kind="${i}" aria-pressed="${shown[i]}" style="--ink: ${k.ink}"><i></i>${k.name}<span>${counts[i]}</span></button>` : '')).join('')}</div>`;
     }
 
     function starHtml() {
-        const star = map.stars[open];
+        const star = { ...map.stars[open], ...map.stars[open].then };
         const best = finders();
         const linked = world.core.length;
         const ids = part => world.nodes.filter(n => n.part === part).map(n => n.id);
         const from = ids(FINDER), to = ids(FOUND);
         const chains = best.slice(0, 7).map(({ n, first, all }) => `
             <li><button type="button" data-play="${n.id}" style="--w: ${Math.round(first / best[0].first * 100)}%">${esc(n.card.name)}<span>${all > first ? `${first}, then ${all - first} more` : count(first, 'card')}</span></button></li>`).join('');
+        const format = formatNow();
         return `${title('h1', star.name)}
+            ${past() ? `<div class="sm-era"><p><b>${format ? `${format.name}, ` : ''}${monthName(time.goal)}</b>Only cards released by then, with today’s texts and without banlists.</p><button type="button" data-now>Show all cards up to now</button></div>` : ''}
             ${star.linked ? `<p>${star.linked === star.cards ? `All <b>${star.cards}</b> cards` : `<b>${star.linked}</b> of its ${count(star.cards, 'card')}`} find or are found by each other.${best.length ? ` <b>${esc(best[0].n.card.name)}</b> finds the most.` : ''}</p>` : '<p>None of its cards find another card of the archetype in the Deck.</p>'}
-            ${past() ? `<p class="sm-note">The map stands at ${monthName(time.goal)}, but this shows all its cards up to now.</p>` : ''}
             ${stacked.matches ? wholeHtml() : ''}
             <div class="sm-go"><a href="${encodeURIComponent(star.page)}">Deck guide</a><a href="Card-Browser.html?archetype=${encodeURIComponent(star.name)}">Card browser</a></div>
             ${world.links.length ? kindsHtml() : ''}
@@ -1652,9 +1716,9 @@
 
     /** On a small map: whether it shows the best linked cards or all of them. */
     function wholeHtml() {
-        const best = bestCards().length, all = world.nodes.length;
+        const best = bestCards().length, all = world.cast.length;
         return best >= all ? '' : `<div class="sm-whole" role="group" aria-label="Cards on the map">
-            <button type="button" data-whole="" aria-pressed="${!whole}">${world.core.length ? (world.core.length > best ? `Best ${best} cards` : `${best} linked cards`) : count(best, 'card')}</button><button type="button" data-whole="1" aria-pressed="${whole}">All ${all} cards</button></div>`;
+            <button type="button" data-whole="" aria-pressed="${!whole}">${world.core.length > best ? `Best ${best} cards` : world.core.length === best ? `${best} linked cards` : `Its ${count(best, 'card')}`}</button><button type="button" data-whole="1" aria-pressed="${whole}">All ${all} cards</button></div>`;
     }
 
     /** How this archetype and another one are linked. */
@@ -1662,7 +1726,7 @@
         const near = world.near[nearOpen], here = map.stars[open].name, there = map.stars[near.star].name;
         const [finds, isFound] = near.outward ? [here, there] : [there, here];
         const other = world.near.find(n => n.star === near.star && n.outward !== near.outward);
-        return `<button type="button" class="sm-up" data-up>Back to ${esc(here)}</button>
+        return `<button type="button" class="sm-up" data-up>Back to ${esc(here)}${past() ? `, ${monthName(time.goal)}` : ''}</button>
             ${title('h1', `${finds} finds ${isFound}`)}
             <p>${nearSay(near, true)}.</p>
             <button type="button" class="sm-play" data-star="${near.star}">Open ${esc(there)}</button>
@@ -1710,7 +1774,7 @@
         const home = card.home && map.byName.get(card.home);
         const at = walk.indexOf(picked);
         const arrow = (way, name) => `<button type="button" data-step="${way}" aria-label="${name}"></button>`;
-        return `<div class="sm-steps"><button type="button" class="sm-up" data-up>Back to ${esc(map.stars[open].name)}</button>
+        return `<div class="sm-steps"><button type="button" class="sm-up" data-up>Back to ${esc(map.stars[open].name)}${past() ? `, ${monthName(time.goal)}` : ''}</button>
             ${at < 0 || walk.length < 2 ? '' : `<span class="sm-walk">${arrow(-1, 'Previous card')}<span>${at + 1} of ${walk.length}</span>${arrow(1, 'Next card')}</span>`}</div>
             <div class="sm-card">
                 <img src="${IMAGE_BASE}/${card.id}.png" alt="" width="92" height="134">
@@ -1759,8 +1823,9 @@
     side.addEventListener('click', e => {
         const button = e.target.closest('button');
         if (!button) return;
-        const { star, card, kind, play: from, up, more, step, link, whole: all } = button.dataset;
-        if (step !== undefined) {
+        const { star, card, kind, play: from, up, more, step, link, whole: all, now } = button.dataset;
+        if (now !== undefined) toNow();
+        else if (step !== undefined) {
             pick(walk[(walk.indexOf(picked) + Number(step) + walk.length) % walk.length], true);
             side.querySelector(`[data-step="${step}"]`).focus({ preventScroll: true });
         } else if (link !== undefined) showNear(Number(link));
@@ -1822,8 +1887,8 @@
             return;
         }
         const rank = ranker(typed);
-        const here = !world ? [] : bestNames(world.nodes.map(node => ({ card: node.card, node: node.id, keys: [plain(node.card.name)] })), rank, HITS.here);
-        const isHere = new Set(world ? world.nodes.map(n => n.card.id) : []);
+        const here = !world ? [] : bestNames(world.cast.map(node => ({ card: node.card, node: node.id, keys: [plain(node.card.name)] })), rank, HITS.here);
+        const isHere = new Set(world ? world.cast.map(n => n.card.id) : []);
         let groups = [
             // What's on the screen comes first when it fits about as well
             { title: 'Cards on this map', list: here, fit: here.length ? here[0].fit - 1.5 : 9 },

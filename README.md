@@ -65,7 +65,7 @@ Every archetype features an individual deep-dive page detailing:
 
 ### 🔎 All Cards
 - **All Cards** (`pages/All-Cards.html`): Every TCG and OCG card, searchable by name, card text or what it does (hand trap, starter, negate and 29 more), with its banlist status, Genesys points and the decks that play it. The homepage search, the archetype card browser and the card pop-ups on deck pages lead there.
-- **Search Map** (`pages/Search-Map.html`): A 3D star map of which cards find each other in the Deck. Every star is an archetype; open one to see its cards, joined by the searches between them, and play the chain a card can start. On small screens an opened archetype shows its best linked cards in rows, with the archetypes that find them above and those they find below. A time slider shows how the map grew, by month of TCG release, with iconic formats from GOAT to TOSS marked. The same links are listed on the All cards page.
+- **Search Map** (`pages/Search-Map.html`): A 3D star map of which cards find each other in the Deck. Every star is an archetype; open one to see its cards, joined by the searches between them, and play the chain a card can start. On small screens an opened archetype shows its best linked cards in rows, with the archetypes that find them above and those they find below. A time slider shows how the map grew, by month of TCG release, with iconic formats from GOAT to TOSS marked; an archetype opened at an earlier month only shows the cards released by then. The same links are listed on the All cards page.
 
 ### ⚖️ Banlist & Genesys Format Tracker
 - Real-time updates for official TCG and OCG Forbidden & Limited card lists.

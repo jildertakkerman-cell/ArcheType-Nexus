@@ -14,7 +14,8 @@
 // 3. Writes to assets/data/search-links/:
 //      map.json                       every archetype with a deck page: its place in the map (scripts/lib/search-layout.js),
 //                                     and the links between them
-//      archetypes/<archetype>.json    its cards, the cards from elsewhere they're linked with, and every link
+//      archetypes/<archetype>.json    its cards, the cards from elsewhere they're linked with, and every link; also
+//                                     those that mattered earlier, and the ones that link other archetypes
 //      time.json                      how the map grew, for its time slider: when every archetype and link came, by
 //                                     the month its cards were released in the TCG, and where the stars stood each year
 //      find.json                      the cards on the map with their archetype, most played first, for the map's search
@@ -89,8 +90,8 @@ function readStars(index, cards, linksOf) {
  * Months are counted from the first release on, up to the last month with a new card, which is the map as it is now.
  * A card that isn't out in the TCG comes in that last month: it is on today's map.
  */
+const monthOf = c => (c.tcg ? Math.floor(c.tcg / 10000) * 12 + Math.floor(c.tcg / 100) % 100 - 1 : 0);
 function calendar(cards) {
-    const monthOf = c => Math.floor(c.tcg / 10000) * 12 + Math.floor(c.tcg / 100) % 100 - 1;
     const out = cards.filter(c => c.tcg).map(monthOf);
     const first = out.reduce((a, b) => Math.min(a, b)), last = out.reduce((a, b) => Math.max(a, b)) - first;
     return { first, last, month: c => (c.tcg ? monthOf(c) - first : last) };
@@ -122,6 +123,31 @@ function through(stars, arcs, cards, decks, today, linksIn) {
             return [born[i], inOrder(s.cards.map(month)), inOrder([...linked.values()]), past.filter(at => at[i]).flatMap(at => at[i])];
         })
     };
+}
+
+/**
+ * The cards from elsewhere that an archetype's map had at any moment: { finders, found }, best first. Both lists come
+ * best first, [card, its links with the archetype]; at every moment the first MAX_FINDERS and MAX_FOUND count that are
+ * out by then and linked with a card that is. search-map.js picks them from these in the same way.
+ */
+function everShown(finders, found) {
+    const since = ls => Math.min(...ls.map(l => Math.max(monthOf(l.from) || Infinity, monthOf(l.to) || Infinity)));
+    const dated = list => list.map(([card, ls]) => ({ card, ls, since: since(ls) })).filter(e => e.since < Infinity);
+    const a = dated(finders), b = dated(found), used = { a: new Set(), b: new Set() };
+    const pick = (list, m, most, not) => {
+        const first = [];
+        for (const e of list) {
+            if (first.length === most) break;
+            if (e.since <= m && !not.has(e.card)) first.push(e);
+        }
+        return first;
+    };
+    for (const m of new Set([...a, ...b].map(e => e.since))) {
+        const now = pick(a, m, MAX_FINDERS, new Set());
+        now.forEach(e => used.a.add(e));
+        pick(b, m, MAX_FOUND, new Set(now.map(e => e.card))).forEach(e => used.b.add(e));
+    }
+    return { finders: a.filter(e => used.a.has(e)), found: b.filter(e => used.b.has(e)) };
 }
 
 // ---------- Files ----------
@@ -210,10 +236,11 @@ function main() {
                 for (const b of toStars) {
                     if (related && !(standsFor(from, a) && standsFor(l.to, b))) continue;
                     const key = `${a}>${b}`;
-                    if (!pairs.has(key)) pairs.set(key, { a, b, weight: 0, via: new Map(), events: [] });
+                    if (!pairs.has(key)) pairs.set(key, { a, b, weight: 0, via: new Map(), events: [], links: [] });
                     const pair = pairs.get(key);
                     pair.weight += l.named ? 1 : .25;
                     pair.events.push([month(from, l.to), l.named ? 1 : .25]);
+                    pair.links.push(l);
                     if (!pair.via.has(from)) pair.via.set(from, new Set());
                     pair.via.get(from).add(l.to);
                 }
@@ -260,32 +287,39 @@ function main() {
 
         // From elsewhere: the most played and most precise first, no Forbidden cards
         const finders = new Map(), found = new Map();
-        shown.forEach(c => intoOf(c).forEach(l => { if (!own.has(l.from) && !l.from.forbidden) push(finders, l.from, l); }));
+        shown.forEach(c => intoOf(c).forEach(l => { if (!own.has(l.from)) push(finders, l.from, l); }));
         const finderWorth = ([c, ls]) => c.tops * 3 + Math.min(40, c.decks.length) + (ls[0].named ? 40 : 0) + 6 * ls.length - ls[0].of / 20;
-        const topFinders = [...finders].sort((a, b) => finderWorth(b) - finderWorth(a) || a[0].id - b[0].id).slice(0, MAX_FINDERS);
+        const allFinders = [...finders].sort((a, b) => finderWorth(b) - finderWorth(a) || a[0].id - b[0].id);
+        const topFinders = allFinders.filter(([c]) => !c.forbidden).slice(0, MAX_FINDERS);
         const isFinder = new Set(topFinders.map(f => f[0]));
-        shown.forEach(c => outOf(c).forEach(l => { if (!own.has(l.to) && !l.to.forbidden && !isFinder.has(l.to)) push(found, l.to, l); }));
+        shown.forEach(c => outOf(c).forEach(l => { if (!own.has(l.to)) push(found, l.to, l); }));
         const foundWorth = ([c, ls]) => c.tops * 4 + c.decks.length * .5 + (ls[0].named ? 30 : 0) - ls[0].of / 20;
-        const topFound = [...found].filter(f => foundWorth(f) > 4).sort((a, b) => foundWorth(b) - foundWorth(a) || a[0].id - b[0].id).slice(0, MAX_FOUND);
+        const allFound = [...found].filter(f => foundWorth(f) > 4).sort((a, b) => foundWorth(b) - foundWorth(a) || a[0].id - b[0].id);
+        const topFound = allFound.filter(([c]) => !c.forbidden && !isFinder.has(c)).slice(0, MAX_FOUND);
+        // In earlier years banlists don't count, and other cards were the best
+        const ever = everShown(allFinders, allFound);
+        const mine = arcs.filter(e => e.a === i || e.b === i).sort((x, y) => y.weight - x.weight);
 
         [...topFinders, ...topFound].forEach(([c, ls]) => showIn(c, i, false, ls.length));
-        const list = [...shown, ...isFinder, ...topFound.map(f => f[0])];
+        const list = [...new Set([...shown, ...isFinder, ...topFound.map(f => f[0]), ...ever.finders.map(e => e.card), ...ever.found.map(e => e.card), ...mine.flatMap(e => e.links.flatMap(l => [l.from, l.to]))])];
         const number = new Map(list.map((c, n) => [c, n]));
         const says = [];
         const say = text => { const s = text[0].toUpperCase() + text.slice(1); if (!says.includes(s)) says.push(s); return says.indexOf(s); };
-        const links = [...inside, ...topFinders.flatMap(f => f[1]), ...topFound.flatMap(f => f[1])]
-            .map(l => [number.get(l.from), number.get(l.to), KINDS.indexOf(l.kind), say(l.say)]);
-        const searches = new Map();
+        const row = l => [number.get(l.from), number.get(l.to), KINDS.indexOf(l.kind), say(l.say)];
+        const links = [...inside, ...topFinders.flatMap(f => f[1]), ...topFound.flatMap(f => f[1])].map(row);
+        const listed = new Set(links.map(String));
+        const more = [...ever.finders, ...ever.found].flatMap(e => e.ls).concat(mine.flatMap(e => e.links)).map(row)
+            .filter(r => !listed.has(String(r)) && listed.add(String(r)));
+        const searches = new Map(), others = new Map();
         links.forEach(([from, to, , said]) => push(searches, `${from} ${said}`, list[to]));
-        const notes = [...searches].map(([key, found]) => [...key.split(' ').map(Number), noteOn(says[key.split(' ')[1]], found)]).filter(note => note[2]);
+        more.forEach(([from, to, , said]) => { if (!searches.has(`${from} ${said}`)) push(others, `${from} ${said}`, list[to]); });
+        const notes = [...searches, ...others].map(([key, found]) => [...key.split(' ').map(Number), noteOn(says[key.split(' ')[1]], found)]).filter(note => note[2]);
 
-        // Linked archetypes, the strongest link first: one row per direction, with the best card that links them and
-        // which of the cards above take part
-        const onMap = cards => cards.filter(c => number.has(c)).map(c => number.get(c));
-        const near = arcs.filter(e => e.a === i || e.b === i).sort((x, y) => y.weight - x.weight).map(e => {
+        // Linked archetypes, the strongest link first: one row per direction, with the cards that link them, the best one
+        // first, and what each of those finds
+        const near = mine.map(e => {
             const via = [...e.via].sort(([a, x], [b, y]) => !!a.forbidden - !!b.forbidden || b.tops - a.tops || y.size - x.size || a.id - b.id);
-            const targets = [...new Set(via.flatMap(([, to]) => [...to]))];
-            return [stars[e.a === i ? e.b : e.a].name, e.a === i ? 1 : 0, via[0][0].name, targets.length, via.length - 1, onMap(via.map(v => v[0])), onMap(targets)];
+            return [stars[e.a === i ? e.b : e.a].name, e.a === i ? 1 : 0, via.map(([c, to]) => [number.get(c), [...to].map(t => number.get(t))])];
         });
 
         const count = {};
@@ -293,7 +327,7 @@ function main() {
         star.attribute = (Object.entries(count).sort((x, y) => y[1] - x[1])[0] || ['LIGHT'])[0];
         star.linked = degree.size;
 
-        write(`archetypes/${star.slug}.json`, `{\n"own": ${shown.length},\n"finders": ${isFinder.size},\n"cards": ${lines(list.map(c => [c.id, c.name, c.kind, line(c), c.tops, own.has(c) ? '' : mainStar(c), c.forbidden ? 1 : 0]))},\n"says": ${lines(says)},\n"links": ${lines(links)},\n"notes": ${lines(notes)},\n"near": ${lines(near)}\n}\n`);
+        write(`archetypes/${star.slug}.json`, `{\n"own": ${shown.length},\n"finders": ${isFinder.size},\n"found": ${topFound.length},\n"past": ${JSON.stringify([ever.finders, ever.found].map(es => es.map(e => number.get(e.card))))},\n"cards": ${lines(list.map(c => [c.id, c.name, c.kind, line(c), c.tops, own.has(c) ? '' : mainStar(c), c.forbidden ? 1 : 0, monthOf(c)]))},\n"says": ${lines(says)},\n"links": ${lines(links)},\n"more": ${lines(more)},\n"notes": ${lines(notes)},\n"near": ${lines(near)}\n}\n`);
     });
     write('map.json', `{\n"stars": ${lines(stars.map((s, i) => [s.name, s.slug, s.page, s.attribute, s.cards.length, s.linked, ...places[i]]))},\n"also": ${JSON.stringify(Object.fromEntries(stars.flatMap((s, i) => s.also.map(name => [name, i]))))},\n"arcs": ${lines(arcs.map(e => [e.a, e.b, Math.round(e.weight * 4) / 4]))}\n}\n`);
 
