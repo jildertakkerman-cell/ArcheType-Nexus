@@ -8,12 +8,17 @@
 //
 // A star starts at a place that follows from its Type and its name, not from its number in the list, so a new
 // archetype hardly moves the others.
+//
+// layOutPast() does the same for the years before, for the time slider. It works backwards from today, each year from
+// the places of the year after it, so today's map stays as it is and a star moves no more than it has to.
 'use strict';
 
 const ROUNDS = 500;
 const ALIKE = 4;            // each star is drawn to this many others that are like it
 const LEAST_ALIKE = .45;    // and only when they're at least this much alike, of about 1.6
 const FEW_DECKS = 8;        // a card in more test decks than this is a staple: it doesn't make two decks alike
+const PAST_ROUNDS = 220;    // for one year back, and with less heat
+const PAST_HEAT = .3;
 const RING = 55;            // about where the ring forms
 
 // Round the ring, with Types that often go together side by side. A Type that isn't here starts anywhere.
@@ -61,24 +66,27 @@ function findAlike(stars, traits, cards, decks) {
         .slice(0, ALIKE));
 }
 
+/** Where a star starts: round the ring by its Type, or somewhere in the middle when it's linked. */
+function startOf({ slug }, types, linked) {
+    const sector = TYPES.indexOf(mainOf(types));
+    const turn = (sector < 0 ? fixed(slug) : (sector + fixed(slug)) / TYPES.length) * 2 * Math.PI;
+    const r = linked ? 30 * Math.sqrt(fixed(`${slug} r`)) + 4 : RING + (fixed(`${slug} r`) - .5) * 12;
+    return [Math.cos(turn) * r, (fixed(`${slug} y`) - .5) * 16, Math.sin(turn) * r];
+}
+
 /**
- * Places the stars, [{ name, slug, cards }], given the links between them, [{ a, b, weight }]. Returns [x, y, z] per
- * star, in a ball with a radius of 1000.
+ * Moves the stars, [{ name, slug, cards }], given the links between them, [{ a, b, weight }], from where they are (or
+ * from their start) to where the forces leave them. Returns [x, y, z] per star.
  */
-function layOut(stars, arcs, cards, decks) {
+function simulate(stars, arcs, cards, decks, from, rounds, most) {
     const traits = stars.map(star => ({ types: spread(star.cards, 'type'), attributes: spread(star.cards, 'attribute') }));
     const degree = new Array(stars.length).fill(0);
     arcs.forEach(e => { degree[e.a]++; degree[e.b]++; });
     const alike = findAlike(stars, traits, cards, decks).filter(e => !degree[e.a] || !degree[e.b]);
 
-    const at = stars.map(({ slug }, i) => {
-        const sector = TYPES.indexOf(mainOf(traits[i].types));
-        const turn = (sector < 0 ? fixed(slug) : (sector + fixed(slug)) / TYPES.length) * 2 * Math.PI;
-        const r = degree[i] ? 30 * Math.sqrt(fixed(`${slug} r`)) + 4 : RING + (fixed(`${slug} r`) - .5) * 12;
-        return [Math.cos(turn) * r, (fixed(`${slug} y`) - .5) * 16, Math.sin(turn) * r];
-    });
-    for (let round = 0; round < ROUNDS; round++) {
-        const heat = 3 * (.9 * (1 - round / ROUNDS) + .03);
+    const at = from || stars.map((star, i) => startOf(star, traits[i].types, degree[i]));
+    for (let round = 0; round < rounds; round++) {
+        const heat = 3 * most * (.9 * (1 - round / rounds) + .03);
         const force = at.map(() => [0, 0, 0]);
         const pull = (i, j, d, f) => { for (let k = 0; k < 3; k++) { force[i][k] += d[k] * f; force[j][k] -= d[k] * f; } };
         const between = (i, j) => [at[j][0] - at[i][0], at[j][1] - at[i][1], at[j][2] - at[i][2]];
@@ -115,8 +123,31 @@ function layOut(stars, arcs, cards, decks) {
             for (let k = 0; k < 3; k++) p[k] += f[k] * Math.min(size, heat) / size;
         });
     }
-    const radius = Math.max(...at.map(p => Math.hypot(...p)));
-    return at.map(p => p.map(v => Math.round(v / radius * 1000)));
+    return at;
 }
 
-module.exports = { layOut };
+/** Today's map: { places: [x, y, z] per star in a ball with a radius of 1000, at: the same before scaling }. */
+function layOut(stars, arcs, cards, decks) {
+    const at = simulate(stars, arcs, cards, decks, null, ROUNDS, 1);
+    const radius = Math.max(...at.map(p => Math.hypot(...p)));
+    return { places: at.map(p => p.map(v => Math.round(v / radius * 1000))), at, radius };
+}
+
+/**
+ * The map at earlier moments, given latest first: [{ cards: per star its cards by then, none if it isn't there yet;
+ * arcs }]. Returns per moment [x, y, z] or null per star, on today's scale, so a younger map is a smaller one.
+ */
+function layOutPast(stars, today, moments, cards, decks) {
+    let last = today.at;
+    return moments.map(moment => {
+        const there = stars.map((_, i) => i).filter(i => moment.cards[i].length);
+        const place = new Map(there.map((i, n) => [i, n]));
+        const at = simulate(there.map(i => ({ ...stars[i], cards: moment.cards[i] })),
+            moment.arcs.map(e => ({ a: place.get(e.a), b: place.get(e.b), weight: e.weight })), cards, decks,
+            there.map(i => last[i].slice()), PAST_ROUNDS, PAST_HEAT);
+        last = last.map((p, i) => (place.has(i) ? at[place.get(i)] : p));
+        return stars.map((_, i) => (place.has(i) ? last[i].map(v => Math.round(v / today.radius * 1000)) : null));
+    });
+}
+
+module.exports = { layOut, layOutPast };

@@ -24,7 +24,7 @@ function readCards() {
         id: r[0], name: r[1], plain: plain(r[1]), kind: r[2], attribute: index.attributes[r[3]] || '', type: index.types[r[4]] || '',
         level: r[5], atk: r[6], def: r[7], property: index.properties[r[8]] || '',
         subtypes: r[9].map(i => index.subtypes[i]).concat(r[17] >= 0 && !r[9].some(i => index.subtypes[i] === 'Pendulum') ? 'Pendulum' : []),
-        forbidden: !!r[11] && r[11][0] === FORBIDDEN, archetypes: r[15], decks: r[16], tops: r[18], text: texts[r[0]] || ''
+        forbidden: !!r[11] && r[11][0] === FORBIDDEN, archetypes: r[15], decks: r[16], tops: r[18], tcg: r[13], text: texts[r[0]] || ''
     }));
     return { index, cards };
 }

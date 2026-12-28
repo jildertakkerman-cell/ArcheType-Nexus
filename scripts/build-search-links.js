@@ -15,6 +15,8 @@
 //      map.json                       every archetype with a deck page: its place in the map (scripts/lib/search-layout.js),
 //                                     and the links between them
 //      archetypes/<archetype>.json    its cards, the cards from elsewhere they're linked with, and every link
+//      time.json                      how the map grew, for its time slider: when every archetype and link came, by
+//                                     the month its cards were released in the TCG, and where the stars stood each year
 //      find.json                      the cards on the map with their archetype, most played first, for the map's search
 //      pages.json                     per deck page the address of its archetype on the map, for the links to it; also
 //                                     other names an archetype goes by ("evilswarm")
@@ -27,7 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const { reader, plain, KINDS } = require('./lib/search-links');
 const { readCards, readSets, readJson, push, DATA_DIR } = require('./lib/search-data');
-const { layOut } = require('./lib/search-layout');
+const { layOut, layOutPast } = require('./lib/search-layout');
 
 const ROOT = path.join(__dirname, '..');
 const OUT_DIR = path.join(DATA_DIR, 'search-links');
@@ -40,6 +42,7 @@ const MAX_FOUND = 5;        // cards from elsewhere they find
 const WIDE = 10;            // a search that reaches more archetypes than this ("Fusion" Spells) links none of them
 const LISTED = 24;          // cards listed per search on the All cards page, the rest is a number
 const FINDERS_LISTED = 36;
+const STAR_CARDS = 3;       // an archetype with fewer cards has no star
 const NOTE_NAMES = 3;       // cards a note names, the rest is a number
 
 const slug = name => plain(name).replace(/ /g, '-');
@@ -54,7 +57,7 @@ function readStars(index, cards, linksOf) {
     const stars = [];
     index.archetypes.forEach((name, a) => {
         const page = index.archetypePages[a];
-        if (!page || members[a].length < 3) return;
+        if (!page || members[a].length < STAR_CARDS) return;
         if (byPage.has(page)) { // two archetypes can share a page: the second one opens the first one's star
             byPage.get(page).also.push(slug(name));
             return;
@@ -78,6 +81,47 @@ function readStars(index, cards, linksOf) {
             && linksOf(c).some(l => l.named && l.of < 60 && own.has(l.from === c ? l.to : l.from))));
     });
     return stars;
+}
+
+// ---------- The map through the years ----------
+
+/**
+ * Months are counted from the first release on, up to the last month with a new card, which is the map as it is now.
+ * A card that isn't out in the TCG comes in that last month: it is on today's map.
+ */
+function calendar(cards) {
+    const monthOf = c => Math.floor(c.tcg / 10000) * 12 + Math.floor(c.tcg / 100) % 100 - 1;
+    const out = cards.filter(c => c.tcg).map(monthOf);
+    const first = out.reduce((a, b) => Math.min(a, b)), last = out.reduce((a, b) => Math.max(a, b)) - first;
+    return { first, last, month: c => (c.tcg ? monthOf(c) - first : last) };
+}
+
+/** time.json; what's in it is explained at the top of assets/js/search-map.js. */
+function through(stars, arcs, cards, decks, today, linksIn) {
+    const { first, last, month } = calendar(stars.flatMap(s => s.cards));
+    const inOrder = list => list.sort((a, b) => a - b);
+    const born = stars.map(s => inOrder(s.cards.map(month))[STAR_CARDS - 1]);
+    const arcBorn = arcs.map(e => Math.max(born[e.a], born[e.b], Math.min(...e.events.map(([m]) => m))));
+
+    // The end of every year; the last one is today
+    const ends = [];
+    for (let m = 11 - first % 12; m < last; m += 12) ends.push(m);
+    const moments = ends.slice().reverse().map(end => ({
+        cards: stars.map((s, i) => (born[i] <= end ? s.cards.filter(c => month(c) <= end) : [])),
+        arcs: arcs.filter((_, n) => arcBorn[n] <= end).map(e => ({ a: e.a, b: e.b, weight: e.events.reduce((sum, [m, weight]) => sum + (m <= end ? weight : 0), 0) }))
+    }));
+    const past = layOutPast(stars, today, moments, cards, decks).reverse();
+    return {
+        first, ends: [...ends, last], arcs: arcBorn,
+        stars: stars.map((s, i) => {
+            const linked = new Map(); // a card counts from its first link on
+            linksIn[i].forEach(l => {
+                const m = Math.max(month(l.from), month(l.to));
+                [l.from, l.to].forEach(c => linked.set(c, Math.min(m, linked.has(c) ? linked.get(c) : last)));
+            });
+            return [born[i], inOrder(s.cards.map(month)), inOrder([...linked.values()]), past.filter(at => at[i]).flatMap(at => at[i])];
+        })
+    };
 }
 
 // ---------- Files ----------
@@ -148,6 +192,8 @@ function main() {
     // Between archetypes: from a card of one to a card of the other, for searches that name what they want or have
     // a short list, by cards that don't belong to half the game. When the two cards have an archetype in common, each
     // has to stand for its side of the link.
+    const { month: released } = calendar(stars.flatMap(s => s.cards));
+    const month = (a, b) => Math.max(released(a), released(b));
     const pairs = new Map();
     for (const [from, list] of out) {
         const fromStars = homesOf(from);
@@ -164,9 +210,10 @@ function main() {
                 for (const b of toStars) {
                     if (related && !(standsFor(from, a) && standsFor(l.to, b))) continue;
                     const key = `${a}>${b}`;
-                    if (!pairs.has(key)) pairs.set(key, { a, b, weight: 0, via: new Map() });
+                    if (!pairs.has(key)) pairs.set(key, { a, b, weight: 0, via: new Map(), events: [] });
                     const pair = pairs.get(key);
                     pair.weight += l.named ? 1 : .25;
+                    pair.events.push([month(from, l.to), l.named ? 1 : .25]);
                     if (!pair.via.has(from)) pair.via.set(from, new Set());
                     pair.via.get(from).add(l.to);
                 }
@@ -174,7 +221,7 @@ function main() {
         }
     }
     const arcs = [...pairs.values()];
-    const places = layOut(stars, arcs, cards, index.decks);
+    const today = layOut(stars, arcs, cards, index.decks), { places } = today;
 
     if (!CHECK_ONLY) FOLDERS.forEach(folder => fs.mkdirSync(path.join(OUT_DIR, folder), { recursive: true }));
 
@@ -200,9 +247,11 @@ function main() {
         const best = shownIn.get(c);
         if (!best || (own && !best.own) || (own === best.own && links > best.links)) shownIn.set(c, { star, own, links });
     };
+    const linksIn = [];
     stars.forEach((star, i) => {
         const own = new Set(star.cards);
         const inside = star.cards.flatMap(c => outOf(c).filter(l => own.has(l.to)));
+        linksIn.push(inside);
         const degree = new Map();
         inside.forEach(l => [l.from, l.to].forEach(c => degree.set(c, (degree.get(c) || 0) + 1)));
         const worth = c => (degree.has(c) ? 1000 : 0) + c.tops * 3 + c.decks.length * 5 + (degree.get(c) || 0);
@@ -247,6 +296,9 @@ function main() {
         write(`archetypes/${star.slug}.json`, `{\n"own": ${shown.length},\n"finders": ${isFinder.size},\n"cards": ${lines(list.map(c => [c.id, c.name, c.kind, line(c), c.tops, own.has(c) ? '' : mainStar(c), c.forbidden ? 1 : 0]))},\n"says": ${lines(says)},\n"links": ${lines(links)},\n"notes": ${lines(notes)},\n"near": ${lines(near)}\n}\n`);
     });
     write('map.json', `{\n"stars": ${lines(stars.map((s, i) => [s.name, s.slug, s.page, s.attribute, s.cards.length, s.linked, ...places[i]]))},\n"also": ${JSON.stringify(Object.fromEntries(stars.flatMap((s, i) => s.also.map(name => [name, i]))))},\n"arcs": ${lines(arcs.map(e => [e.a, e.b, Math.round(e.weight * 4) / 4]))}\n}\n`);
+
+    const time = through(stars, arcs, cards, index.decks, today, linksIn);
+    write('time.json', `{\n"first": ${time.first},\n"ends": ${JSON.stringify(time.ends)},\n"arcs": ${JSON.stringify(time.arcs)},\n"stars": ${lines(time.stars)}\n}\n`);
 
     // Deck pages by their address in lower case with dashes, as card-loader.js reads it: the live site has no ".html"
     const pageKey = file => file.replace(/\.html$/i, '').toLowerCase().replace(/[\s-]+/g, '-');

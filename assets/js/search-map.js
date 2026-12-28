@@ -19,6 +19,11 @@
  *                            near: linked archetypes, strongest first: [archetype, 1 if this one finds cards of it or 0
  *                            if it finds cards of this one, best card that links them, how many cards are found, how many
  *                            more cards link them, then the places in "cards" of those that find and those found]
+ *   time.json                loaded when someone opens the time slider. Months count from "first" (a year * 12 + the
+ *                            month, from 0); the last of "ends" is the map as it is now. ends: the end of every year;
+ *                            arcs: per arc of map.json the month it came; stars: per star [the month it came, the months
+ *                            its cards came, the months its cards got their first link, x, y, z at every one of the ends
+ *                            since it came, but the last]
  *   find.json                the cards on the map, most played first, loaded when someone searches:
  *                            [passcode, name, kind, place of its archetype in stars]
  * On a touch screen one finger moves the map, two fingers move and zoom, and a double tap zooms in. A tap on a star
@@ -120,6 +125,7 @@
     let trail = [];             // the archetypes visited, in order, the opened one last
     let gates = [];             // where the linked archetypes stand: { near, button, x, y }
     let gateFade = 0;           // they show once the camera is nearly there
+    let time = null;            // the time slider's data, once it's opened: see "Through the years"
     let dust = [], labelOrder = [];
     let starNames = [];         // for the search: { star, keys }, the archetypes with the most linked cards first
     const shown = KINDS.map(() => true);
@@ -228,7 +234,7 @@
         return { sx: (left - right) / 2, sy: (top - bottom) / 2 };
     }
     const mapTilt = () => (H > W ? 0.95 : 0.6);
-    const mapDistance = () => (narrow() ? 1500 : 1150) * focal / Math.min(W, H * 1.25) * 1.08;
+    const mapDistance = () => (narrow() ? 1500 : 1150) * focal / Math.min(W, H * 1.25) * 1.08 * mapScale();
 
     /** The camera's angles, worked out once per frame. */
     function lens() {
@@ -497,7 +503,7 @@
         picked = hoverCard = nearOpen = -1;
         chain = null;
         queue = [];
-        flyTo({ x: 0, y: 0, z: 0, d: mapDistance(), pitch: mapTilt(), sx: 0, sy: 0 }, 1900);
+        flyTo({ x: 0, y: 0, z: 0, d: mapDistance(), pitch: mapTilt(), sx: 0, sy: mapShift() }, 1900);
         tell('place', {});
         renderSide();
         renderGates();
@@ -506,6 +512,7 @@
 
     /** Brings a star of the big map to the middle of what the search results leave free, near enough to read the names around it. */
     function centreStar(i) {
+        meet(i);
         const [x, y, z] = map.stars[i].at, far = mapDistance();
         const free = hitBox.getBoundingClientRect().left - stage.getBoundingClientRect().left;
         const sx = free < W && free > W * 0.4 ? (free - W) / 2 : 0;
@@ -515,10 +522,12 @@
     /** A tapped star: says what it is and lights up its links. The bar's button, or another tap on the star, opens it. */
     function showPeek(i) {
         peek = i;
+        if (i >= 0) holdTime();
         peekBox.hidden = i < 0;
+        stage.classList.toggle('has-peek', i >= 0);
         if (i < 0) return;
-        const s = map.stars[i];
-        $('sm-peek-say').innerHTML = `<b>${esc(s.name)}</b><span>${s.finders || s.found ? `${count(s.finders, 'archetype')} can find its cards, its cards find ${s.found || 'none'}` : 'Not linked to other archetypes'}</span>`;
+        const s = map.stars[i].then;
+        $('sm-peek-say').innerHTML = `<b>${esc(map.stars[i].name)}</b><span>${s.finders || s.found ? `${count(s.finders, 'archetype')} can find its cards, its cards find ${s.found || 'none'}` : 'Not linked to other archetypes'}</span>`;
         centreStar(i);
     }
 
@@ -529,6 +538,8 @@
             pickPasscode(passcode);
             return;
         }
+        holdTime();
+        meet(i);
         const [x, y, z] = star.at;
         // From one constellation to another the camera rises, crosses and dives
         const hop = open < 0 ? 0 : Math.min(500, 60 + Math.hypot(cam.x - x, cam.y - y, cam.z - z) * 0.55);
@@ -667,6 +678,7 @@
         if (flight) moveCamera(now);
         else if (aim) fly(seconds);
         if (zooming) zoomOn(seconds);
+        if (time) passTime(seconds);
         showBack();
         showCentre();
         if (!still.matches && !hands.size) {
@@ -732,6 +744,263 @@
         const looks = ahead(lens());
         axes.forEach((axis, i) => { cam[axis] = home[axis] + next[i] * keep + looks[axis] * cam.d; });
     }
+
+    // ---------- Through the years ----------
+
+    // The time slider under the big map. Its last place is "now", the map as it always is; the others are months.
+    const FORMATS = [['GOAT', 2005, 7], ['Edison', 2010, 4]]; // the last month whose cards the format has
+    const SNAP = 3;             // months around a format in which a dragged slider goes to it
+    const PLAY_MONTHS = 9;      // months per second
+    const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    const timeBox = $('sm-time'), slider = $('sm-when');
+    let timeAsked = false, timeShift = 0;
+
+    const sizeOf = linked => 7 + Math.sqrt(linked) * 3.2;
+    const orderLabels = stars => {
+        const worth = stars.map(({ then }) => then.near.length * 1.5 + then.linked);
+        labelOrder = stars.map((_, i) => i).sort((a, b) => worth[b] - worth[a]);
+    };
+    const past = () => !!time && time.goal < time.last;
+    const monthName = m => (m >= time.last ? 'Now' : `${MONTHS[(time.first + m) % 12]} ${Math.floor((time.first + m) / 12)}`);
+    const arcShow = i => (time ? time.arcShow[i] : 1);
+    const aliveStars = () => map.stars.filter(s => s.born <= time.goal).length;
+    const aliveArcs = () => time.arcs.filter(m => m <= time.goal).length;
+    /** A younger map is smaller, and the camera stands closer; not all the way, so it's seen to grow. */
+    const mapScale = () => (time ? time.scale : 1);
+    /** On a small map the slider's bar takes the lower part, so the middle is higher. */
+    const mapShift = () => (stacked.matches && timeBox.classList.contains('is-on') ? -timeShift : 0);
+    /** How many of these months, in order, have come. */
+    const come = (months, m) => {
+        let lo = 0, hi = months.length;
+        while (lo < hi) {
+            const mid = (lo + hi) >> 1;
+            if (months[mid] <= m) lo = mid + 1; else hi = mid;
+        }
+        return lo;
+    };
+
+    function buildTime(data) {
+        const { stars, arcs } = map, last = data.ends[data.ends.length - 1];
+        stars.forEach((s, i) => {
+            const [born, cards, linked, flat] = data.stars[i];
+            const places = [];
+            for (let k = 0; k < flat.length; k += 3) places.push(flat.slice(k, k + 3));
+            places.push(s.at);
+            Object.assign(s, { born, cardMonths: cards, linkMonths: linked, places, at: [...s.at] });
+        });
+        const linkedSince = stars.map(() => new Map());
+        arcs.forEach(([a, b], i) => [[a, b], [b, a]].forEach(([x, y]) => linkedSince[x].set(y, Math.min(data.arcs[i], linkedSince[x].has(y) ? linkedSince[x].get(y) : last))));
+        const radii = data.ends.map((_, j) => Math.max(...stars.map(s => {
+            const p = s.places[j - data.ends.length + s.places.length];
+            return p ? Math.hypot(...p) : 0;
+        })));
+        const today = new Date();
+        const start = Math.min(...stars.map(s => s.born));
+        const time = { first: data.first, ends: data.ends, last, start, arcs: data.arcs, arcShow: arcs.map(() => 1), linkedSince, radii, scale: 1, at: last, goal: last, month: last, playing: false, settled: true };
+        // Some cards are announced for later months: they're on the map as it is now
+        time.steps = clamp(today.getFullYear() * 12 + today.getMonth() - data.first, start, last - 1) - start + 1;
+        return time;
+    }
+    const monthAt = value => (value >= time.steps ? time.last : time.start + value);
+    const valueOf = m => (m >= time.last ? time.steps : Math.min(time.steps - 1, m - time.start));
+
+    /** Puts every star where it stood at time.at, somewhere between the ends of two years. */
+    function placeStars() {
+        const { ends, at, radii } = time;
+        let j = ends.findIndex(end => end >= at);
+        if (j < 0) j = ends.length - 1;
+        const t = j ? (at - ends[j - 1]) / (ends[j] - ends[j - 1]) : 1;
+        map.stars.forEach(s => {
+            const skip = ends.length - s.places.length;
+            const a = s.places[Math.max(0, j - 1 - skip)], b = s.places[Math.max(0, j - skip)];
+            for (let k = 0; k < 3; k++) s.at[k] = a[k] + (b[k] - a[k]) * t;
+        });
+        const radius = Math.max(120, (radii[j - 1] || radii[j]) * (1 - t) + radii[j] * t);
+        const scale = (radius / radii[radii.length - 1]) ** 0.65, by = scale / time.scale;
+        time.scale = scale;
+        if (open >= 0) return;
+        cam.d *= by;
+        if (flight) {
+            flight.to.d *= by;
+            flight.from.d *= by;
+        }
+    }
+
+    /** What the stars were by this month. */
+    function lookBack(m) {
+        time.month = m;
+        const now = m >= time.last;
+        map.stars.forEach((s, i) => {
+            s.then = now ? s : { cards: come(s.cardMonths, m), linked: come(s.linkMonths, m), near: s.near.filter(o => time.linkedSince[i].get(o) <= m), finders: 0, found: 0 };
+        });
+        if (!now) {
+            map.arcs.forEach(([a, b], i) => {
+                if (time.arcs[i] > m) return;
+                map.stars[a].then.found++;
+                map.stars[b].then.finders++;
+            });
+        }
+        orderLabels(map.stars);
+    }
+
+    /** Every frame: time.at follows the slider, and stars and lines come and go. */
+    function passTime(seconds) {
+        if (time.playing) {
+            time.clock += seconds * PLAY_MONTHS;
+            const to = Math.min(time.steps, Math.floor(time.clock));
+            if (to !== Number(slider.value)) setTime(monthAt(to), true);
+            if (to >= time.steps) stopPlaying();
+        }
+        if (time.settled) return;
+        const { goal } = time;
+        time.at = still.matches || Math.abs(goal - time.at) < 0.02 ? goal : time.at + (goal - time.at) * (1 - Math.exp(-7 * seconds));
+        placeStars();
+        const m = Math.round(time.at);
+        if (m !== time.month) lookBack(m);
+        const step = still.matches ? 1 : seconds * 2.2;
+        const near = (v, to) => (v < to ? Math.min(to, v + step) : Math.max(to, v - step));
+        let busy = time.at !== goal;
+        map.stars.forEach(s => {
+            const show = s.born <= time.at ? 1 : 0, size = sizeOf(s.then.linked);
+            s.show = near(s.show, show);
+            s.size = Math.abs(size - s.size) < 0.05 ? size : s.size + (size - s.size) * Math.min(1, step * 3);
+            if (s.show !== show || s.size !== size) busy = true;
+        });
+        time.arcs.forEach((came, i) => {
+            const show = came <= time.at ? 1 : 0;
+            time.arcShow[i] = near(time.arcShow[i], show);
+            if (time.arcShow[i] !== show) busy = true;
+        });
+        if (hoverStar >= 0 && !map.stars[hoverStar].show) hoverStar = -1;
+        if (busy) return;
+        time.settled = true;
+        if (!time.playing) tellTime();
+    }
+
+    /** Lines that come are bright and then become like the others; those that go fade. */
+    function drawNewArcs(line, fade) {
+        map.arcs.forEach(([from, to], i) => {
+            const show = time.arcShow[i], a = map.stars[from].seen, b = map.stars[to].seen;
+            if (show <= 0 || show >= 1 || !a || !b) return;
+            cx.globalAlpha = fade * (time.arcs[i] <= time.at ? 0.2 + 0.7 * Math.sin(Math.PI * Math.min(1, show * 1.1)) : 0.2 * show);
+            cx.beginPath();
+            line(a, b);
+            cx.stroke();
+        });
+    }
+
+    function setTime(goal, playing) {
+        if (!playing) stopPlaying();
+        time.goal = goal;
+        time.settled = false;
+        slider.value = valueOf(goal);
+        slider.style.setProperty('--at', `${slider.value / time.steps * 100}%`);
+        slider.setAttribute('aria-valuetext', monthName(goal));
+        $('sm-when-say').innerHTML = `<b>${monthName(goal)}</b><span>${count(aliveStars(), 'archetype')}</span>`;
+        $('sm-earlier').disabled = Number(slider.value) <= 0;
+        $('sm-later').disabled = Number(slider.value) >= time.steps;
+        timeBox.querySelectorAll('[data-month]').forEach(b => b.classList.toggle('is-on', Number(b.dataset.month) === goal));
+    }
+    /** The list beside the map says what's there, once the slider stands still. */
+    function tellTime() {
+        if (open >= 0 || side.contains(document.activeElement)) return;
+        side.innerHTML = mapHtml();
+    }
+    function stopPlaying() {
+        if (!time.playing) return;
+        time.playing = false;
+        time.settled = false; // so the list is told
+        markPlaying();
+    }
+    function markPlaying() {
+        $('sm-run').setAttribute('aria-pressed', time.playing);
+        $('sm-run').setAttribute('aria-label', time.playing ? 'Pause' : 'Play the years');
+    }
+    /** Time stands still at once: the camera is on its way to a star. */
+    function holdTime() {
+        if (!time) return;
+        stopPlaying();
+        if (time.at === time.goal) return;
+        time.at = time.goal;
+        placeStars();
+        lookBack(Math.round(time.at));
+        time.settled = false;
+    }
+    /** For an archetype that isn't there yet, the time goes to now. */
+    function meet(i) {
+        if (!time || map.stars[i].born <= time.goal) return;
+        setTime(time.last);
+        holdTime();
+    }
+
+    function openTime() {
+        timeBox.classList.add('is-on');
+        stage.classList.add('has-time');
+        timeShift = Math.min(timeBox.offsetHeight, H / 3) / 2;
+        if (open < 0 && !flight) flyTo({ sy: mapShift() }, 500);
+        $('sm-time-open').setAttribute('aria-expanded', 'true');
+        if (time) {
+            slider.focus({ preventScroll: true });
+            return;
+        }
+        $('sm-when-say').textContent = 'Loading the years…';
+        if (timeAsked) return;
+        timeAsked = true;
+        getJson('time.json').then(data => {
+            if (data.stars.length !== map.stars.length || data.arcs.length !== map.arcs.length) throw new Error('time.json is of another map');
+            time = buildTime(data);
+            slider.max = time.steps;
+            slider.disabled = $('sm-run').disabled = false;
+            const marks = FORMATS.map(([name, year, month]) => [name, year * 12 + month - 1 - time.first]);
+            $('sm-marks').innerHTML = [...marks, ['Now', time.last]].map(([name, m]) =>
+                `<button type="button" data-month="${m}" style="--at: ${(valueOf(m) / time.steps * 100).toFixed(1)}%">${name}</button>`).join('');
+            time.marks = marks.map(mark => mark[1]);
+            setTime(time.last);
+            if (timeBox.classList.contains('is-on') && open < 0) slider.focus({ preventScroll: true });
+        }).catch(err => {
+            console.error('Search map:', err);
+            timeAsked = false;
+            $('sm-when-say').textContent = 'The years could not be loaded. Close this and try again.';
+        });
+    }
+    /** Closing it brings the map back to now. */
+    function closeTime() {
+        timeBox.classList.remove('is-on');
+        stage.classList.remove('has-time');
+        if (open < 0) flyTo({ ...(flight ? flight.to : cam), sy: 0 }, 500);
+        $('sm-time-open').setAttribute('aria-expanded', 'false');
+        if (time && past()) setTime(time.last);
+        else if (time) stopPlaying();
+        $('sm-time-open').focus({ preventScroll: true });
+    }
+
+    let sliding = false;        // dragged, not moved with the keyboard
+    slider.addEventListener('pointerdown', () => { sliding = true; });
+    ['pointerup', 'pointercancel', 'blur'].forEach(type => slider.addEventListener(type, () => { sliding = false; }));
+    slider.addEventListener('input', () => {
+        const m = monthAt(Number(slider.value));
+        setTime((sliding && m < time.last && time.marks.find(mark => Math.abs(mark - m) <= SNAP)) || m);
+    });
+    $('sm-marks').addEventListener('click', e => {
+        const button = e.target.closest('[data-month]');
+        if (button) setTime(Number(button.dataset.month));
+    });
+    const stepTime = by => { if (time) setTime(monthAt(clamp(Number(slider.value) + by, 0, time.steps))); };
+    $('sm-earlier').addEventListener('click', () => stepTime(-1));
+    $('sm-later').addEventListener('click', () => stepTime(1));
+    $('sm-run').addEventListener('click', () => {
+        if (!time) return;
+        if (time.playing) {
+            stopPlaying();
+            return;
+        }
+        if (Number(slider.value) >= time.steps) setTime(time.start); // from the beginning
+        time.clock = Number(slider.value);
+        time.playing = true;
+        markPlaying();
+    });
+    $('sm-time-open').addEventListener('click', () => { if (map) openTime(); });
+    $('sm-time-close').addEventListener('click', closeTime);
 
     // ---------- Fingers on the map ----------
 
@@ -839,7 +1108,8 @@
             cx.lineWidth = 1;
             cx.strokeStyle = '#7f92e8';
             cx.beginPath();
-            map.arcs.forEach(([from, to]) => {
+            map.arcs.forEach(([from, to], i) => {
+                if (arcShow(i) < 1) return;
                 let a = stars[from].seen, b = stars[to].seen;
                 if (open < 0) {
                     if (!b && a) b = cutOff(stars[from].at, stars[to].at, o);
@@ -848,12 +1118,13 @@
                 if (a && b) line(a, b);
             });
             cx.stroke();
+            if (time) drawNewArcs(line, fade);
             // Now and then a spark, from the card that searches to what it finds
             if (!still.matches) {
                 map.arcs.forEach(([from, to], i) => {
                     const t = (now / 7000 + i * 0.618) % 1 * 5;
                     const a = stars[from].seen, b = stars[to].seen;
-                    if (t > 1 || !a || !b || (open < 0 && hot >= 0 && from !== hot && to !== hot)) return;
+                    if (t > 1 || !a || !b || arcShow(i) < 1 || (open < 0 && hot >= 0 && from !== hot && to !== hot)) return;
                     spark(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, 5, '#9fb4ff', Math.sin(Math.PI * t) * fade);
                 });
             }
@@ -863,20 +1134,28 @@
             cx.lineWidth = open >= 0 ? 1 : 1.6;
             cx.strokeStyle = open >= 0 ? '#7f92e8' : '#c3cdff';
             cx.beginPath();
-            stars[hot].near.forEach(i => { if (stars[i].seen) line(stars[hot].seen, stars[i].seen); });
+            stars[hot].then.near.forEach(i => { if (stars[i].seen) line(stars[hot].seen, stars[i].seen); });
             cx.stroke();
         }
         stars.forEach((s, i) => {
             const p = s.seen;
-            if (!p || (i === open && cam.d < 22)) return;
+            if (!p || !s.show || (i === open && cam.d < 22)) return;
             // Close by they keep growing, but slower, and right in front of the camera they fade
             const size = s.size * p.scale, big = i !== open && size > 30;
             const r = (big ? 30 * (size / 30) ** (0.4 * fade) : clamp(size, behind ? 3 : 4, 90)) * (open < 0 && i === hot ? 1.5 : 1);
             const passing = i === open ? 1 : clamp((p.away - 8) / 50, 0, 1);
             if (p.x < -r || p.y < -r || p.x > W + r || p.y > H + r) return;
-            const dim = hot >= 0 && i !== hot && !stars[hot].near.includes(i);
-            cx.globalAlpha = passing * (i === open ? clamp((cam.d - 22) / 40, 0, 1) : behind ? 0.35 : dim ? 0.3 : 1);
+            const dim = hot >= 0 && i !== hot && !stars[hot].then.near.includes(i);
+            cx.globalAlpha = passing * s.show * (i === open ? clamp((cam.d - 22) / 40, 0, 1) : behind ? 0.35 : dim ? 0.3 : 1);
             cx.drawImage(glow(s.ink), p.x - r, p.y - r, r * 2, r * 2);
+            if (s.show < 1 && s.born <= (time ? time.at : 0) && !still.matches) { // a new one arrives with a ring
+                cx.globalAlpha = (1 - s.show) * passing * fade;
+                cx.strokeStyle = s.ink;
+                cx.lineWidth = 1.5;
+                cx.beginPath();
+                cx.arc(p.x, p.y, r + s.show * 22, 0, 7);
+                cx.stroke();
+            }
         });
         if (!behind) drawStarNames(hot);
     }
@@ -917,10 +1196,10 @@
         const taken = [];
         const limit = narrow() ? 12 : 34;
         nameFont();
-        for (const i of hot >= 0 ? [hot, ...map.stars[hot].near] : labelOrder) {
+        for (const i of hot >= 0 ? [hot, ...map.stars[hot].then.near] : labelOrder) {
             if (taken.length >= limit) break;
             const s = map.stars[i], p = s.seen;
-            if (!p || i === open || p.x < 40 || p.x > W - 40 || p.y < 20 || p.y > H - 40) continue;
+            if (!p || s.show < 0.5 || i === open || p.x < 40 || p.x > W - 40 || p.y < 20 || p.y > H - 40) continue;
             cx.globalAlpha = hot >= 0 ? 1 : clamp(1.5 - p.away / cam.d * 0.6, 0.5, 1);
             const size = s.size * p.scale;
             writeName(s.name, p.x, p.y + Math.max(Math.min(16, size * 0.5), 10 * (size / 30) ** 0.4) + 3, taken, 4);
@@ -1165,6 +1444,7 @@
     const nearDot = near => `<i style="--ink: ${map.stars[near.star].ink}"></i>`;
 
     function renderGates() {
+        stage.classList.toggle('is-open', open >= 0);
         hoverNear = -1;
         caption.hidden = true;
         const strip = gateStrip(), rows = stacked.matches;
@@ -1291,16 +1571,23 @@
         if (hadFocus) $('sm-title').focus({ preventScroll: true });
     }
 
+    /** Archetypes to begin with; at an earlier moment those that were there, and then the best linked ones. */
+    function startWith() {
+        const known = START.filter(name => map.byName.has(name)).map(name => map.byName.get(name));
+        return !past() ? known : [...new Set([...known, ...labelOrder])].filter(i => map.stars[i].born <= time.goal).slice(0, 8);
+    }
+
     function mapHtml() {
-        const linked = map.stars.map((s, i) => ({ i, n: s.near.length })).sort((a, b) => b.n - a.n).slice(0, 6);
+        const linked = map.stars.map((s, i) => ({ i, n: s.then.near.length })).sort((a, b) => b.n - a.n).slice(0, 6);
         const inks = [...new Set(map.stars.map(s => s.attribute))].filter(a => a !== 'DIVINE').sort();
-        return `${title('h1', 'Search map')}
+        return `${title('h1', past() ? `Search map, ${monthName(time.goal)}` : 'Search map')}
+            ${past() ? `<p>The map with the cards released in the TCG by ${monthName(time.goal)}: <b>${count(aliveStars(), 'archetype')}</b> and <b>${count(aliveArcs(), 'link')}</b> between them. It reads today’s card texts and leaves banlists out, so it can differ a little from how the cards worked then.</p>` : ''}
             <p>Every star is an archetype. A line means a card of one can find a card of the other in the Deck. Open a star to see its cards, or search for an archetype or card at the top.</p>
             <p class="sm-note sm-touch">Drag to move the map, pinch or double-tap to zoom. Tap a star to see its name and links, then open it.</p>
             <h3>Start with</h3>
-            <div class="sm-row">${START.filter(name => map.byName.has(name)).map(name => starButton(map.byName.get(name))).join('')}</div>
-            <h3>Linked to the most archetypes</h3>
-            <ul class="sm-rank">${linked.map(({ i, n }) => `<li><button type="button" data-star="${i}" style="--w: ${Math.round(n / linked[0].n * 100)}%">${esc(map.stars[i].name)}<span>${n}</span></button></li>`).join('')}</ul>
+            <div class="sm-row">${startWith().map(starButton).join('')}</div>
+            <h3>Linked to the most archetypes${past() ? ` by ${monthName(time.goal)}` : ''}</h3>
+            <ul class="sm-rank">${linked.filter(l => l.n).map(({ i, n }) => `<li><button type="button" data-star="${i}" style="--w: ${Math.round(n / linked[0].n * 100)}%">${esc(map.stars[i].name)}<span>${n}</span></button></li>`).join('')}</ul>
             <h3>Reading the map</h3>
             <p>Bigger stars have more cards that find each other. The colour is the archetype’s main Attribute.</p>
             <div class="sm-inks">${inks.map(a => `<span><i style="--ink: ${ATTRIBUTE_INK[a]}"></i>${a}</span>`).join('')}</div>
@@ -1331,6 +1618,7 @@
             <li><button type="button" data-play="${n.id}" style="--w: ${Math.round(first / best[0].first * 100)}%">${esc(n.card.name)}<span>${all > first ? `${first}, then ${all - first} more` : count(first, 'card')}</span></button></li>`).join('');
         return `${title('h1', star.name)}
             ${star.linked ? `<p>${star.linked === star.cards ? `All <b>${star.cards}</b> cards` : `<b>${star.linked}</b> of its ${count(star.cards, 'card')}`} find or are found by each other.${best.length ? ` <b>${esc(best[0].n.card.name)}</b> finds the most.` : ''}</p>` : '<p>None of its cards find another card of the archetype in the Deck.</p>'}
+            ${past() ? `<p class="sm-note">The map stands at ${monthName(time.goal)}, but this shows all its cards up to now.</p>` : ''}
             ${stacked.matches ? wholeHtml() : ''}
             <div class="sm-go"><a href="${encodeURIComponent(star.page)}">Deck guide</a><a href="Card-Browser.html?archetype=${encodeURIComponent(star.name)}">Card browser</a></div>
             ${world.links.length ? kindsHtml() : ''}
@@ -1673,7 +1961,7 @@
         }
         let best = -1, nearest = 26;
         map.stars.forEach((s, i) => {
-            if (!s.seen) return;
+            if (!s.seen || s.show < 0.4) return;
             const d = Math.hypot(s.seen.x - x, s.seen.y - y) - Math.min(14, s.size * s.seen.scale * 0.4);
             if (d < nearest) {
                 nearest = d;
@@ -1693,7 +1981,7 @@
             tip.innerHTML = `<b>${esc(n.card.name)}</b><span>${finds ? `Finds ${finds}` : 'Finds none'}, found by ${by || 'none'}</span>`;
         } else {
             const s = map.stars[i];
-            tip.innerHTML = `<b>${esc(s.name)}</b><span>${linkedSay(s)}</span>`;
+            tip.innerHTML = `<b>${esc(s.name)}</b><span>${linkedSay(s.then)}</span>`;
         }
         const w = tip.offsetWidth, h = tip.offsetHeight;
         const y = at.y + 18 + h > H ? at.y - h - 12 : at.y + 18;
@@ -1993,7 +2281,7 @@
     getJson('map.json').then(data => {
         const stars = data.stars.map(([name, slug, page, attribute, cards, linked, x, y, z]) => ({
             name, slug, page, attribute, cards, linked, at: [x, y, z], near: [], finders: 0, found: 0, seen: null,
-            size: 7 + Math.sqrt(linked) * 3.2, ink: ATTRIBUTE_INK[attribute] || '#ffffff'
+            size: sizeOf(linked), show: 1, born: 0, then: null, ink: ATTRIBUTE_INK[attribute] || '#ffffff'
         }));
         const weights = stars.map(() => new Map());
         data.arcs.forEach(([a, b, weight]) => {
@@ -2003,7 +2291,8 @@
             stars[b].finders++;
         });
         stars.forEach((s, i) => { s.near = [...weights[i]].sort((a, b) => b[1] - a[1]).map(([to]) => to); });
-        labelOrder = stars.map((_, i) => i).sort((a, b) => stars[b].near.length * 1.5 + stars[b].linked - stars[a].near.length * 1.5 - stars[a].linked);
+        stars.forEach(s => { s.then = s; }); // "then" is what it was at the time slider's moment: cards, linked, near, finders, found
+        orderLabels(stars);
         starNames = stars.map((s, star) => ({ star, keys: [plain(s.name)] }));
         Object.entries(data.also).forEach(([slug, star]) => starNames[star].keys.push(plain(slug)));
         starNames.sort((a, b) => stars[b.star].linked - stars[a.star].linked);
