@@ -54,7 +54,10 @@
     'use strict';
 
     const DATA = '../assets/data/search-links/';
-    const IMAGE_BASE = 'https://storage.googleapis.com/yugioh-card-images-archetype-nexus/cards';
+    const IMAGE_BASE = 'https://storage.googleapis.com/yugioh-card-images-archetype-nexus';
+    // A card's image at the size it's drawn, a tenth of the full one. The weekly job of the card database makes them, so
+    // a new card can be without one for some days; then it's the full image.
+    const smallImage = id => `${IMAGE_BASE}/cards_small/${id}.webp`, fullImage = id => `${IMAGE_BASE}/cards/${id}.png`;
     const START = ['Snake-Eye', 'Toon', 'Sky Striker', 'Blue-Eyes', 'Dracotail', 'Labrynth', 'Witchcrafter', 'Tearlaments', 'White Forest', 'Dark Magician'];
 
     // The kinds of links, in the data's order. The colours stay apart for colour-blind eyes on the dark map.
@@ -249,7 +252,7 @@
             if (asked.has(id)) continue;
             asked.add(id);
             loading++;
-            load(`${IMAGE_BASE}/${id}.png`, FACE_W, FACE_H).then(face => {
+            load([smallImage(id), fullImage(id)], FACE_W, FACE_H).then(face => {
                 faces.set(id, face);
                 if (name) arrived.push(id); // not one that's only in the list
                 drawThumbs(id);
@@ -2592,7 +2595,7 @@
         return `<div class="sm-steps"><button type="button" class="sm-up" data-up>Back to ${esc(map.stars[open].name)}${past() ? `, ${monthName(time.goal)}` : ''}</button>
             ${at < 0 || walk.length < 2 ? '' : `<span class="sm-walk">${arrow(-1, 'Previous card')}<span>${at + 1} of ${walk.length}</span>${arrow(1, 'Next card')}</span>`}</div>
             <div class="sm-card">
-                <img src="${IMAGE_BASE}/${card.id}.png" alt="" width="92" height="134">
+                <img src="${smallImage(card.id)}" data-full="${fullImage(card.id)}" alt="" width="92" height="134">
                 <div>${title('h1', card.name)}
                     <p>${esc(card.line)}${card.home ? `, ${esc(card.home)}` : ''}</p>
                     ${card.forbidden ? '<p>Forbidden in the TCG</p>' : ''}
@@ -2674,6 +2677,12 @@
         }
     });
     side.addEventListener('pointerleave', () => { hoverCard = hoverStar = hoverNear = -1; });
+    side.addEventListener('error', ({ target }) => { // the card's small image isn't there yet
+        const { full } = target.dataset;
+        if (!full) return;
+        delete target.dataset.full;
+        target.src = full;
+    }, true);
 
     // ---------- The search in the top bar ----------
 

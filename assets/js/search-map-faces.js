@@ -5,7 +5,7 @@
  * file runs twice: on the page, where it's window.SearchMapFaces, and once more as a worker, which does that work beside
  * the page's own. A browser that can't do it there does it on the page.
  *   cut(source, w, h)    { full, half, quarter }: the picture in three sizes
- *   load(url, w, h)      a promise of the same for the image at that address
+ *   load(urls, w, h)     a promise of the same for the image at the first of these addresses that has one
  */
 (function () {
     'use strict';
@@ -35,10 +35,15 @@
     }
 
     if (isWorker) {
-        self.onmessage = async ({ data: { id, url, w, h } }) => {
+        const first = async ([url, ...others]) => {
+            const answer = await fetch(url);
+            if (answer.ok) return answer;
+            if (!others.length) throw new Error(`HTTP ${answer.status}`);
+            return first(others);
+        };
+        self.onmessage = async ({ data: { id, urls, w, h } }) => {
             try {
-                const answer = await fetch(url);
-                if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
+                const answer = await first(urls);
                 const image = await createImageBitmap(await answer.blob(), { resizeWidth: w, resizeHeight: h, resizeQuality: 'high' });
                 const sizes = Object.values(cut(image, w, h)).map(c => c.transferToImageBitmap());
                 image.close();
@@ -71,23 +76,26 @@
         };
     }
 
-    const beside = (url, w, h) => new Promise((resolve, reject) => {
+    const beside = (urls, w, h) => new Promise((resolve, reject) => {
         waiting.set(++last, { resolve, reject });
-        worker.postMessage({ id: last, url, w, h });
+        worker.postMessage({ id: last, urls, w, h });
     });
 
-    function here(url, w, h) {
+    function here([url, ...others], w, h) {
         const image = new Image();
         image.crossOrigin = 'anonymous'; // or the graphics chip may not have it
         image.src = url;
-        return image.decode().then(() => cut(image, w, h));
+        return image.decode().then(() => cut(image, w, h), err => {
+            if (!others.length) throw err;
+            return here(others, w, h);
+        });
     }
 
     window.SearchMapFaces = {
         cut,
-        load(url, w, h) {
+        load(urls, w, h) {
             if (!tried) start();
-            return worker ? beside(url, w, h).catch(() => here(url, w, h)) : here(url, w, h);
+            return worker ? beside(urls, w, h).catch(() => here(urls, w, h)) : here(urls, w, h);
         }
     };
 })();
