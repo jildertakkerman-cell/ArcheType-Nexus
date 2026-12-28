@@ -361,7 +361,8 @@
     const gateStrip = () => stacked.matches || narrow() || tall() || H < 420; // too little room at the sides
     /** The room the linked archetypes take from the opened constellation, in pixels. */
     function gateRoom() {
-        const { finders, found } = map.stars[open].then, strip = gateStrip(), rows = stacked.matches;
+        const { then } = map.stars[open], some = outward => !!world && world.near.some(n => n.outward === outward); // loose links are only known once it's loaded
+        const finders = then.finders || some(false), found = then.found || some(true), strip = gateStrip(), rows = stacked.matches;
         return {
             left: !strip && finders ? GATES_W : 0,
             right: !strip && found ? GATES_W : 0,
@@ -472,6 +473,26 @@
             near.push({
                 id: near.length, star: other, outward: !!outward, card: nodes[from[0]].card.name, found: to.length, more: from.length - 1, from, to, theirs,
                 ends: inCast(theirs).length ? inCast(theirs) : inCast(outward ? from : to)
+            });
+        });
+        // The other cards from elsewhere have a search that isn't only for this archetype ("1 Equip Spell"). That's no line
+        // on the big map, or nearly everything would be linked, but their archetypes stand here too, as loose links.
+        const others = new Map();
+        links.forEach(l => {
+            const outward = nodes[l.to].part === FOUND, far = nodes[outward ? l.to : l.from], other = map.byName.get(far.card.home);
+            if (l.aside || far.part === OWN || other === undefined || other === star || (past() && map.stars[other].born > time.goal)) return;
+            if (near.some(n => n.star === other && n.outward === outward)) return;
+            const key = `${other} ${outward}`;
+            if (!others.has(key)) others.set(key, { other, outward, first: far.id, from: new Map(), to: new Set() });
+            const link = others.get(key);
+            link.first = Math.min(link.first, far.id);
+            if (!link.from.has(l.from)) link.from.set(l.from, l.say);
+            link.to.add(l.to);
+        });
+        [...others.values()].sort((a, b) => a.first - b.first).forEach(({ other, outward, from, to }) => { // the best card first, as in the file
+            const [[best, say]] = from, theirs = outward ? [...to] : [...from.keys()];
+            near.push({
+                id: near.length, star: other, outward, loose: data.says[say], mixed: new Set([...from.values()].map(s => data.says[s])).size > 1, card: nodes[best].card.name, found: to.size, more: from.size - 1, from: [...from.keys()], to: [...to], theirs, ends: theirs
             });
         });
         const notes = new Map((data.notes || []).filter(([from]) => place.has(from)).map(([from, say, note]) => [`${place.get(from)} ${say}`, note]));
@@ -736,8 +757,12 @@
         getJson(`archetypes/${star.slug}.json`).then(data => {
             if (open !== i || world) return; // moved on in the meantime
             worldData = data;
+            const expected = starDistance();
             world = buildWorld(i, data);
             pen.room(world.cast.length);
+            // With only loose links there's a side for them after all, so the middle moves
+            if (flight) Object.assign(flight.to, { d: starDistance() }, middle());
+            else Object.assign(cam, cam.d === expected ? { d: starDistance() } : null, middle());
             wake();
             const best = [...world.cast].sort((a, b) => b.out.length + b.into.length - a.out.length - a.into.length).map(n => n.card);
             wantImages(best);
@@ -1647,7 +1672,7 @@
             const { at, clear } = nodes[i];
             if (!at) return;
             const c = gateStrip() ? { x, y: y + (at.y - y) * 0.6 } : { x: x + (at.x - x) * 0.6, y };
-            pen.line(strong ? STRONG_GATE_LINE : GATE_LINE, ink, fade * clear * (strong ? 0.85 : busy ? 0.05 : 0.35), { x, y }, c, at);
+            pen.line(strong ? STRONG_GATE_LINE : GATE_LINE, ink, fade * clear * (strong ? 0.85 : busy ? 0.05 : near.loose ? 0.17 : 0.35), { x, y }, c, at);
             if (!strong || still.matches) return;
             const t = (now / 1500 + n * 0.618) % 1;
             const p = onCurve({ x, y }, c, at, near.outward ? 1 - t : t);
@@ -1734,10 +1759,13 @@
     // ---------- The linked archetypes at the edges of the map ----------
 
     const NEAR_TITLES = ['Archetypes that find them', 'Archetypes they find'];
+    const LOOSE_TITLES = ['Loosely linked archetypes that find them', 'Loosely linked archetypes they find'];
     const ROW_TITLES = ['Find its<br>cards ↓', 'Its cards<br>find ↓']; // read on in the names behind it
     /** "Diabellze the White Witch and 1 more find 3 cards here" */
     const nearSay = ({ outward, card, found, more }, here) =>
         `${esc(card)} ${more ? `and ${more} more find` : 'finds'} ${here && outward ? `${found} of its cards` : count(found, 'card')}${here && !outward ? ' here' : ''}`;
+    /** The search behind a loose link, in the card's own words. */
+    const looseSay = near => (near.loose ? `${near.mixed ? ', for example with ' : ': '}“${esc(near.loose)}”` : '');
     const nearDot = near => `<i style="--ink: ${map.stars[near.star].ink}"></i>`;
 
     function renderGates() {
@@ -1761,7 +1789,7 @@
             const list = all.slice(0, n);
             if (!strip) list.sort((a, b) => height(a) - height(b)); // the lines cross less
             return `<div class="sm-gate-side ${outward ? 'is-found' : 'is-finder'}"><p>${rows ? `<span aria-hidden="true">${ROW_TITLES[outward]}</span><span class="sm-only-read">${text}</span>` : text}</p>${list.map(near => `
-                <button type="button" data-star="${near.star}" data-near="${near.id}">${nearDot(near)}<span>${esc(map.stars[near.star].name)}</span></button>`).join('')}
+                <button type="button"${near.loose ? ' class="is-loose"' : ''} data-star="${near.star}" data-near="${near.id}">${nearDot(near)}<span>${esc(map.stars[near.star].name)}</span></button>`).join('')}
                 ${all.length > list.length ? `<button type="button" class="sm-gate-more" data-more="${outward}">${all.length - list.length} more</button>` : ''}</div>`;
         }).join('');
         placeGates();
@@ -1781,7 +1809,7 @@
         caption.hidden = !button || stacked.matches; // there a tap shows it, and the list has the words
         if (!button) return;
         const near = world.near[button.dataset.near];
-        caption.innerHTML = `<b>${esc(map.stars[near.star].name)}</b><span>${nearSay(near, true)}</span>`;
+        caption.innerHTML = `<b>${esc(map.stars[near.star].name)}</b><span>${nearSay(near, true)}${looseSay(near)}</span>`;
     }
     gateBox.addEventListener('pointermove', e => { if (mouseMoved(e)) lightGate(e.target.closest('[data-near]')); });
     gateBox.addEventListener('pointerleave', () => lightGate(null));
@@ -1804,7 +1832,9 @@
         else if (button.dataset.star !== undefined) goToStar(Number(button.dataset.star));
         else {
             if (picked >= 0) unpick();
-            showAllNear(side.querySelector(`[data-more="${button.dataset.more}"]`));
+            const rest = side.querySelector(`[data-more="${button.dataset.more}"]`), lists = side.querySelectorAll(`[data-side="${button.dataset.more}"]`);
+            if (rest) showAllNear(rest);
+            else if (lists.length) lists[lists.length - 1].querySelector('button').focus(); // they're all there already
         }
     });
 
@@ -1944,20 +1974,23 @@
         const other = world.near.find(n => n.star === near.star && n.outward !== near.outward);
         return `<button type="button" class="sm-up" data-up>Back to ${esc(here)}${past() ? `, ${monthName(time.goal)}` : ''}</button>
             ${title('h1', `${finds} finds ${isFound}`)}
-            <p>${nearSay(near, true)}.</p>
+            <p>${nearSay(near, true)}${near.loose ? '' : '.'}${looseSay(near)}</p>
+            ${near.loose ? `<p class="sm-note">A loose link: this search isn’t just for ${esc(isFound)} cards${other && !other.loose ? '. Only the other way round is a line on the big map' : ', so there’s no line between the two on the big map'}.</p>` : ''}
             <button type="button" class="sm-play" data-star="${near.star}">Open ${esc(there)}</button>
             ${near.from.length ? `<h3>${esc(finds)} cards that find</h3>${cardButtons(near.from)}` : ''}
             ${near.to.length ? `<h3>${esc(isFound)} cards they find</h3>${cardButtons(near.to)}` : ''}
             ${other ? `<h3>The other way round</h3><div class="sm-row"><button type="button" class="sm-pill" data-link="${other.id}">${esc(isFound)} finds ${esc(finds)}</button></div>` : ''}`;
     }
 
-    /** The linked archetypes in one direction: the strongest links, the rest behind a button. */
+    /** The linked archetypes in one direction: the strongest links, the rest behind a button, and then the loose links. */
     function nearHtml(outward) {
-        const list = world.near.filter(n => n.outward === !!outward);
+        const all = world.near.filter(n => n.outward === !!outward), list = all.filter(n => !n.loose), loose = all.filter(n => n.loose);
         const first = list.length > NEAR_LISTED + 1 ? NEAR_LISTED : list.length;
-        return !list.length ? '' : `<h3>${NEAR_TITLES[outward]}</h3><ul class="sm-near">${list.map((near, n) => `
-            <li${n < first ? '' : ' hidden'}><button type="button" data-star="${near.star}" data-near="${near.id}">${nearDot(near)}${esc(map.stars[near.star].name)}<span>${nearSay(near)}</span></button></li>`).join('')}</ul>
-            ${first < list.length ? `<button type="button" class="sm-up sm-all" data-more="${outward}">Show all ${list.length}</button>` : ''}`;
+        const rows = (nears, most) => `<ul class="sm-near" data-side="${outward}">${nears.map((near, n) => `
+            <li${n < most ? '' : ' hidden'}><button type="button" data-star="${near.star}" data-near="${near.id}">${nearDot(near)}${esc(map.stars[near.star].name)}<span>${nearSay(near)}${looseSay(near)}</span></button></li>`).join('')}</ul>`;
+        return `${list.length ? `<h3>${NEAR_TITLES[outward]}</h3>${rows(list, first)}` : ''}
+            ${first < list.length ? `<button type="button" class="sm-up sm-all" data-more="${outward}">Show all ${list.length}</button>` : ''}
+            ${loose.length ? `<h3>${LOOSE_TITLES[outward]}</h3>${rows(loose, loose.length)}` : ''}`;
     }
     function showAllNear(button) {
         if (!button) return;
