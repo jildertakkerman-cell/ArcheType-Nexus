@@ -25,11 +25,14 @@
     <link rel="stylesheet" href="../assets/css/cookie-consent.css">
     <!-- The card browser's colours, top bar and buttons, then what only this page has.
          ?v= makes browsers fetch these again after a change; bump it when you edit them. -->
-    <link rel="stylesheet" href="../assets/css/card-browser.css?v=2026-12-27.2">
-    <link rel="stylesheet" href="../assets/css/search-map.css?v=2026-12-27.1">
+    <link rel="stylesheet" href="../assets/css/card-browser.css?v=2026-12-28.1">
+    <link rel="stylesheet" href="../assets/css/search-map.css?v=2026-12-28.14">
 
-    <script src="../assets/js/search-map.js?v=2026-12-27.1" defer></script>
-    <script src="../assets/js/site-footer.js" defer></script>
+    <script src="../assets/js/card-name-search.js?v=2026-12-27.1" defer></script>
+    <script src="../assets/js/card-text.js?v=2026-12-28.1" defer></script>
+    <script src="../assets/js/search-map-music.js?v=2026-12-28.2" defer></script>
+    <script src="../assets/js/search-map.js?v=2026-12-28.16" defer></script>
+    <!-- No site-footer.js (the Ko-fi row) on purpose: the map fills the window, with nothing under it -->
 </head>
 
 <body class="cb-page sm-page">
@@ -48,10 +51,22 @@
                 <span class="cb-crumb-sep" aria-hidden="true">/</span>
                 <span aria-current="page">Search map</span>
             </nav>
-            <!-- Phones show the title here instead of the breadcrumb -->
-            <p class="cb-topbar-title" aria-hidden="true">Search map</p>
             <div class="cb-top-actions">
                 <a class="cb-btn" href="All-Cards.html">All cards</a>
+            </div>
+            <div id="sm-search" class="sm-search" role="search">
+                <div class="sm-search-box">
+                    <svg class="cb-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                        <circle cx="11" cy="11" r="7"></circle>
+                        <path d="m20 20-3.8-3.8"></path>
+                    </svg>
+                    <input id="sm-find" type="search" role="combobox" aria-expanded="false" aria-controls="sm-list" aria-autocomplete="list"
+                        aria-label="Find an archetype or card" placeholder="Archetype or card" autocomplete="off" spellcheck="false" enterkeyhint="go">
+                </div>
+                <div id="sm-hits" class="sm-hits" hidden>
+                    <p id="sm-hits-say" role="status"></p>
+                    <div id="sm-list" role="listbox" aria-label="Archetypes and cards"></div>
+                </div>
             </div>
         </div>
     </header>
@@ -62,12 +77,35 @@
                 aria-label="Star map of archetypes and the cards that find each other. The list beside it has the same links as text."></canvas>
             <p id="sm-load" class="sm-load" role="status">Loading the map…</p>
             <div id="sm-tip" class="sm-tip" hidden></div>
-            <button id="sm-back" class="sm-back" type="button" hidden>All archetypes</button>
+            <div class="sm-top">
+                <button id="sm-back" class="sm-back" type="button" aria-label="All archetypes" hidden>All<span> archetypes</span></button>
+                <nav id="sm-trail" class="sm-trail" aria-label="Where you’ve been" hidden><ol id="sm-trail-list"></ol></nav>
+            </div>
+            <nav id="sm-gates" class="sm-gates" aria-label="Linked archetypes"></nav>
+            <p id="sm-caption" class="sm-tip sm-caption" hidden></p>
+            <div id="sm-move" class="sm-move" role="group" aria-label="Move through the map">
+                <button type="button" data-push="1 0 0" aria-label="Move right" style="--turn: 0deg; --ink: #ff6b72"><svg viewBox="0 0 42 24" aria-hidden="true" focusable="false"><path d="M25 10.7h6V5.5L42 12l-11 6.5v-5.2h-6z"></path></svg><b aria-hidden="true">X</b></button>
+                <button type="button" class="is-back" data-push="-1 0 0" aria-label="Move left" style="--turn: 180deg; --ink: #ff6b72"><svg viewBox="0 0 42 24" aria-hidden="true" focusable="false"><path d="M25 10.7h6V5.5L42 12l-11 6.5v-5.2h-6z"></path></svg></button>
+                <button type="button" data-push="0 -1 0" aria-label="Move up" style="--turn: -90deg; --ink: #5fd08a"><svg viewBox="0 0 42 24" aria-hidden="true" focusable="false"><path d="M25 10.7h6V5.5L42 12l-11 6.5v-5.2h-6z"></path></svg><b aria-hidden="true">Y</b></button>
+                <button type="button" class="is-back" data-push="0 1 0" aria-label="Move down" style="--turn: 90deg; --ink: #5fd08a"><svg viewBox="0 0 42 24" aria-hidden="true" focusable="false"><path d="M25 10.7h6V5.5L42 12l-11 6.5v-5.2h-6z"></path></svg></button>
+                <button type="button" data-push="0 0 1" aria-label="Move forward" style="--turn: -42deg; --ink: #6aa8ff; --far: 0.92"><svg viewBox="0 0 42 24" aria-hidden="true" focusable="false"><path d="M25 10.7h6V5.5L42 12l-11 6.5v-5.2h-6z"></path></svg><b aria-hidden="true">Z</b></button>
+                <button type="button" class="is-back" data-push="0 0 -1" aria-label="Move back" style="--turn: 138deg; --ink: #6aa8ff; --far: 1.08"><svg viewBox="0 0 42 24" aria-hidden="true" focusable="false"><path d="M25 10.7h6V5.5L42 12l-11 6.5v-5.2h-6z"></path></svg></button>
+                <!-- For the pointer; the keyboard and screen readers have the same two buttons right below -->
+                <button type="button" data-zoom="1" aria-label="Zoom in" aria-hidden="true" tabindex="-1"><svg class="cb-icon" viewBox="0 0 24 24" focusable="false"><path d="M12 5v14M5 12h14"></path></svg></button>
+                <button type="button" data-zoom="-1" aria-label="Zoom out" aria-hidden="true" tabindex="-1"><svg class="cb-icon" viewBox="0 0 24 24" focusable="false"><path d="M5 12h14"></path></svg></button>
+            </div>
             <div class="sm-zoom">
                 <button id="sm-in" type="button" aria-label="Zoom in">+</button>
                 <button id="sm-out" type="button" aria-label="Zoom out">&minus;</button>
             </div>
-            <p class="sm-hint">Drag to turn, scroll to zoom</p>
+            <button id="sm-music" class="sm-music" type="button" aria-label="Music" aria-pressed="false">
+                <svg class="cb-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"></path>
+                    <path class="sm-music-on" d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"></path>
+                    <path class="sm-music-off" d="m16 9.5 5 5m0-5-5 5"></path>
+                </svg>
+            </button>
+            <p class="sm-hint">Drag to turn, scroll to zoom<span>Hold both mouse buttons to fly</span></p>
         </section>
         <aside id="sm-side" class="sm-side" aria-label="Details" tabindex="-1">
             <h1 class="sm-title">Search map</h1>

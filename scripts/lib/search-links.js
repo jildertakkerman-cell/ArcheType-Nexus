@@ -256,7 +256,24 @@ function reader(cards, sets) {
         return [...best.values()];
     }
 
-    return { read, family };
+    /**
+     * Why a card fits a sentence that names something else: 'a "Blaze Accelerator" card' for Blaze Cannon in "add 1 "Blaze
+     * Accelerator" card". Empty when its own name says it, or its text doesn't.
+     */
+    function treatedAs(card, say) {
+        const clause = card.text.match(/always treated as (an? )?(?:card )?((?:["“][^"”]+["”](?:,? and |, )?)+)( cards?)?/i);
+        if (!clause) return '';
+        // Not the names after "except", or in "1 card that mentions "Umi""
+        const wanted = [...say.replace(/\b(?:except|mentions?|lists?)\b[^.;"“]*["“][^"”]+["”]/gi, ' ').matchAll(NAME)].map(m => plain(m[1]));
+        const has = (name, part) => ` ${name}`.includes(` ${part}`);
+        const names = [...clause[2].matchAll(NAME)].map(m => m[1]);
+        const at = names.findIndex(name => wanted.some(w => has(plain(name), w) && !has(card.plain, w)));
+        if (at < 0) return '';
+        if (!clause[1] && !clause[3]) return `"${names[at]}"`;
+        return `${/^[aeiou]/i.test(names[at]) ? 'an' : at === 0 && clause[1] ? clause[1].trim() : 'a'} "${names[at]}" card`;
+    }
+
+    return { read, family, treatedAs };
 }
 
 module.exports = { reader, plain, KINDS };

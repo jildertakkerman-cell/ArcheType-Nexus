@@ -7,20 +7,113 @@
  */
 
 .sm-page {
-    --sm-bar: 0px; /* height of the top bar while it sticks (phones, see card-browser.css) */
+    --sm-bar: 0px; /* height of the top bar while it sticks (up to 900px) */
+
+    /* Exactly the window: the bar takes what it needs and the map gets the rest, so the page itself never scrolls */
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+}
+.sm-page .cb-topbar {
+    position: relative;
+    z-index: 40; /* the search results lie over the map */
 }
 
 /* The map runs from edge to edge, so the top bar does too */
 .sm-page .cb-topbar-inner {
     max-width: none;
+    padding-right: 22px; /* the search ends where the list does */
+}
+
+/* The search in the top bar */
+.sm-search,
+.sm-search-box { position: relative; }
+.sm-search { flex: 0 1 336px; }
+.sm-search .cb-icon {
+    position: absolute;
+    left: 12px;
+    top: 11px;
+    width: 18px;
+    height: 18px;
+    color: var(--cb-faint);
+    pointer-events: none;
+}
+.sm-search input {
+    display: block;
+    width: 100%;
+    height: 40px;
+    padding: 0 12px 0 38px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 10px;
+    background: var(--cb-surface-2);
+    font-size: 16px; /* smaller makes iPhones zoom in */
+}
+.sm-search input::placeholder { color: var(--cb-faint); }
+/* Over the list beside the map, so the map stays in sight */
+.sm-hits {
+    position: absolute;
+    right: -12px;
+    top: calc(100% + 8px);
+    width: 360px;
+    max-height: min(620px, calc(100vh - 90px));
+    padding: 6px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 14px;
+    background: var(--cb-bg-deep);
+    box-shadow: 0 18px 44px rgba(2, 6, 23, 0.6);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.sm-hits p {
+    margin: 0;
+    padding: 10px 10px 5px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--cb-faint);
+}
+.sm-hits p:empty { display: none; }
+.sm-hit {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+    min-height: 40px;
+    padding: 6px 10px;
+    border-radius: 9px;
+    cursor: pointer;
+    font-size: 14.5px;
+    font-weight: 600;
+    line-height: 1.25;
+}
+.sm-hit[aria-selected="true"] { background: #26325c; }
+.sm-hit small {
+    max-width: 130px;
+    text-align: right;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--cb-muted);
+}
+.sm-hit .is-card {
+    justify-self: center;
+    width: 13px;
+    height: 19px;
+    border: 1px solid rgba(255, 255, 255, 0.45);
+    border-radius: 2px;
+    background: var(--ink);
+}
+#sm-list > .sm-hit {
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: 6px;
+    color: var(--cb-accent);
 }
 
 .sm-main {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 380px;
-    height: calc(100vh - 61px);
-    height: calc(100dvh - 61px);
-    min-height: 460px;
+    flex: 1;
+    min-height: 0;
 }
 
 /* ---------- The map ---------- */
@@ -45,6 +138,7 @@
 }
 .sm-sky.is-point { cursor: pointer; }
 .sm-sky.is-grab { cursor: grabbing; }
+.sm-sky.is-fly { cursor: crosshair; }
 
 .sm-load {
     position: absolute;
@@ -78,6 +172,7 @@
 }
 
 .sm-back,
+.sm-music,
 .sm-zoom button {
     border: 1px solid var(--cb-border-strong);
     border-radius: 12px;
@@ -85,17 +180,88 @@
     font-weight: 600;
 }
 .sm-back:hover,
+.sm-music:hover,
 .sm-zoom button:hover {
     border-color: var(--cb-accent);
 }
-.sm-back {
+/* The way back: to the big map, and along the trail of visited archetypes */
+.sm-top {
     position: absolute;
     left: 16px;
+    right: 152px; /* the archetypes on the right start as high as this */
     top: 16px;
+    display: flex;
+    gap: 8px;
+    pointer-events: none;
+}
+.sm-top > * { pointer-events: auto; }
+.sm-back {
+    position: relative;
+    flex: none;
     height: 44px;
     padding: 0 16px 0 38px;
     font-size: 15px;
 }
+.sm-trail {
+    min-width: 0;
+    height: 44px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 12px;
+    background: rgba(19, 28, 49, 0.9);
+    overflow: hidden;
+}
+.sm-trail ol {
+    display: flex;
+    align-items: center;
+    height: 100%;
+    margin: 0;
+    padding: 0 7px;
+    list-style: none;
+    overflow-x: auto;
+    scrollbar-width: none;
+    white-space: nowrap;
+    font-size: 14px;
+    font-weight: 600;
+}
+.sm-trail.is-long ol {
+    -webkit-mask-image: linear-gradient(90deg, transparent, #000 28px);
+    mask-image: linear-gradient(90deg, transparent, #000 28px);
+    padding-left: 20px;
+}
+.sm-trail li {
+    display: flex;
+    flex: none;
+    align-items: center;
+    height: 100%;
+}
+.sm-trail li + li::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    margin: 0 3px 0 1px;
+    border: solid var(--cb-faint);
+    border-width: 2px 2px 0 0;
+    transform: rotate(45deg);
+}
+.sm-trail .sm-trail-say + li::before { content: none; }
+.sm-trail button {
+    height: 100%;
+    padding: 0 8px;
+    color: var(--cb-accent);
+}
+.sm-trail button:hover {
+    color: #fff;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.sm-trail button:focus-visible { outline-offset: -4px; }
+.sm-trail [aria-current],
+.sm-trail-say { padding: 0 8px; }
+.sm-trail-say {
+    font-weight: 500;
+    color: var(--cb-muted);
+}
+.sm-trail [aria-current]::before { margin-left: -7px; margin-right: 11px; }
 .sm-back::before {
     content: '';
     position: absolute;
@@ -120,14 +286,255 @@
     font-size: 21px;
     line-height: 1;
 }
-.sm-hint {
+.sm-music {
     position: absolute;
     left: 84px; /* beside the cookie settings button */
-    bottom: 26px;
+    bottom: 16px;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    color: var(--cb-muted);
+}
+.sm-music .cb-icon {
+    width: 20px;
+    height: 20px;
+}
+.sm-music[aria-pressed="true"] {
+    border-color: var(--cb-accent);
+    color: var(--cb-text);
+}
+.sm-music[aria-pressed="false"] .sm-music-on,
+.sm-music[aria-pressed="true"] .sm-music-off { display: none; }
+/* The x, y and z axis, as 3D programs draw them: hold an arrow to move that way, or a half of the middle to zoom.
+   Centred above the zoom buttons. search-map.js looks up which part the pointer is on, so all of the disc works. */
+.sm-move {
+    position: absolute;
+    right: 6px;
+    bottom: 68px;
+    width: 116px;
+    height: 116px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 50%;
+    background: rgba(19, 28, 49, 0.9);
+    cursor: pointer;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+}
+.sm-move button {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    pointer-events: none;
+}
+/* Every arrow points to the right in its own box, which turns around the middle of the disc */
+.sm-move [data-push] {
+    width: 56px;
+    height: 24px;
+    margin-top: -12px;
+    border-radius: 6px;
+    transform: rotate(var(--turn)) scale(var(--far, 1));
+    transform-origin: 0 50%;
+    color: var(--ink);
+}
+.sm-move [data-push] svg {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 42px;
+    height: 24px;
+    fill: currentColor;
+}
+.sm-move b {
+    position: absolute;
+    left: 49px;
+    top: 50%;
+    font-size: 13px;
+    font-weight: 800;
+    line-height: 1;
+    transform: translate(-50%, -50%) rotate(calc(-1 * var(--turn)));
+}
+.sm-move .is-back svg { opacity: 0.5; } /* the other way along the axis */
+.sm-move .is-hot svg,
+.sm-move .is-on svg,
+.sm-move :focus-visible svg { opacity: 1; }
+.sm-move [data-push].is-hot { color: color-mix(in srgb, var(--ink) 60%, #fff); }
+.sm-move [data-push].is-on { color: #fff; }
+.sm-move button:focus-visible { outline-offset: -2px; }
+/* The zoom: two halves of a round button, in above and out below */
+.sm-move [data-zoom] {
+    display: grid;
+    place-items: center;
+    width: 42px;
+    height: 21px;
+    margin: -21px 0 0 -21px;
+    border-radius: 21px 21px 0 0;
+    background: #2c3966;
+    color: #eef2fb;
+}
+.sm-move [data-zoom="-1"] {
+    margin-top: 0;
+    border-radius: 0 0 21px 21px;
+    box-shadow: 0 -1px var(--cb-bg-deep);
+}
+.sm-move [data-zoom].is-hot { background: #414f8a; }
+.sm-move [data-zoom].is-on { background: var(--cb-accent-fill); }
+.sm-gates.is-strip ~ .sm-move { bottom: 126px; } /* above the row of linked archetypes */
+.sm-hint {
+    position: absolute;
+    left: 142px; /* beside the speaker */
+    bottom: 19px;
     margin: 0;
     font-size: 13px;
+    line-height: 1.45;
     color: var(--cb-faint);
     pointer-events: none;
+}
+.sm-hint span { display: block; }
+@media not all and (any-pointer: fine) {
+    .sm-hint span { display: none; } /* no mouse, no flying */
+}
+
+/* Linked archetypes at the edges of an opened one: a star with a name, and a line on the map to the card that links them */
+.sm-gates {
+    position: absolute;
+    inset: 16px 12px 72px;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.4s, visibility 0.4s;
+}
+.sm-gates.is-on {
+    opacity: 1;
+    visibility: visible;
+}
+.sm-gate-side {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 128px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+}
+.sm-gate-side.is-finder {
+    left: 0;
+    top: 60px; /* under the button */
+}
+.sm-gate-side.is-found {
+    right: 0;
+    bottom: 118px; /* above the arrows */
+}
+.sm-gate-side p {
+    margin: 0 4px 8px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 1.3;
+    text-wrap: balance;
+    color: var(--cb-muted);
+}
+.sm-gate-side.is-finder p { text-align: right; }
+.sm-gates button {
+    display: grid;
+    grid-template-columns: 18px minmax(0, 1fr);
+    align-items: center;
+    gap: 5px;
+    flex: 0 1 40px;
+    grid-auto-rows: minmax(30px, auto); /* a longer name makes it higher */
+    margin-bottom: 2px;
+    padding: 0 6px 0 0;
+    border-radius: 9px;
+    pointer-events: auto;
+    text-align: left;
+    font-size: 13.5px;
+    font-weight: 600;
+    line-height: 1.1;
+    color: #eef2fb;
+    text-shadow: 0 0 4px #070b17, 0 0 4px #070b17, 0 1px 2px #070b17;
+    transition: opacity 0.2s, background-color 0.2s;
+}
+/* The star is on the side of the cards */
+.sm-gate-side.is-finder button {
+    grid-template-columns: minmax(0, 1fr) 18px;
+    padding: 0 0 0 6px;
+    text-align: right;
+}
+.sm-gate-side.is-finder i { order: 1; }
+.sm-gates button.is-dim { opacity: 0.35; }
+.sm-gates button:hover,
+.sm-gates button:focus-visible {
+    background: #26325c;
+    opacity: 1;
+}
+.sm-gates i,
+.sm-near i,
+.sm-hit .is-star {
+    width: 18px;
+    height: 18px;
+    background: radial-gradient(circle closest-side, #fff 12%, var(--ink) 30%, color-mix(in srgb, var(--ink) 30%, transparent) 50%, transparent);
+}
+.sm-gates button.sm-gate-more {
+    display: block;
+    padding: 0 23px;
+    color: var(--cb-accent);
+}
+
+/* A small map has them in one row along the bottom */
+.sm-gates.is-strip {
+    inset: auto 0 76px;
+    display: flex;
+    gap: 14px;
+    padding: 0 40px 0 12px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent);
+    mask-image: linear-gradient(90deg, #000 calc(100% - 40px), transparent);
+}
+.sm-gates.is-strip.is-on { pointer-events: auto; }
+.is-strip .sm-gate-side {
+    position: static;
+    flex: none;
+    width: auto;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+}
+.is-strip .sm-gate-side p {
+    width: min-content;
+    min-width: 84px;
+    margin: 0;
+    text-align: left;
+}
+.is-strip .sm-gate-side button {
+    grid-template-columns: 18px auto;
+    flex: none;
+    height: 40px;
+    margin: 0;
+    padding: 0 12px 0 7px;
+    background: rgba(19, 28, 49, 0.9);
+    text-align: left;
+    white-space: nowrap;
+}
+.is-strip .sm-gate-side.is-finder i { order: 0; }
+
+.sm-caption {
+    left: 50%;
+    top: auto;
+    bottom: 16px;
+    width: max-content;
+    max-width: min(420px, 56%);
+    margin: 0;
+    text-wrap: balance;
+    transform: translateX(-50%);
+    text-align: center;
+}
+.is-strip + .sm-caption {
+    left: 16px;
+    bottom: 126px;
+    max-width: calc(100% - 144px); /* beside the arrows */
+    transform: none;
 }
 
 /* ---------- The list beside it ---------- */
@@ -178,25 +585,11 @@
     list-style: none;
 }
 
-.sm-find {
-    width: 100%;
-    height: 46px;
-    margin-top: 18px;
-    padding: 0 14px;
-    border: 1px solid var(--cb-border-strong);
-    border-radius: 12px;
-    background: var(--cb-surface-2);
-    font-size: 16px; /* smaller makes iPhones zoom in */
-}
-.sm-find::placeholder { color: var(--cb-faint); }
-
 .sm-row {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
 }
-.sm-hits:not(:empty) { margin-top: 12px; }
-.sm-hits p { margin: 0; }
 .sm-pill {
     min-height: 40px;
     padding: 0 14px;
@@ -205,12 +598,6 @@
     background: var(--cb-surface-2);
     font-size: 14px;
     font-weight: 600;
-}
-.sm-pill small {
-    margin-left: 7px;
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--cb-faint);
 }
 
 .sm-inks {
@@ -302,13 +689,19 @@
 /* Linked archetypes, with the card that links them */
 .sm-near li + li { margin-top: 4px; }
 .sm-near button {
+    position: relative;
     width: 100%;
-    padding: 8px 12px;
+    padding: 8px 12px 8px 38px;
     border-radius: 10px;
     background: var(--cb-surface-2);
     text-align: left;
     font-size: 14px;
     font-weight: 600;
+}
+.sm-near i {
+    position: absolute;
+    left: 11px;
+    top: 9px;
 }
 .sm-near span {
     display: block;
@@ -317,6 +710,7 @@
     line-height: 1.35;
     color: var(--cb-muted);
 }
+.sm-up.sm-all { margin: 6px 0 0; }
 .sm-pill:hover,
 .sm-names button:hover { border-color: var(--cb-accent); }
 .sm-rank button:hover,
@@ -367,6 +761,71 @@
     background: var(--cb-surface);
 }
 .sm-card .sm-title { font-size: 23px; }
+/* The card's text, one block per effect; what has to happen first is bold (card-text.js) */
+.sm-text {
+    margin-top: 18px;
+    font-size: 15px;
+    line-height: 1.5;
+}
+.sm-text.is-loading { min-height: 180px; } /* about a short text, so the lists under it hardly move */
+.sm-text > * { margin: 12px 0 0; }
+.sm-side .sm-text > :first-child { margin-top: 0; }
+.sm-side .sm-text p b,
+.sm-text b {
+    font-weight: 600;
+    color: #fff;
+}
+.sm-side .sm-text h3 {
+    margin: 20px 0 0;
+    font-size: 13px;
+    color: var(--cb-accent);
+}
+.sm-side .sm-text h3 + p { margin-top: 4px; }
+.sm-side .sm-text .is-note,
+.sm-side .sm-text .is-limit {
+    font-size: 13.5px;
+    color: var(--cb-faint);
+}
+.sm-side .sm-text .is-limit { margin-top: 6px; }
+.sm-side .sm-text .is-story { font-style: italic; }
+.sm-side .sm-text ul {
+    margin-top: 8px;
+    padding-left: 18px;
+    list-style: disc;
+    color: var(--cb-muted);
+}
+.sm-text li + li { margin-top: 6px; }
+.sm-text li::marker { color: var(--cb-faint); }
+.sm-fold { margin-top: 14px; }
+.sm-fold summary {
+    display: flex; /* also takes the browser's own arrow away */
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    cursor: pointer;
+}
+.sm-fold summary::-webkit-details-marker { display: none; }
+.sm-fold h3 { margin: 0; }
+.sm-fold summary span {
+    font-size: 14px;
+    font-variant-numeric: tabular-nums;
+    color: var(--cb-muted);
+}
+.sm-fold summary::after {
+    content: '';
+    width: 9px;
+    height: 9px;
+    margin: 0 4px 5px auto;
+    border: solid var(--cb-muted);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+}
+.sm-fold[open] summary::after {
+    margin-bottom: -5px;
+    transform: rotate(225deg);
+}
+.sm-fold summary:hover::after { border-color: var(--cb-accent); }
+.sm-fold .sm-say:first-of-type { margin-top: 4px; }
 .sm-play {
     width: 100%;
     height: 48px;
@@ -387,6 +846,7 @@
     color: var(--cb-muted);
 }
 .sm-say .sm-names { margin-top: 8px; }
+.sm-side .sm-say p.sm-note { margin: 8px 0 0; }
 .sm-step {
     display: grid;
     grid-template-columns: 34px minmax(0, 1fr);
@@ -413,10 +873,45 @@
     color: var(--cb-accent);
 }
 .sm-side a:hover { color: #fff; }
+/* An opened archetype's own pages, right under its name */
+.sm-go {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 16px;
+}
+.sm-side .sm-go a {
+    display: grid;
+    place-items: center;
+    height: 44px;
+    margin: 0;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 12px;
+    background: var(--cb-surface-2);
+    text-decoration: none;
+    color: var(--cb-text);
+}
+.sm-side .sm-go a:first-child {
+    border-color: transparent;
+    background: var(--cb-accent-fill);
+    color: #fff;
+}
+.sm-side .sm-go a:hover { border-color: var(--cb-accent); }
+.sm-side .sm-go a:first-child:hover { background: #5d55ee; }
 
 /* ---------- Up to 900px: the list under the map ---------- */
 
 @media (max-width: 900px) {
+    .sm-page {
+        --sm-bar: 61px;
+        display: block;
+        height: auto;
+    }
+    .sm-page .cb-topbar {
+        position: sticky;
+        top: 0;
+    }
+    .sm-hits { max-height: 46vh; } /* the keyboard has the lower half */
     .sm-main {
         display: block;
         height: auto;
@@ -438,14 +933,39 @@
     }
     .sm-title { font-size: 24px; }
     .sm-hint { display: none; }
-    .sm-back {
+    .sm-top {
         left: 12px;
+        right: 172px; /* the speaker and the zoom buttons */
         top: 10px;
     }
     .sm-zoom {
         right: 12px;
         top: 10px;
         bottom: auto;
+    }
+    .sm-music {
+        left: auto;
+        right: 116px;
+        top: 10px;
+        bottom: auto;
+    }
+    .sm-gates { bottom: 16px; }
+    .sm-gates.is-strip { bottom: 8px; }
+    .is-strip + .sm-caption {
+        left: 50%;
+        bottom: 56px;
+        max-width: 90%;
+        transform: translateX(-50%);
+    }
+    .sm-move,
+    .sm-gates.is-strip ~ .sm-move {
+        right: 2px;
+        top: 62px;
+        bottom: auto;
+    }
+    .sm-gate-side.is-found { /* the zoom buttons and the arrows are above it here */
+        top: 166px;
+        bottom: 0;
     }
     .sm-kinds { grid-template-columns: 1fr 1fr; }
     .sm-kind {
@@ -457,9 +977,36 @@
 
 @media (max-width: 760px) {
     .sm-page { --sm-bar: 57px; }
-    .sm-page .cb-top-actions .cb-btn { order: 3; } /* right of the title */
+    .sm-page .cb-top-actions .cb-btn { order: 3; } /* right of the search */
+    .sm-search {
+        position: static; /* so the results get as wide as the screen */
+        flex: 1 1 0;
+        min-width: 0;
+        order: 2;
+        margin-left: 0;
+    }
+    .sm-search input { height: 44px; }
+    .sm-move { display: none; } /* it would lie over the cards of so small a map */
+    .has-trail .sm-back { padding-right: 13px; }
+    .has-trail .sm-back span,
+    .sm-trail [aria-current] { display: none; } /* the list's title is right under the map */
+    .sm-search .cb-icon { top: 13px; }
+    .sm-page .cb-topbar-inner { position: relative; }
+    .sm-hits {
+        left: 12px;
+        right: 12px;
+        top: calc(100% + 4px);
+        width: auto;
+    }
+    .sm-page .cb-topbar-inner { padding-right: var(--cb-gutter); }
 }
 
 @media (max-width: 400px) {
     .sm-kind { font-size: 13px; }
+    /* A little narrower, so the trail keeps room for a name */
+    .sm-music,
+    .sm-zoom button { width: 40px; }
+    .sm-zoom { gap: 6px; }
+    .sm-music { right: 104px; }
+    .sm-top { right: 152px; }
 }

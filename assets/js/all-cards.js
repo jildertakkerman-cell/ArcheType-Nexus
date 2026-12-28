@@ -705,8 +705,8 @@
         if (!link) return '';
         const { finds, finders, total, star } = link;
         return `
-            ${finds.length ? `<h3>What it finds in the Deck</h3>${finds.map(([kind, say, of, ids], i) => `
-            <div class="ac-finds" style="--ink: ${LINK_INKS[kind]}"><p>${esc(say)}${/[.!?]$/.test(say) ? '' : '.'}</p>${cardChips(ids, of, FINDS_SHOWN, `finds${i}`)}</div>`).join('')}` : ''}
+            ${finds.length ? `<h3>What it finds in the Deck</h3>${finds.map(([kind, say, of, ids, note], i) => `
+            <div class="ac-finds" style="--ink: ${LINK_INKS[kind]}"><p>${esc(say)}${/[.!?]$/.test(say) ? '' : '.'}</p>${cardChips(ids, of, FINDS_SHOWN, `finds${i}`)}${note ? `<p class="ac-find-note">${esc(note)}</p>` : ''}</div>`).join('')}` : ''}
             ${finders.length ? `<h3>What finds it</h3>${cardChips(finders, total, FINDERS_SHOWN, 'finders')}` : ''}
             ${star ? `<p class="ac-map-link"><a href="Search-Map.html#${star}/${c.id}">See it on the search map</a></p>` : ''}`;
     }

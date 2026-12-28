@@ -7,8 +7,8 @@
 // Every week, after the banlist, the test decks and the tournament tops are refreshed:
 // 1. Reads every card with its gameplay tags and archetypes from Supabase (docs/supabase-tags.md), with the
 //    public key the site uses. Tokens, Skill Cards, anime-only cards and "(Alt Art)" copies are left out.
-//    Real cards the database lacks, or has a row without data for, come from YGOProDeck, so they aren't missing
-//    here; scripts/sql/015_real_cards_without_data.sql puts the ones known on 2026-12-27 in the database.
+//    Real cards the database lacks, or has a row without data for, come from YGOProDeck, with the archetype it
+//    lists: a newly announced card is here the same week. Its gameplay tags follow once the database has the card.
 // 2. Adds what the site's own files know about each card: banlist.json, genesys_points.json, the test decks
 //    (decklists/) and the top-cut lists of the last 12 months (tournament-tops/*.json, "featured").
 // 3. Writes to assets/data/all-cards/:
@@ -31,7 +31,7 @@ const DATA_DIR = path.join(ROOT, 'assets', 'data');
 const OUT_DIR = path.join(DATA_DIR, 'all-cards');
 const CHECK_ONLY = process.argv.includes('--check');
 
-const TEXT_FILES = 16;       // all-cards.js reads the number from index.json
+const TEXT_FILES = 16;       // all-cards.js reads the number from index.json; search-map.js has the same number
 const MIN_SHARE = 0.95;      // fewer cards than this share of last week's: something went wrong, keep the files
 const PAGE_ROWS = 1000;      // Supabase returns at most this many rows per request
 const PARALLEL = 6;
@@ -131,34 +131,28 @@ function kindOf(type) {
 }
 
 /**
- * Real cards the database lacks: no row at all, or a row without data ("Anime Only" by mistake). They are the names
- * in the local card cache that no listed card has; YGOProDeck supplies the card.
+ * Real cards the database lacks: no row at all (new cards, until someone adds them), or a row without data ("Anime
+ * Only" by mistake). YGOProDeck's full list supplies them.
  */
 async function notInDatabase(rows, listed) {
-    const cache = readJson(path.join(DATA_DIR, 'cards-cache.json')); // lower-case name -> card, without passcodes
+    const res = await fetch(CARD_API, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(120000) });
+    if (!res.ok) throw new Error(`YGOProDeck ${res.status}`);
+    const all = (await res.json()).data;
+    if (all.length < rows.length * .5) throw new Error(`YGOProDeck returned only ${all.length} cards`);
     const row = new Map(rows.map(r => [plain(r.cardname), r]));
-    const missing = new Map(Object.values(cache)
-        .filter(card => card.name && plain(card.name) && card.type && !/skill|token/i.test(card.type) && !listed.has(plain(card.name)))
-        .map(card => [plain(card.name), card.name]));
-    if (!missing.size) return [];
-    const names = [...missing.values()];
-    const found = [];
-    for (let i = 0; i < names.length; i += 40) {
-        const res = await fetch(`${CARD_API}&name=${encodeURIComponent(names.slice(i, i + 40).join('|'))}`,
-            { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(45000) });
-        if (res.ok) found.push(...(await res.json()).data);
-        else if (res.status !== 400) throw new Error(`YGOProDeck ${res.status}`); // 400: it knows none of these names
-    }
+    // A new card the database already has under its TCG name can still be under its OCG name there
+    const tcgName = new Map(readJson(path.join(DATA_DIR, 'tcg-card-names.json')).cards.filter(c => c.ocgName).map(c => [plain(c.ocgName), plain(c.name)]));
     // No release date: never printed (video game cards)
     const released = card => card.misc_info && card.misc_info[0] && (card.misc_info[0].tcg_date || card.misc_info[0].ocg_date);
-    return found.filter(card => missing.has(plain(card.name)) && released(card)).map(card => {
+    return all.filter(card => plain(card.name) && !/skill|token/i.test(card.type) && released(card)
+        && ![plain(card.name), tcgName.get(plain(card.name)), nameKey(card.name)].some(name => listed.has(name))).map(card => {
         const monster = /monster/i.test(card.type);
         const misc = (card.misc_info && card.misc_info[0]) || {};
         return {
             cardid: card.id, ...row.get(plain(card.name)), cardname: card.name, format: misc.tcg_date ? 'TCG' : 'OCG', passcode: card.id, cardtype: card.type,
             attribute: monster ? card.attribute : null, types: monster ? card.race : null, property: monster ? null : card.race,
             level: card.level, link: card.linkval, atk: card.atk, def: card.def, pendulumscale: card.scale,
-            description: card.desc, tcgreleasedate: misc.tcg_date || null, ocgreleasedate: misc.ocg_date || null
+            description: card.desc, tcgreleasedate: misc.tcg_date || null, ocgreleasedate: misc.ocg_date || null, archetype: card.archetype
         };
     });
 }
@@ -256,7 +250,8 @@ function rowsJson(head, key, rows) {
 const changed = [];
 function writeIfChanged(name, text) {
     const file = path.join(OUT_DIR, name);
-    if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === text) return;
+    // Git on Windows checks the files out with \r\n
+    if (fs.existsSync(file) && fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n') === text) return;
     changed.push(name);
     if (CHECK_ONLY) return;
     fs.mkdirSync(OUT_DIR, { recursive: true });
@@ -316,6 +311,10 @@ async function main() {
     // as the one with the most cards.
     const archetypeName = new Map(data.archetypes.map(a => [a.archetypeid, a.archetypename]));
     const links = data.archetypeCards.filter(l => roles.has(l.cardid) && archetypeName.has(l.archetypeid));
+    // Cards filled in from YGOProDeck bring their own
+    const archetypeId = new Map(data.archetypes.map(a => [plain(a.archetypename), a.archetypeid]));
+    cards.filter(c => c.archetype && archetypeId.has(plain(c.archetype)) && !links.some(l => l.cardid === c.cardid))
+        .forEach(c => links.push({ cardid: c.cardid, archetypeid: archetypeId.get(plain(c.archetype)) }));
     const size = new Map();
     links.forEach(l => size.set(l.archetypeid, (size.get(l.archetypeid) || 0) + 1));
     const spelling = new Map();

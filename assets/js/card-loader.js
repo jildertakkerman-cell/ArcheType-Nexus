@@ -52,6 +52,7 @@ window.CardLoader = (function () {
     const DISCORD_LINKS_URL = resolveAssetUrl('../data/discord_links.json', '/assets/data/discord_links.json');
     const DECKLIST_INDEX_URL = resolveAssetUrl('../data/decklists/index.json', '../assets/data/decklists/index.json');
     const TCG_NAMES_URL = resolveAssetUrl('../data/tcg-card-names.json', '../assets/data/tcg-card-names.json');
+    const SEARCH_MAP_PAGES_URL = resolveAssetUrl('../data/search-links/pages.json', '../assets/data/search-links/pages.json');
     const DECKLIST_SCRIPT_URL = resolveAssetUrl('decklist.js', '../assets/js/decklist.js');
     const COUNTERS_SCRIPT_URL = resolveAssetUrl('side-counters.js', '../assets/js/side-counters.js');
     const TOPS_SCRIPT_URL = resolveAssetUrl('tournament-tops.js', '../assets/js/tournament-tops.js');
@@ -4792,6 +4793,7 @@ window.CardLoader = (function () {
                     <span class="hidden lg:inline-block font-semibold text-gray-300 group-hover:text-white transition-colors text-left">Cards</span>
                 </a>
             `;
+            addSearchMapLink(container);
         } else {
             container.innerHTML = `
                 <a href="${targetUrl}" class="${buttonClasses}" target="_blank">
@@ -4804,6 +4806,35 @@ window.CardLoader = (function () {
                 </a>
             `;
         }
+    }
+
+    /**
+     * Adds "Search map" next to Cards in the bar: this archetype on pages/Search-Map.html. pages.json (written by
+     * scripts/build-search-links.js) knows which pages are on the map; the others get no button.
+     */
+    async function addSearchMapLink(container) {
+        const page = decodeURIComponent(window.location.pathname.split('/').pop() || '')
+            .replace(/\.html$/i, '').toLowerCase().replace(/[\s-]+/g, '-');
+        let star = '';
+        try {
+            const response = await fetch(SEARCH_MAP_PAGES_URL);
+            if (response.ok) star = (await response.json())[page];
+        } catch (error) {
+            console.warn('[CardLoader] No Search map link:', error);
+        }
+        if (!star || container.querySelector('[data-search-map]')) return;
+
+        // "New" until the reader has opened the map once (search-map.js keeps that)
+        let isNew = Date.now() < Date.parse('2027-04-01');
+        try { isNew = isNew && !localStorage.getItem('sm-visited'); } catch (_) { /* no storage: keep the tag */ }
+        container.insertAdjacentHTML('beforeend', `
+            <a href="../pages/Search-Map.html#${encodeURIComponent(star)}" target="_blank" rel="noopener" data-search-map class="group flex items-center justify-center lg:justify-start gap-3 w-full lg:px-4 lg:py-2 lg:rounded-full hover:bg-slate-800 transition-colors" title="Search map: which cards find each other" aria-label="Search map">
+                <div class="relative flex items-center justify-center w-10 h-10 lg:w-12 lg:h-12 rounded-full bg-[#1e293b] transition-all duration-300 shadow-md border border-indigo-500/30 lg:border-none" style="color: #fb923c">
+                    <i class="fas fa-project-diagram text-lg lg:text-xl"></i>
+                    ${isNew ? '<span class="absolute text-white font-bold px-1.5 py-0.5 rounded-full" style="top: -9px; left: 55%; background: #c2410c; font-size: 10px; line-height: 1.1">New</span>' : ''}
+                </div>
+                <span class="hidden lg:inline-block font-semibold text-gray-300 group-hover:text-white transition-colors text-left">Search map</span>
+            </a>`);
     }
 
     /**

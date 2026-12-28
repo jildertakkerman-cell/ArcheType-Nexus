@@ -111,7 +111,14 @@ jobs:
       - name: Build All Cards
         run: node scripts/build-all-cards.js
 
-      # Reads the card list written above.
+      # Checks the Search map's links in the duel engine: runs the script of every card that looks into the Deck over
+      # every Main Deck card, with ProjectIgnis' current scripts and databases (fetched into a temporary folder; the
+      # committed card data stays the combo audit's). Writes scripts/data/search-links-engine.json: links the engine
+      # refuses, links only it knows, and the archetype codes of new cards. A failure keeps last week's verdicts.
+      - name: Check Search Links in the Engine
+        run: node --no-warnings scripts/probe-search-links.mjs || echo "::warning::The Search map's engine check failed; the map uses last week's verdicts."
+
+      # Reads the card list and the verdicts written above. New cards join the map here.
       - name: Build Search Links
         run: node scripts/build-search-links.js
 

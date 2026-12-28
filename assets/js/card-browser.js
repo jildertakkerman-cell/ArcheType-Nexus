@@ -234,6 +234,7 @@ window.CardBrowser = (function () {
         bindEvents(container);
         rendered = true;
         renderHero();
+        loadSearchMap();
         loadSmallWorld();
         // A shared link with ?card= scrolls to that card and opens it.
         update({ reveal: !!state.card });
@@ -673,25 +674,93 @@ window.CardBrowser = (function () {
     }
 
     function renderPage(container) {
-        // #cb-sw is filled by loadSmallWorld() when the archetype has a test deck
+        // #cb-map is filled by loadSearchMap(), #cb-sw by loadSmallWorld() when the archetype has a test deck
         container.innerHTML = newestHtml()
+            + '<section class="cb-wrap cb-sw" id="cb-map" hidden></section>'
             + '<section class="cb-wrap cb-sw" id="cb-sw" hidden></section>'
             + '<section class="cb-wrap cb-sw cb-gs" id="cb-gs" hidden></section>'
-            + searchMapHtml()
             + toolbarHtml() + bodyHtml();
     }
 
-    /** A row that opens this archetype on the Search map (pages/Search-Map.html), which has the same address names. */
-    function searchMapHtml() {
-        const slug = archetype.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join('-');
-        return `
-            <div class="cb-wrap cb-sw cb-gs">
-                <a class="cb-sw-box cb-sw-summary cb-map-row" href="Search-Map.html#${encodeURIComponent(slug)}">
+    // ---------- The way to the Search map ----------
+
+    const MAP_DATA = '../assets/data/search-links/';
+    // Links and cards in the map's colours: adds, Summons, Sets, sends; Normal, Effect, Ritual, Fusion, Synchro, Xyz, Link, Spell, Trap
+    const MAP_LINKS = ['#5b9cf5', '#2fae7a', '#e0793c', '#a97bea'];
+    const MAP_FRAMES = ['#c8a657', '#b4673a', '#5679bd', '#8653a6', '#c9ced6', '#4a4f63', '#2a6aae', '#1d8a78', '#ab4279'];
+    const MAP_SENDS = 3;
+
+    /** A row that opens this archetype on the Search map (pages/Search-Map.html), with a drawing of its best chain. */
+    async function loadSearchMap() {
+        const get = async file => {
+            const resp = await fetch(MAP_DATA + file);
+            return resp.ok ? resp.json() : null;
+        };
+        try {
+            const key = archetype.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).join('-');
+            const pages = await get('pages.json') || {};
+            const star = pages[key] || (Object.values(pages).includes(key) ? key : '');
+            const data = star && await get(`archetypes/${star}.json`);
+            // "D.D." and "D/D" have the same key, so its cards have to be there too
+            if (!data || !data.cards.some(([id], i) => i < data.own && cardById.has(String(id)))) return;
+            const best = bestChain(data);
+            const box = $('cb-map');
+            box.innerHTML = `
+                <a class="cb-sw-box cb-map-row" href="Search-Map.html#${encodeURIComponent(star)}">
+                    ${best ? chainSvg(data, best) : ''}
                     <span class="cb-label">Search map</span>
-                    <span class="cb-sw-line">See which cards find each other in the Deck</span>
-                    <span class="cb-sw-toggle">${icon('right')}</span>
-                </a>
-            </div>`;
+                    <span class="cb-map-line">${best ? `Start with <b>${esc(data.cards[best.from][1])}</b>: it finds ${best.first} card${best.first === 1 ? '' : 's'}${best.more ? `, and those find ${best.more} more` : ''}` : 'See which cards find each other in the Deck'}</span>
+                    <span class="cb-map-go">Open the map ${icon('right')}</span>
+                </a>`;
+            box.hidden = false;
+        } catch (err) {
+            console.warn('[CardBrowser] No Search map row:', err);
+        }
+    }
+
+    /** The card that finds the most others itself, and what they lead to: counted as on the map (search-map.js, reach). */
+    function bestChain({ cards: list, links, own }) {
+        const out = list.map(() => []);
+        links.forEach(([from, to, kind]) => { if (kind !== MAP_SENDS && !list[to][6]) out[from].push({ from, to, kind }); });
+        let best = null;
+        for (let from = 0; from < own; from++) {
+            if (list[from][6] || !out[from].length) continue;
+            const step = new Map([[from, 0]]);
+            const used = [];
+            for (const n of step.keys()) {
+                for (const link of out[n]) {
+                    if (!step.has(link.to)) step.set(link.to, step.get(n) + 1);
+                    if (step.get(link.to) === step.get(n) + 1) used.push(link);
+                }
+            }
+            const first = [...step.values()].filter(s => s === 1).length;
+            if (first && (!best || first > best.first || (first === best.first && list[from][4] > list[best.from][4]))) {
+                best = { from, step, used, first, more: step.size - 1 - first };
+            }
+        }
+        return best;
+    }
+
+    /** The chain from left to right, step by step: small cards in the colour of their frame, joined as on the map. */
+    function chainSvg({ cards: list }, { step, used }) {
+        const small = window.matchMedia('(max-width: 760px)').matches; // a phone has room for the first step
+        const W = small ? 170 : 440, H = 112, ROWS = 3, MOST = 6;
+        const steps = (small ? [0, 1] : [0, 1, 2, 3]).map(s => [...step].filter(([, at]) => at === s).map(([n]) => n).slice(0, MOST)).filter(s => s.length);
+        const at = new Map();
+        steps.forEach((nodes, s) => nodes.forEach((n, i) => {
+            const columns = Math.ceil(nodes.length / ROWS), column = Math.floor(i / ROWS);
+            const rows = Math.min(ROWS, nodes.length - column * ROWS);
+            const x = 34 + s * (W - (small ? 74 : 88)) / (steps.length - 1) + (column - (columns - 1) / 2) * 34;
+            at.set(n, [x + (i * 7 + s * 5) % 9 - 4, H / 2 + (i % ROWS - (rows - 1) / 2) * 34 + (column % 2) * 6 - 3]);
+        }));
+        const lines = used.filter(l => at.has(l.from) && at.has(l.to)).map(l => {
+            const [x, y] = at.get(l.from), [x2, y2] = at.get(l.to);
+            return `<path d="M${x} ${y}Q${(x + x2) / 2} ${y},${x2} ${y2}" stroke="${MAP_LINKS[l.kind]}"/>`;
+        });
+        const faces = [...at].map(([n, [x, y]]) => `<g transform="translate(${x - 9} ${y - 13})"><rect width="18" height="26" rx="1.5" fill="${MAP_FRAMES[list[n][2]]}" stroke="#fff" stroke-opacity="0.55"/><rect x="2.5" y="5.5" width="13" height="11" fill="#070b17" fill-opacity="0.35"/></g>`);
+        const dust = Array.from({ length: 26 }, (_, i) => `<circle cx="${i * 173 % W}" cy="${i * 67 % H}" r="${i % 5 ? 0.7 : 1.2}"/>`);
+        return `<svg class="cb-map-art${small ? ' is-small' : ''}" viewBox="0 0 ${W} ${H}" aria-hidden="true" focusable="false">
+            <g fill="#c9d4ff" fill-opacity="0.45">${dust.join('')}</g><g fill="none" stroke-width="1.4" stroke-opacity="0.75">${lines.join('')}</g>${faces.join('')}</svg>`;
     }
 
     function renderHero() {
