@@ -20,7 +20,13 @@
  *                            links: [from card, to card, kind of link, sentence]; more: those of the other cards;
  *                            notes: [from card, sentence, why it finds a card with another name];
  *                            near: linked archetypes, strongest first: [archetype, 1 if this one finds cards of it or 0
- *                            if it finds cards of this one, [[card that finds, [cards it finds]], ...] best first]
+ *                            if it finds cards of this one, [[card that finds, [cards it finds]], ...] best first];
+ *                            all: how many cards from elsewhere find its cards; groups: what their searches look for:
+ *                            [name, how many cards, how many of its cards they find, the first passcodes]
+ *   finders/<slug>.json      all of those cards, loaded when someone browses them: see "Browsing what finds them".
+ *                            groups: the names; own: passcodes of the archetype's cards that are found; cards: as above;
+ *                            says: sentences; sets: lists of places in own; searches: [card, kind of link, sentence,
+ *                            group, set]
  *   time.json                loaded when someone opens the time slider. Months count from "first" (a year * 12 + the
  *                            month, from 0); the last of "ends" is the map as it is now. ends: the end of every year;
  *                            arcs: per arc of map.json the month it came; stars: per star [the month it came, the months
@@ -40,7 +46,8 @@
  * The picked card's text comes from the All cards page's files, assets/data/all-cards/text-<n>.json; card-text.js splits
  * it into its effects.
  *
- * Addresses: #snake-eye opens an archetype, #snake-eye/9674034 also picks a card. The trail of visited archetypes is
+ * Addresses: #snake-eye opens an archetype, #snake-eye/9674034 also picks a card, #snake-eye/found-by browses what finds
+ * its cards from elsewhere, and #snake-eye/found-by/<passcode> has one of those chosen. The trail of visited archetypes is
  * kept with each step in the browser's history (history.state.trail), so Back and a reload bring it back as it was.
  */
 (function () {
@@ -65,11 +72,13 @@
 
     const OWN = 0, FINDER = 1, FOUND = 2;   // a card's part in a constellation
     const EXTRA = 3;                        // not in it: only shows where it links another archetype
+    const SEEKER = 4;                       // from elsewhere, on the map while someone browses what finds the archetype's cards
     const MAX_FINDERS = 7, MAX_FOUND = 5;   // build-search-links.js has the same numbers
     const LOCAL = 1.5;                      // size of an opened constellation in the big map
     const STEP_MS = 1000;                   // one step of a chain
     const ROW = 26;                         // the most cards without a link in one row
     const CROWD = 56;                       // with more linked cards than this they get smaller and spread out more
+    const BIGGER = 1.14;                    // the card that's pointed at or picked
     const CLOSE = 75;                       // camera distance at which the cards start to show
     const FACE_W = 200, FACE_H = 292;       // a card image as it's kept for drawing
     const LOADS = 6;                        // card images loading at a time
@@ -83,9 +92,14 @@
     const ROWS_HALF = 2;                    // half the width of the rows, in the units of a constellation
     const GATES_H = 50;                     // a row of linked archetypes on a small map
     const TEXT_FILES = 16;                  // build-all-cards.js has the same number
+    const FOUND_BY = 'found-by';            // in the address: browsing what finds the archetype's cards
+    const WALL_OUT = -3.1, WALL_IN = -1.5;  // where those cards float: left of the constellation, in its units
+    const SEEK_RIGHT = 1.5;                 // and how far the picture goes on its other side
+    const GROUPS_W = 150;                   // room for the names of their groups
+    const GROUPS_LISTED = 5;                // groups on the archetype's own page
 
     const $ = id => document.getElementById(id);
-    const pad = $('sm-move'), stage = $('sm-stage'), canvas = $('sm-sky'), side = $('sm-side'), tip = $('sm-tip'), gateBox = $('sm-gates'), caption = $('sm-caption'), trailBox = $('sm-trail'), trailList = $('sm-trail-list'), peekBox = $('sm-peek'), grip = $('sm-grip');
+    const pad = $('sm-move'), stage = $('sm-stage'), canvas = $('sm-sky'), side = $('sm-side'), tip = $('sm-tip'), gateBox = $('sm-gates'), caption = $('sm-caption'), seekBox = $('sm-seek'), trailBox = $('sm-trail'), trailList = $('sm-trail-list'), peekBox = $('sm-peek'), grip = $('sm-grip');
     const cx = canvas.getContext('2d');
     const still = window.matchMedia('(prefers-reduced-motion: reduce)');
     const stacked = window.matchMedia('(max-width: 900px)');
@@ -127,6 +141,7 @@
     let walk = [];              // the cards the arrows in a card's panel go through
     let low = false;            // the map is so low that there's no room for the linked archetypes
     let hoverNear = -1;         // the linked archetype pointed at (an index in world.near)
+    let seek = null;            // what finds its cards is being browsed: see "Browsing what finds them"
     let trail = [];             // the archetypes visited, in order, the opened one last
     let gates = [];             // where the linked archetypes stand: { near, button, x, y }
     let gateFade = 0;           // they show once the camera is nearly there
@@ -211,11 +226,11 @@
 
     const asked = new Set();
     let queue = [], loading = 0;
-    /** Fetches the real images of these cards, a few at a time; the ones asked for last go first. */
-    function wantImages(cards) {
+    /** Fetches the real images of these cards, a few at a time; the ones asked for last go first, unless they can wait. */
+    function wantImages(cards, later) {
         if (saveData) return;
         const fresh = cards.filter(c => !asked.has(c.id));
-        queue = [...fresh, ...queue.filter(c => !fresh.includes(c))];
+        queue = later ? [...queue, ...fresh] : [...fresh, ...queue.filter(c => !fresh.includes(c))];
         nextImage();
     }
     function nextImage() {
@@ -231,6 +246,7 @@
             // Unpacked beside the page's own work, so the camera doesn't stop for it
             image.decode().then(() => {
                 faces.set(card.id, cut(image));
+                drawThumbs(card.id);
                 refresh();
             }).catch(() => { /* the plain face stays */ }).then(done);
         }
@@ -361,7 +377,11 @@
     const gateStrip = () => stacked.matches || narrow() || tall() || H < 420; // too little room at the sides
     /** The room the linked archetypes take from the opened constellation, in pixels. */
     function gateRoom() {
-        const { then } = map.stars[open], some = outward => !!world && world.near.some(n => n.outward === outward); // loose links are only known once it's loaded
+        if (seek) { // the names of the groups, the way back above the cards and the bar with the chosen one below them
+            if (stacked.matches) return { left: 0, right: 0, top: low ? 0 : GATES_H, bottom: 0 };
+            return { left: gateStrip() ? 20 : GROUPS_W, right: 20, top: (gateStrip() ? 108 : 56) - topStrip(), bottom: 92 };
+        }
+        const { then } = map.stars[open], some = outward => !!world && (world.near.some(n => n.outward === outward) || (!outward && world.isFound)); // only known once it's loaded
         const finders = then.finders || some(false), found = then.found || some(true), strip = gateStrip(), rows = stacked.matches;
         return {
             left: !strip && finders ? GATES_W : 0,
@@ -496,7 +516,7 @@
             });
         });
         const notes = new Map((data.notes || []).filter(([from]) => place.has(from)).map(([from, say, note]) => [`${place.get(from)} ${say}`, note]));
-        return { star, nodes, cast, links, lines: links.filter(l => !l.aside).length, core, near, says: data.says, notes };
+        return { star, nodes, base: nodes.length, isFound: nodes.some(n => n.part === FINDER), cast, links, lines: links.filter(l => !l.aside).length, core, near, says: data.says, notes };
     }
 
     /** Places the archetype's own cards: those that find others drift to one side, what they find to the other. */
@@ -561,7 +581,7 @@
     }
     // ---------- A small map: only the cards that matter, in rows ----------
 
-    const busyRows = () => !!chain || picked >= 0 || nearOpen >= 0;
+    const busyRows = () => !!seek || !!chain || picked >= 0 || nearOpen >= 0;
     const inRows = () => stacked.matches && (!whole || busyRows());
     const ends = (n, way) => [...new Set(n[way].filter(l => shown[l.kind]).map(l => (way === 'out' ? l.to : l.from)))];
     const degree = n => n.out.length + n.into.length;
@@ -613,10 +633,10 @@
         world.nodes.forEach(n => { n.slot = null; });
         if (inRows()) {
             const { top, bottom } = gateRoom();
-            const h = Math.max(40, H - topStrip() - top - bottom - 12);
-            const list = layers(ROW_MOST * (h > 300 ? 2 : 1)).filter(l => l.ids.length);
-            const { c, rows, space, spare, pitch, gap } = fitRows(list, W - 20, h);
-            const unit = ROWS_HALF / (W / 2);
+            const h = Math.max(40, H - topStrip() - top - bottom - 12), unit = ROWS_HALF / (W / 2);
+            if (seek) seekRows(h, unit);
+            const list = seek ? [] : layers(ROW_MOST * (h > 300 ? 2 : 1)).filter(l => l.ids.length);
+            const { c, rows, space, spare, pitch, gap } = list.length ? fitRows(list, W - 20, h) : { rows: list };
             const full = rows.length * pitch - spare + (list.length - 1) * gap;
             rows.forEach(({ layer, ids, more }, r) => {
                 const y = -full / 2 + r * pitch + layer * gap + c * FACE_H / FACE_W / 2;
@@ -634,10 +654,16 @@
     }
 
     /** Where a card is now: on a small map it glides to its place, or fades. */
-    function glide(n, wide, part) {
+    function glide(n, wide, part, now) {
+        if (n.part === SEEKER && !stacked.matches) return float(n, part, now);
         const [x, y, z] = placeOf(n, wide), size = n.size * Math.sqrt(wide) * LOCAL * (narrow() ? 1.3 : 1);
         const extra = n.part === EXTRA;
-        if (!stacked.matches) return { x, y, z, w: size, show: extra ? 0 : 1 };
+        if (!stacked.matches) {
+            // While browsing, the other cards from elsewhere make room
+            const due = extra || (seek && n.part !== OWN) ? 0 : 1;
+            n.fade = n.fade === undefined || Math.abs(due - n.fade) < 0.01 ? due : n.fade + (due - n.fade) * part;
+            return { x, y, z, w: size, show: n.fade };
+        }
         const [sx, sy, sz] = map.stars[open].at;
         const to = !inRows() ? (extra ? null : { x, y, z, w: size, show: 1 }) : n.slot ? { x: sx + n.slot.x, y: sy + n.slot.y, z: sz, w: n.slot.w, show: 1 } : null;
         if (!n.now || (to && n.now.show < 0.03)) n.now = { ...(to || { x, y, z, w: size }), show: n.now || !to ? 0 : 1 };
@@ -651,12 +677,17 @@
         if (inRows()) return ROWS_HALF * focal / (W / 2);
         const { left, right, top, bottom } = gateRoom();
         const w = (W - left - right) / 2, h = (H - topStrip() - top - bottom) / 2;
+        if (seek) {
+            const half = (SEEK_RIGHT - WALL_OUT) / 2;
+            return (tall() ? Math.max(1.02 * focal / w, 0.92 * half * focal / h) : Math.max(half * focal / w, 1.32 * focal / h)) * LOCAL;
+        }
         return (tall() ? Math.max(1.02 * focal / w, 2.02 * focal / h) : Math.max((left + right ? 1.95 : 2.16) * focal / w, 1.32 * focal / h)) * LOCAL;
     }
     /** Where the camera stands to show the whole map, or the whole opened constellation. */
     function overview() {
         const [x, y, z] = open < 0 ? [0, 0, 0] : map.stars[open].at;
-        return { x, y, z, d: open < 0 ? mapDistance() : starDistance() };
+        const aside = seek && !stacked.matches ? (WALL_OUT + SEEK_RIGHT) / 2 * LOCAL : 0; // the middle of the wall and the constellation
+        return { x: tall() ? x : x + aside, y: tall() ? y + aside * 0.92 : y, z, d: open < 0 ? mapDistance() : starDistance() };
     }
     /** How far the shorter way across can stretch to fill the stage. */
     function stretch() {
@@ -697,7 +728,7 @@
 
     function showMap() {
         open = -1;
-        world = null;
+        world = seek = null;
         showPeek(-1);
         picked = hoverCard = nearOpen = -1;
         chain = null;
@@ -730,11 +761,15 @@
         centreStar(i);
     }
 
-    /** Opens an archetype, and picks one of its cards when a passcode is given. */
-    function showStar(i, passcode) {
+    /** Opens an archetype, and picks one of its cards when a passcode is given; browsing: one of the cards that find it. */
+    function showStar(i, passcode, browsing) {
         const star = map.stars[i];
         if (i === open && world) {
-            pickPasscode(passcode);
+            if (browsing) browse({ passcode });
+            else {
+                if (seek) endBrowse();
+                pickPasscode(passcode);
+            }
             return;
         }
         holdTime();
@@ -743,7 +778,7 @@
         // From one constellation to another the camera rises, crosses and dives
         const hop = open < 0 ? 0 : Math.min(500, 60 + Math.hypot(cam.x - x, cam.y - y, cam.z - z) * 0.55);
         open = i;
-        world = null;
+        world = seek = null;
         showPeek(-1);
         picked = hoverCard = hoverStar = nearOpen = -1;
         whole = false;
@@ -759,22 +794,25 @@
             worldData = data;
             const expected = starDistance();
             world = buildWorld(i, data);
-            pen.room(world.cast.length);
+            pen.room(world.cast.length + Math.max(0, ...(data.groups || []).map(([, cards]) => cards))); // also for a group that's browsed
             // With only loose links there's a side for them after all, so the middle moves
             if (flight) Object.assign(flight.to, { d: starDistance() }, middle());
             else Object.assign(cam, cam.d === expected ? { d: starDistance() } : null, middle());
             wake();
             const best = [...world.cast].sort((a, b) => b.out.length + b.into.length - a.out.length - a.into.length).map(n => n.card);
             wantImages(best);
-            pickPasscode(passcode);
-            renderGates();
+            if (browsing) browse({ passcode });
+            else {
+                pickPasscode(passcode);
+                renderGates();
+            }
         }).catch(() => {
             if (open === i) side.insertAdjacentHTML('beforeend', '<p>These cards could not be loaded. Check your connection and open the archetype again.</p>');
         });
     }
 
     function pickPasscode(passcode) {
-        const node = world.nodes.find(n => n.card.id === passcode);
+        const node = world.nodes.find(n => n.card.id === passcode && n.part !== SEEKER);
         if (!node && past() && worldData.cards.some(([id]) => id === passcode)) { // it came later
             toNow(passcode);
             return;
@@ -806,6 +844,7 @@
     }
 
     function pick(i, walking) {
+        if (seek) endBrowse();
         if (!walking && i !== picked) setWalk(i);
         nearOpen = -1;
         picked = i;
@@ -850,6 +889,7 @@
     }
 
     // The address: #archetype or #archetype/passcode. Opening an archetype is a step for the back button, a card isn't.
+    // Browsing what finds it is a step too, and state.browse says that the step before it is the archetype itself.
     const starAddress = i => `#${map.stars[i].slug}`;
     const trailState = () => ({ trail: trail.map(i => map.stars[i].slug) });
     /** Opening an archetype adds it to the trail; opening one that's already on the trail goes back to there. */
@@ -859,9 +899,11 @@
     }
     function goToStar(i, passcode) {
         if (i === open && !passcode) {
-            if (picked >= 0 || nearOpen >= 0) unpick();
+            if (seek) leaveBrowse();
+            else if (picked >= 0 || nearOpen >= 0) unpick();
             return;
         }
+        if (seek) remember(); // the step back is to the card that's chosen now
         if (i !== open) {
             walkTo(i);
             history.pushState(trailState(), '', starAddress(i) + (passcode ? `/${passcode}` : ''));
@@ -869,21 +911,24 @@
         showStar(i, passcode);
     }
     function goToMap() {
+        if (seek) remember();
         history.pushState(trailState(), '', location.pathname + location.search);
         showMap();
     }
     function remember() {
-        history.replaceState(trailState(), '', starAddress(open) + (picked >= 0 ? `/${world.nodes[picked].card.id}` : ''));
+        const chosen = seek ? seek.at : picked;
+        history.replaceState(seek ? { ...trailState(), browse: !!(history.state && history.state.browse) } : trailState(), '',
+            starAddress(open) + (seek ? `/${FOUND_BY}` : '') + (chosen >= 0 ? `/${world.nodes[chosen].card.id}` : ''));
     }
     /** Shows what the address says. Returns false for an archetype the map doesn't have. */
     function followAddress() {
-        const [name, passcode] = location.hash.slice(1).split('/');
+        const [name, ...rest] = location.hash.slice(1).split('/'), browsing = rest[0] === FOUND_BY, passcode = rest[browsing ? 1 : 0];
         const i = map.bySlug.get(name);
         const saved = history.state && history.state.trail;
         if (Array.isArray(saved)) trail = saved.map(slug => map.bySlug.get(slug)).filter(star => star !== undefined);
         if (i !== undefined) walkTo(i);
-        history.replaceState(trailState(), '');
-        if (i !== undefined) showStar(i, Number(passcode));
+        history.replaceState(browsing ? { ...history.state, ...trailState() } : trailState(), '');
+        if (i !== undefined) showStar(i, Number(passcode), browsing);
         else showMap();
         return !name || i !== undefined;
     }
@@ -912,7 +957,7 @@
         ticking = true;
         requestAnimationFrame(frame);
     }
-    const busyAt = now => !!(flight || aim || zooming || hands.size || now - used < BUSY_MS || (time && (time.playing || !time.settled)) || (chain && now - chain.began < (chain.steps + 1) * STEP_MS));
+    const busyAt = now => !!(flight || aim || zooming || hands.size || now - used < BUSY_MS || (time && (time.playing || !time.settled)) || (seek && now - seek.moved < FLOCK_MS) || (chain && now - chain.began < (chain.steps + 1) * STEP_MS));
 
     // A computer that can't keep up gets fewer pixels: the next of these shares of the screen's own, but not less than
     // "least" per pixel of the page. The last level also leaves out part of the faint lines and of the stars behind an
@@ -1025,7 +1070,7 @@
             if (open < 0) {
                 if (peek < 0 && !(touched && astray())) cam.yaw += 0.027 * drift * seconds; // it lies still for a finger that's looking for a star
                 sway *= Math.exp(-2.4 * seconds);
-            } else sway += (Math.sin(now / 4200) * (inRows() ? 0.05 : 0.2) - sway) * (1 - Math.exp(-1.2 * drift * seconds));
+            } else sway += (Math.sin(now / 4200) * (inRows() ? 0.05 : seek ? 0.12 : 0.2) - sway) * (1 - Math.exp(-1.2 * drift * seconds));
         }
         paint(now, seconds);
         if (meter) tellSpeed(now, performance.now() - began);
@@ -1563,15 +1608,19 @@
     function drawCards(o, now) {
         const { nodes, links, lines } = world;
         const bloom = clamp((CLOSE - cam.d) / 55, 0, 1); // the cards unfold while the camera comes close
-        const wide = stretch(), rows = inRows();
+        const rows = inRows();
         const ms = clamp(now - drawn, 0, 60);
         drawn = now;
         const part = still.matches ? 1 : 1 - Math.exp(-ms / 110);
+        // Between an archetype and what finds it: they get another height to fill, and other lines
+        const towards = (from, to) => (from === undefined || Math.abs(to - from) < 0.004 ? to : from + (to - from) * part);
+        const wide = world.wide = stacked.matches ? stretch() : towards(world.wide, stretch());
+        const turned = world.turned = towards(world.turned, seek ? 1 : 0);
         const age = chain ? (now - chain.began) / STEP_MS : 0;
         const [sx, sy, sz] = map.stars[open].at;
         const spread = 0.1 + 0.9 * bloom;
         nodes.forEach(n => {
-            const { x, y, z, w, show } = glide(n, wide, part);
+            const { x, y, z, w, show } = glide(n, wide, part, now);
             n.wide = w;
             n.at = project(sx + (x - sx) * spread, sy + (y - sy) * spread, sz + (z - sz) * spread, o);
             n.clear = n.at && show > 0.03 ? clamp((n.at.away - 0.45) / 0.6, 0, 1) * show : 0; // the camera flies through the ones right in front of it
@@ -1579,11 +1628,14 @@
         });
 
         const near = chain ? null : world.near[hoverNear >= 0 ? hoverNear : nearOpen] || null;
-        const eye = near ? -1 : hoverCard >= 0 ? hoverCard : picked;
+        const eye = near ? -1 : hoverCard >= 0 ? hoverCard : seek ? seek.at : picked;
         const busy = !!chain || !!near || eye >= 0;
         const lit = new Set(near ? [...near.from, ...near.to] : []);
         if (chain) chain.step.forEach((step, i) => { if (age >= step - 0.15) lit.add(i); });
-        else if (eye >= 0) {
+        else if (seek && eye >= 0) {
+            lit.add(eye);
+            seek.links.forEach(l => { if (l.from === eye) lit.add(l.to); else if (l.to === eye) lit.add(l.from); });
+        } else if (eye >= 0) {
             lit.add(eye);
             nodes[eye].out.forEach(l => { if (shown[l.kind]) lit.add(l.to); });
             nodes[eye].into.forEach(l => { if (shown[l.kind]) lit.add(l.from); });
@@ -1593,7 +1645,12 @@
         const strong = [], sparks = [], apart = Math.max(6, lines / SPARKS);
         const each = lean ? Math.ceil(lines / LEAN_LINKS) : 1, crowded = lines > 180, normal = (crowded ? 0.2 : 0.38) * Math.sqrt(each);
         gates.forEach(g => drawGate(g, now, near, eye, busy, gateFade, sparks));
-        links.forEach((l, i) => drawLink(l, now, age, near, eye, busy, bloom, i % each ? 0 : normal, crowded, strong, sparks, apart));
+        if (turned < 1) links.forEach((l, i) => drawLink(l, now, age, near, seek ? -1 : eye, busy && !seek, bloom * (1 - turned), i % each ? 0 : normal, crowded, strong, sparks, apart));
+        if (seek) {
+            const few = Math.ceil(seek.links.length / GROUP_LINES);
+            seek.links.forEach((l, i) => drawLink(l, now, 0, null, eye, true, bloom, i % few ? 0 : 1, false, strong, sparks, 1));
+            drawSeekGate(now, sparks);
+        }
         pen.flush();
         strong.forEach(line => pen.line(...line));
         sparks.forEach(at => spark(...at));
@@ -1608,13 +1665,14 @@
             nameFont();
             [...lit].sort((a, b) => (b === eye) - (a === eye)).forEach(i => {
                 const n = nodes[i];
-                if (!n.box) return;
+                if (!n.box || n.part === SEEKER) return; // a wall of cards has no room for names: the bar and the list have them
                 const name = n.card.name.length > 27 ? `${n.card.name.slice(0, 25).trim()}…` : n.card.name;
                 const half = cx.measureText(name).width / 2 + 8;
                 cx.globalAlpha = n.clear;
                 writeName(name, clamp(n.box.x + n.box.w / 2, free(left) + half, W - free(right) - half), n.box.y + n.box.h + 5, taken, 5);
             });
         }
+        if (!seek && nodes.length > world.base && !nodes.some((n, i) => i >= world.base && n.clear)) nodes.length = world.base; // they've flown off
         if (chain) {
             const step = Math.min(chain.steps, Math.floor(age));
             if (step !== chain.told) {
@@ -1680,13 +1738,14 @@
         });
     }
 
+    const GROUP_LINES = 200;    // the most faint lines of a group that's browsed
     const SPARKS = 80;          // about so many run at once when nothing's pointed at
     const LEAN_LINKS = 300;     // and so many faint lines are left on the slowest computers
     /** Draws a faint line; a strong one and the spark are kept for later. normal: 0 for a line that's only drawn when it's strong. */
     function drawLink(l, now, age, near, eye, busy, bloom, normal, crowded, later, sparks, apart) {
         const from = world.nodes[l.from], to = world.nodes[l.to];
         const a = from.at, b = to.at;
-        if (!a || !b || !shown[l.kind]) return;
+        if (!a || !b || !(l.seek || shown[l.kind])) return;
         if (l.aside && !near && !(chain ? chain.used.has(l) : from.part === EXTRA && l.from === eye || to.part === EXTRA && l.to === eye)) return;
         bloom *= Math.min(from.clear, to.clear);
         const foreign = from.part !== OWN || to.part !== OWN;
@@ -1704,7 +1763,7 @@
         else if (eye >= 0) strong = l.from === eye || l.to === eye;
         const { ink } = KINDS[l.kind];
         if (strong) later.push([STRONG_LINK[foreign ? 1 : 0], ink, bloom * 0.95, a, c, b, grown]);
-        else if (normal) pen.line(LINK[foreign && !crowded ? 1 : 0], ink, bloom * (busy ? 0.05 : !foreign ? normal : crowded ? 0.17 : 0.3), a, c, b); // hundreds of dashed lines flicker when they move
+        else if (normal) pen.line(LINK[foreign && !crowded ? 1 : 0], ink, bloom * (l.seek ? 0.12 : busy ? 0.05 : !foreign ? normal : crowded ? 0.17 : 0.3), a, c, b); // hundreds of dashed lines flicker when they move
         else return;
         if (still.matches) return;
 
@@ -1722,14 +1781,15 @@
         const flare = chain && chain.step.has(n.id) ? age - chain.step.get(n.id) : -1; // since the chain got here
         const main = n.id === (chain ? chain.from : eye);
         let w = n.wide * n.at.scale;
-        if (n.id === eye) w *= 1.14;
+        if (n.id === eye) w *= BIGGER;
         if (flare >= 0 && flare < 0.5) w *= 1 + Math.sin(flare * 2 * Math.PI) * 0.12;
         const h = w * FACE_H / FACE_W, x = n.at.x - w / 2, y = n.at.y - h / 2;
         n.box = { x, y, w, h };
         const dim = busy && !isLit;
         const depth = clamp(1.45 - n.at.away / cam.d * 0.45, 0.55, 1);
         if (bloom > 0.004 && x < W && y < H && x + w > 0 && y + h > 0) {
-            pen.card(n.card.id, face(n.card), x, y, w, h, bloom, dim ? 0.22 : n.out.length || n.into.length ? depth : 0.5, busy && !dim ? (main ? 3 : 1.5) : 0);
+            const beside = seek && n.part === SEEKER && world.nodes[eye] && world.nodes[eye].part === SEEKER; // the rest of the group stays in sight
+            pen.card(n.card.id, face(n.card), x, y, w, h, bloom, dim ? (beside ? 0.68 * depth : 0.22) : n.out.length || n.into.length || seek ? depth : 0.5, busy && !dim ? (main ? 3 : 1.5) : 0);
         }
         if (flare >= 0 && flare < 0.9) pen.frame(x, y, w, h, flare * 26, bloom * (1 - flare / 0.9));
         if (flare >= 0 && w > 26 && n.id !== chain.from) { // the number of the step
@@ -1760,6 +1820,7 @@
 
     const NEAR_TITLES = ['Archetypes that find them', 'Archetypes they find'];
     const LOOSE_TITLES = ['Loosely linked archetypes that find them', 'Loosely linked archetypes they find'];
+    const FOUND_TITLE = 'Cards that find them'; // of no archetype on the map
     const ROW_TITLES = ['Find its<br>cards ↓', 'Its cards<br>find ↓']; // read on in the names behind it
     /** "Diabellze the White Witch and 1 more find 3 cards here" */
     const nearSay = ({ outward, card, found, more }, here) =>
@@ -1773,14 +1834,22 @@
         hoverNear = -1;
         caption.hidden = true;
         const strip = gateStrip(), rows = stacked.matches;
+        stage.classList.toggle('is-seek', !!seek);
+        gateBox.setAttribute('aria-label', seek ? 'What they look for' : 'Linked archetypes');
         const height = near => (near.ends.length ? world.nodes[near.ends[0]].y : 0);
         gateBox.classList.toggle('is-strip', strip && !rows);
         gateBox.classList.toggle('is-rows', rows);
+        if (seek) {
+            renderGroupGates(strip, rows);
+            return;
+        }
         gateBox.innerHTML = !world || low ? '' : NEAR_TITLES.map((text, outward) => {
             const all = world.near.filter(n => n.outward === !!outward);
-            if (!all.length) return '';
+            const { total } = (!outward && summary()) || {};
+            const every = total ? `<button type="button" class="sm-gate-all" data-browse="">Browse all ${total}</button>` : '';
+            if (!all.length && !every) return '';
             // The strongest links that fit; the heights are those of .sm-gate-side and its title in the CSS
-            const above = !outward ? 76 : stacked.matches ? 182 : 16, below = stacked.matches ? 16 : outward ? 190 : 72;
+            const above = !outward ? 76 : stacked.matches ? 182 : 16, below = stacked.matches ? 16 : outward ? 190 : every ? 128 : 72;
             const free = H - above - below - 40;
             const heights = all.map(near => (map.stars[near.star].name.length > 20 ? GATE_H * 1.5 : GATE_H));
             const fits = n => strip || heights.slice(0, n).reduce((a, b) => a + b, n < all.length ? GATE_H : 0) <= free;
@@ -1788,9 +1857,9 @@
             while (n > 1 && !fits(n)) n--;
             const list = all.slice(0, n);
             if (!strip) list.sort((a, b) => height(a) - height(b)); // the lines cross less
-            return `<div class="sm-gate-side ${outward ? 'is-found' : 'is-finder'}"><p>${rows ? `<span aria-hidden="true">${ROW_TITLES[outward]}</span><span class="sm-only-read">${text}</span>` : text}</p>${list.map(near => `
+            return `<div class="sm-gate-side ${outward ? 'is-found' : 'is-finder'}"><p>${rows ? `<span aria-hidden="true">${ROW_TITLES[outward]}</span><span class="sm-only-read">${all.length ? text : FOUND_TITLE}</span>` : all.length ? text : FOUND_TITLE}</p>${list.map(near => `
                 <button type="button"${near.loose ? ' class="is-loose"' : ''} data-star="${near.star}" data-near="${near.id}">${nearDot(near)}<span>${esc(map.stars[near.star].name)}</span></button>`).join('')}
-                ${all.length > list.length ? `<button type="button" class="sm-gate-more" data-more="${outward}">${all.length - list.length} more</button>` : ''}</div>`;
+                ${all.length > list.length ? `<button type="button" class="sm-gate-more" data-more="${outward}">${all.length - list.length} more</button>` : ''}${every}</div>`;
         }).join('');
         placeGates();
     }
@@ -1798,6 +1867,8 @@
     /** Looks up where the dots are, for the lines. */
     function placeGates() {
         const box = canvas.getBoundingClientRect();
+        const dot = seek && gateBox.querySelector('button.is-on i'), at = dot && dot.getBoundingClientRect();
+        if (seek) seek.dot = at ? { x: at.left - box.left + at.width / 2, y: at.top - box.top + at.height / 2 } : null;
         gates = !world ? [] : [...gateBox.querySelectorAll('[data-near]')].map(button => {
             const dot = button.firstElementChild.getBoundingClientRect();
             return { near: world.near[button.dataset.near], button, x: dot.left - box.left + dot.width / 2, y: dot.top - box.top + dot.height / 2 };
@@ -1828,7 +1899,10 @@
         const button = e.target.closest('button');
         if (!button) return;
         const near = Number(button.dataset.near);
-        if (button.dataset.star !== undefined && stacked.matches && near !== nearOpen) showNear(near); // first how they're linked
+        if (button.dataset.browse !== undefined) browse({ step: true });
+        else if (button.dataset.group !== undefined) openGroup(Number(button.dataset.group));
+        else if (seek) $('sm-title').focus(); // the rest of the groups are in the list
+        else if (button.dataset.star !== undefined && stacked.matches && near !== nearOpen) showNear(near); // first how they're linked
         else if (button.dataset.star !== undefined) goToStar(Number(button.dataset.star));
         else {
             if (picked >= 0) unpick();
@@ -1838,12 +1912,458 @@
         }
     });
 
+    // ---------- Browsing what finds them ----------
+    //
+    // Every card from elsewhere that finds one of the archetype's cards, in groups by what the searches look for. One group
+    // is on the map at a time: its cards float left of the constellation, in columns that bend around it like a wall, and
+    // fly off when another group comes. They're nodes like the others (part SEEKER), after those of the constellation.
+    //
+    // seek: groups: [{ name, all: per card its searches }]; cards: [{ card, node }]; own: the archetype's cards that are
+    // found; group: the open one; list: its cards that get through the filters, [{ node, finds }]; links: their lines; at:
+    // the chosen card; which, how: the filters, one of its cards and a kind of link; shut: the open group is closed in the
+    // list; moved: when cards last flew in; dot: where the group's name is; want: what to open once it's loaded.
+
+    const FLOCK_MS = 1500;      // then the last card of a group has landed
+    const GROUP_H = 46;         // the height of a group's name at the edge, as in the CSS
+    const GROUP_INK = '#8aa0d8', GROUP_LINE = '#c3cdff';
+    let findersFile = null;     // { star, data, asked }: the opened archetype's file
+    let noting = 0;             // the wait before the address follows the chosen card
+
+    function askFinders() {
+        if (!findersFile || findersFile.star !== open) {
+            const file = findersFile = { star: open, data: null, asked: null };
+            file.asked = getJson(`finders/${map.stars[open].slug}.json`).then(data => { file.data = data; });
+            file.asked.catch(() => { if (findersFile === file) findersFile = null; }); // asked again next time
+        }
+        return findersFile.asked;
+    }
+
+    /** The groups in the file, at the time slider's moment. Now without Forbidden cards; in earlier years banlists don't count. */
+    function readFinders(data) {
+        const era = past() ? time.first + time.goal : 0;
+        const nodes = new Map(world.nodes.filter(n => n.part === OWN).map(n => [n.card.id, n.id]));
+        const own = data.own.map(id => nodes.get(id));
+        const cards = data.cards.map(([id, name, kind, line, tops, home, forbidden, month]) => ({
+            card: { id, name, kind, line, tops, home, forbidden: false }, node: null, out: era ? !month || month > era : !!forbidden
+        }));
+        const groups = data.groups.map(name => ({ name, all: new Map() })), isFound = new Set(), finds = new Set();
+        data.searches.forEach(([c, kind, say, g, set]) => {
+            const to = data.sets[set].map(i => own[i]).filter(i => i !== undefined), { all } = groups[g];
+            if (cards[c].out || !to.length) return;
+            if (!all.has(c)) all.set(c, []);
+            all.get(c).push({ kind, say: data.says[say], to });
+            finds.add(c);
+            to.forEach(i => isFound.add(i));
+        });
+        return { groups, cards, own: [...isFound], total: finds.size };
+    }
+    const foundIn = finds => new Set(finds.flatMap(f => f.to));
+
+    /** For the archetype's own page: { total, groups }, as in its file. Null while an earlier moment's isn't known yet. */
+    function summary() {
+        if (!world) return null;
+        if (!past()) return { total: worldData.all || 0, groups: worldData.groups || [] };
+        if (!findersFile || findersFile.star !== open || !findersFile.data) return null;
+        const { groups, cards, total } = readFinders(findersFile.data);
+        return { total, groups: groups.filter(g => g.all.size).map(({ name, all }) => [name, all.size, foundIn([...all.values()].flat()).size, [...all.keys()].slice(0, 3).map(c => cards[c].card.id)]) };
+    }
+    function fillSummary() {
+        askFinders().then(() => {
+            if (!$('sm-seekers') || !summary()) return;
+            $('sm-seekers').innerHTML = summaryHtml();
+            findThumbs();
+            renderGates();
+        }, () => { if ($('sm-seekers')) $('sm-seekers').innerHTML = ''; });
+    }
+
+    /** The group's cards with a search that gets through the filters, each with those searches. */
+    const fits = g => [...g.all].map(([c, all]) => ({ c, finds: all.filter(f => (seek.how < 0 || f.kind === seek.how) && (seek.which < 0 || f.to.includes(seek.which))) })).filter(x => x.finds.length);
+    const groupsNow = () => seek.groups.map((g, i) => ({ i, name: g.name, list: fits(g) })).filter(g => g.list.length);
+    const chosen = () => seek.list.find(x => x.node.id === seek.at);
+
+    /** Starts browsing, at the group with this name or the card with this passcode. step: the back button leads back from it. */
+    function browse({ name, passcode, step } = {}) {
+        if (!world) return;
+        const isNew = !seek, hadFocus = gateBox.contains(document.activeElement);
+        if (isNew) {
+            world.nodes.length = world.base;
+            picked = nearOpen = hoverCard = -1;
+            chain = null;
+            tip.hidden = true;
+            seek = { groups: null, cards: [], own: [], group: -1, list: [], links: [], at: -1, which: -1, how: -1, shut: false, failed: false, moved: 0, dot: null, want: null, small: stacked.matches };
+            if (step) history.pushState({ ...trailState(), browse: true }, '', `${starAddress(open)}/${FOUND_BY}`);
+        }
+        seek.want = { name, passcode };
+        if (seek.groups) {
+            begin();
+            return;
+        }
+        const mine = seek;
+        seek.failed = false;
+        drawSeek(true);
+        homeward();
+        if (hadFocus) $('sm-title').focus({ preventScroll: true });
+        askFinders().then(() => {
+            if (seek !== mine) return;
+            Object.assign(seek, readFinders(findersFile.data));
+            begin();
+        }).catch(err => {
+            if (seek !== mine) return;
+            console.warn('Search map:', err);
+            seek.failed = true;
+            drawSeek(true);
+        });
+    }
+    function begin() {
+        const { groups, group, want: { name, passcode } } = seek;
+        const has = g => !!g && fits(g).some(x => seek.cards[x.c].card.id === passcode);
+        let g = groups.findIndex(x => x.name === name && fits(x).length);
+        if (g < 0 && passcode) g = has(groups[group]) ? group : groups.findIndex(has);
+        openGroup(g < 0 ? groups.findIndex(x => fits(x).length) : g, passcode);
+    }
+
+    /** Puts a group on the map, and chooses one of its cards: the one with this passcode, or its first. -1: there's none left. */
+    function openGroup(g, passcode) {
+        seek.group = g;
+        seek.shut = false;
+        seek.list = g < 0 ? [] : fits(seek.groups[g]).map(({ c, finds }) => ({ node: seekerNode(seek.cards[c]), finds }));
+        let n = 0;
+        seek.list.forEach(({ node, finds }) => {
+            node.out = finds.flatMap(({ kind, say, to }) => to.map(i => ({ from: node.id, to: i, kind, say, seek: true, bend: ((++n * 37) % 11 - 5) / 26, phase: (n * 0.6180339) % 1 })));
+        });
+        seek.links = seek.list.flatMap(x => x.node.out);
+        const first = seek.list.find(x => x.node.card.id === passcode) || seek.list[0];
+        seek.at = first ? first.node.id : -1;
+        hoverCard = -1;
+        seatSeekers();
+        if (first) wantImages([...pictures(first), ...seek.list.map(x => x.node.card)]);
+        remember();
+        drawSeek();
+    }
+    /** The cards to see first: the chosen one and those it finds. */
+    const pictures = ({ node, finds }) => [node.card, ...[...foundIn(finds)].map(i => world.nodes[i].card)];
+    function seekerNode(seeker) {
+        if (!seeker.node) {
+            seeker.node = { id: world.nodes.length, card: seeker.card, part: SEEKER, out: [], into: [], x: 0, y: 0, z: 0, size: 0.2, at: null, box: null, clear: 0, seat: null, slot: null, now: { x: 0, y: 0, z: 0, w: 0, show: 0 } };
+            world.nodes.push(seeker.node);
+        }
+        return seeker.node;
+    }
+
+    /** Gives the open group's cards their places on a wide map; the others lose theirs, and fly off. */
+    function seatSeekers(atOnce) {
+        if (!seek) return;
+        seek.small = stacked.matches;
+        seek.moved = performance.now();
+        world.nodes.slice(world.base).forEach(n => { n.seat = null; });
+        if (stacked.matches) return; // there they have rows: see seekRows
+        const n = seek.list.length, up = tall(), ratio = FACE_H / FACE_W, wide = stretch(), { d } = overview();
+        const at = map.stars[open].at, shift = up ? 0.92 : 1;
+        const deep = (WALL_IN - WALL_OUT - 0.14) * shift, long = (up ? 1.8 : 2.35) * wide; // the wall's size: away from the archetype, and along it
+        const [thick, broad] = up ? [ratio, 1] : [1, ratio];                       // a card's, the same ways
+        let best = { c: 0, cols: 1, rows: 1 };
+        for (let cols = 1; cols <= n; cols++) {
+            const rows = Math.ceil(n / cols), c = Math.min(0.32, deep / (cols * thick * 1.14), long / ((rows + (cols > 1 ? 0.5 : 0)) * broad * 1.1));
+            if (c > best.c + 0.001) best = { c, cols, rows };
+        }
+        const { c, cols, rows } = best, random = dice(seek.group * 97 + 11), loose = n < 9 ? 1.6 : 1; // a few cards hang about more freely
+        const across = Math.min(deep / cols, c * thick * 1.5), along = Math.min(long / (rows + (cols > 1 ? 0.5 : 0)), c * broad * 1.35);
+        const middleAt = (WALL_OUT + 0.14 + WALL_IN) / 2 * shift, eye = (WALL_OUT + SEEK_RIGHT) / 2 * shift * LOCAL;
+        seek.list.forEach(({ node }, i) => {
+            const row = Math.floor(i / cols), col = i % cols, inRow = row < rows - 1 ? cols : n - row * cols;
+            const t = cols > 1 ? (col + (cols - inRow) / 2) / (cols - 1) : 0.5; // 0 at the outer end of the wall, which comes nearest
+            const z = (t * 0.95 - 0.55 + (random() - 0.5) * 0.36 * loose) * LOCAL;
+            const zigzag = cols > 1 || n < 2 ? 0 : row % 2 ? 0.34 : -0.34;
+            const a = middleAt + (t * (cols - 1) - (cols - 1) / 2 + zigzag + (random() - 0.5) * 0.08 * loose) * across;
+            const b = (row - (rows - 1) / 2 + (cols > 1 ? (col % 2 ? 0.25 : -0.25) : 0) + (random() - 0.5) * 0.08 * loose) * along;
+            // Nearer cards look bigger and further from the middle, so they stand a bit closer to it: from the front it's even
+            const k = (d + z) / d, x = eye + (a * LOCAL - eye) * k, y = b * LOCAL * k;
+            node.seat = { x: at[0] + (up ? y : x), y: at[1] + (up ? x : y), z: at[2] + z, w: c * LOCAL, from: atOnce ? 0 : seek.moved + Math.min(i * 24, 420) };
+            if (atOnce) node.now = { ...node.seat, show: 1 };
+            else if (!node.now || node.now.show < 0.03) node.now = takeOff(node, wide);
+        });
+    }
+    /** Where a card comes from: its place in the constellation, if it was one of the finders there, or out of the dark. */
+    function takeOff({ card, seat }, wide) {
+        const twin = world.nodes.find(n => n.part === FINDER && n.card.id === card.id);
+        if (twin && twin.fade > 0.5) {
+            twin.fade = 0;
+            const [x, y, z] = placeOf(twin, wide);
+            return { x, y, z, w: twin.size * Math.sqrt(wide) * LOCAL, show: 1 };
+        }
+        const away = tall() ? [0, -1.6] : [-1.6, 0];
+        return { x: seat.x + away[0], y: seat.y + away[1], z: seat.z + 2.6, w: seat.w, show: 0 };
+    }
+    /** Where such a card is now on a wide map: on its way to its seat, or fading into the distance without one. */
+    function float(n, part, now) {
+        const slow = part === 1 ? 1 : 1 - Math.sqrt(1 - part), to = n.seat;
+        if (!n.now) n.now = { x: 0, y: 0, z: 0, w: 0, show: 0 };
+        if (!to) {
+            n.now.show *= 1 - part;
+            n.now.z += 1.2 * slow;
+        } else if (now >= to.from || part === 1) {
+            ['x', 'y', 'z', 'w'].forEach(key => { n.now[key] += (to[key] - n.now[key]) * slow; });
+            n.now.show += (1 - n.now.show) * slow;
+        }
+        return n.now;
+    }
+
+    /**
+     * A small map: the chosen card in the middle of a row, with the ones before and after it beside it, and below it the
+     * archetype's cards. They glide along when someone steps on.
+     */
+    function seekRows(h, unit) {
+        const x = chosen(), ratio = FACE_H / FACE_W;
+        if (!x) return;
+        const at = seek.list.indexOf(x), hit = foundIn(x.finds), own = world.nodes.filter(n => n.part === OWN), most = h > 300 ? 20 : 12;
+        const some = own.length <= most ? own : own.filter(n => seek.links.some(l => l.to === n.id));
+        const fit = some.length <= most ? some : [...some.filter(n => hit.has(n.id)), ...some.filter(n => !hit.has(n.id))].slice(0, most);
+        const high = clamp(h * 0.4, 40, 150), w = high / ratio, small = w * 0.6, gap = clamp(h * 0.12, 24, 44); // the gap has the card's name
+        const { c, rows, space, spare, pitch } = fitRows([{ ids: fit.sort(byDegree).map(n => n.id), more: some.length - fit.length }], W - 20, h - high - gap);
+        const top = -(high + gap + rows.length * pitch - spare) / 2;
+        const beside = Math.floor((W / 2 - 58 - w / 2) / (small * 1.12)); // up to the arrows
+        seek.list.forEach(({ node }, i) => {
+            const off = i - at;
+            if (Math.abs(off) > beside) return;
+            const way = off && Math.sign(off) * (w / 2 + 5 + small * 1.12 * (Math.abs(off) - 0.5));
+            node.slot = { x: way * unit, y: (top + high / 2) * unit, w: (off ? small : w / BIGGER) * unit, space: (off ? small : W - 120) * unit, more: 0 };
+        });
+        rows.forEach(({ ids, more }, r) => ids.forEach((i, k) => {
+            world.nodes[i].slot = {
+                x: (k - (ids.length - 1 + (more ? 0.5 : 0)) / 2) * space * unit, y: (top + high + gap + r * pitch + c * ratio / 2) * unit,
+                w: c * unit, space: space * unit, more: k === ids.length - 1 ? more : 0
+            };
+        }));
+        seekBox.style.setProperty('--row', `${Math.round((H + topStrip()) / 2 + middle().sy + top + high / 2)}px`);
+    }
+
+    /** Brings the camera to where it shows what's there now; on a small map settle() does that. */
+    function homeward() {
+        if (stacked.matches) return;
+        const home = { ...overview(), ...middle(), yaw: 0, pitch: 0.06 };
+        if (flight && flight.began + flight.ms - performance.now() > 600) Object.assign(flight.to, home);
+        else flyTo(home, 900);
+    }
+
+    function choose(id) {
+        seek.at = id;
+        hoverCard = -1;
+        wantImages(pictures(chosen()));
+        clearTimeout(noting); // a browser allows only so many changes of the address
+        noting = setTimeout(() => { if (seek) remember(); }, 250);
+        markSeeker();
+        showStep();
+        settle();
+    }
+    function stepOn(way) {
+        const { list } = seek;
+        if (list.length) choose(list[(list.indexOf(chosen()) + way + list.length) % list.length].node.id);
+    }
+    function toggleGroup(g) {
+        if (g !== seek.group) openGroup(g);
+        else {
+            seek.shut = !seek.shut;
+            drawSeek();
+        }
+    }
+    /** Another filter. The open group and the chosen card stay when they get through it. */
+    function sift(change) {
+        const { node } = chosen() || {};
+        Object.assign(seek, change);
+        const some = g => !!g && fits(g).length > 0, { groups, group } = seek;
+        openGroup(some(groups[group]) ? group : groups.findIndex(some), node && node.card.id);
+    }
+    /** A click on the map: one of the group's cards, or one of the archetype's to see what finds just that one. */
+    function touchSeek(i) {
+        if (world.nodes[i].part === SEEKER) choose(i);
+        else if (seek.own.includes(i)) sift({ which: seek.which === i ? -1 : i });
+    }
+    function seekTip(n) {
+        const x = seek.list.find(({ node }) => node === n), by = seek.list.filter(({ finds }) => foundIn(finds).has(n.id)).length;
+        const say = x ? `${kindsSay(x.finds)}, finds ${foundIn(x.finds).size} of its cards` : by ? `Found by ${by} of these ${seek.list.length}`
+            : n.part === SEEKER ? 'From another group' : 'None of these find it';
+        return `<b>${esc(n.card.name)}</b><span>${say}${x || !seek.own.includes(n.id) ? '' : `<br>${seek.which === n.id ? 'Click to see the others again' : 'Click for all cards that find it'}`}</span>`;
+    }
+
+    /** Back to the archetype itself. */
+    function leaveBrowse() {
+        const hadFocus = [gateBox, seekBox].some(box => box.contains(document.activeElement)), isStep = history.state && history.state.browse;
+        endBrowse();
+        if (isStep) history.back();
+        else remember();
+        renderSide();
+        if (hadFocus) $('sm-title').focus({ preventScroll: true });
+    }
+    function endBrowse() {
+        seek = null;
+        hoverCard = -1;
+        world.nodes.slice(world.base).forEach(n => { n.seat = null; });
+        renderGates();
+        renderTrail();
+        homeward();
+    }
+
+    /** Draws the list, the names at the edge and the bar anew. What had the focus gets it back, and the list stays where it was. */
+    function drawSeek(fromTop) {
+        const was = document.activeElement, box = [side, gateBox].find(b => b.contains(was)), top = side.scrollTop;
+        const key = box && ['group', 'seeker', 'which', 'how'].find(k => was.dataset[k] !== undefined);
+        renderSide();
+        renderGates();
+        renderTrail();
+        showStep();
+        markSeeker();
+        if (!fromTop) side.scrollTop = top;
+        const again = key && box.querySelector(`[data-${key}="${was.dataset[key]}"]`);
+        if (again) again.focus({ preventScroll: true });
+        reveal(side.querySelector('.sm-group.is-open > button'));
+        reveal(side.querySelector('.sm-seeker.is-on'));
+    }
+    function reveal(row) {
+        if (!row || stacked.matches) return;
+        const a = row.getBoundingClientRect(), b = side.getBoundingClientRect();
+        if (a.top < b.top + 12) side.scrollTop -= b.top + 12 - a.top;
+        else if (a.bottom > b.bottom - 12) side.scrollTop += Math.min(a.bottom - b.bottom, a.top - b.top) + (a.bottom - b.bottom < a.top - b.top ? 12 : -12);
+    }
+
+    /** The names of the groups: at the left of a wide map, in a row on a small one. */
+    function renderGroupGates(strip, rows) {
+        const all = seek.groups && !low ? groupsNow() : [], most = strip ? all.length : Math.max(1, Math.floor((H - 216) / GROUP_H));
+        const list = all.slice(0, most), here = all.find(g => g.i === seek.group);
+        if (here && !list.includes(here)) list[list.length - 1] = here;
+        gateBox.innerHTML = !list.length ? '' : `<div class="sm-gate-side is-finder is-groups">${strip ? '' : '<p>They look for</p>'}${list.map(({ i, name, list: { length } }) => `
+            <button type="button" data-group="${i}" aria-pressed="${i === seek.group}"${i === seek.group ? ' class="is-on"' : ''}><i style="--ink: ${i === seek.group ? '#ffffff' : GROUP_INK}"></i><span>${esc(strip ? name : name.replace(/ monsters$/i, ''))} <small>${strip ? length : count(length, 'card')}</small></span></button>`).join('')}
+            ${all.length > list.length ? `<button type="button" class="sm-gate-more" data-more="">${all.length - list.length} more</button>` : ''}</div>`;
+        const on = gateBox.querySelector('.is-on');
+        if (strip && on) {
+            const row = rows ? on.parentElement : gateBox, a = on.getBoundingClientRect(), b = row.getBoundingClientRect();
+            row.scrollLeft += a.left + a.width / 2 - b.left - b.width / 2;
+        }
+        placeGates();
+    }
+    /** The line from the open group's name to the chosen card. */
+    function drawSeekGate(now, sparks) {
+        const { dot, at } = seek, n = world.nodes[at];
+        if (!dot || !n || !n.at || dot.x < 0 || dot.x > W) return;
+        const to = n.at, show = gateFade * n.clear;
+        const c = gateStrip() ? { x: dot.x, y: dot.y + (to.y - dot.y) * 0.6 } : { x: dot.x + (to.x - dot.x) * 0.6, y: dot.y };
+        pen.line(STRONG_GATE_LINE, GROUP_LINE, show * 0.6, dot, c, to);
+        if (still.matches) return;
+        const t = now / 1500 % 1, p = onCurve(dot, c, to, t);
+        sparks.push([p.x, p.y, 9, GROUP_LINE, show * Math.sin(Math.PI * t)]);
+    }
+
+    /** The bar on the map with the chosen card; on a small map only its arrows, as the list starts with the card. */
+    function showStep() {
+        const x = chosen();
+        seekBox.hidden = !x;
+        if (!x) return;
+        seekBox.classList.toggle('is-tight', W < 760);
+        $('sm-seek-say').innerHTML = `<b>${esc(x.node.card.name)}</b><span>${placeSay(x)} · finds ${foundIn(x.finds).size}<span> · “${esc(x.finds[0].say)}”</span></span>`;
+        seekBox.querySelectorAll('button').forEach(b => { b.disabled = seek.list.length < 2; });
+    }
+    const placeSay = x => `${seek.list.indexOf(x) + 1} of ${seek.list.length}`;
+    const kindsSay = finds => [...new Set(finds.map(f => f.kind))].map((k, i) => (i ? KINDS[k].name.toLowerCase().replace('special summons', 'Special Summons') : KINDS[k].name)).join(', ');
+    seekBox.addEventListener('click', e => {
+        const button = e.target.closest('button');
+        if (button) stepOn(Number(button.dataset.way));
+    });
+
+    // The small pictures in the list are drawn from those of the map, and only fetched once they're in sight
+    const thumbs = new Map();   // passcode -> its canvases
+    const thumbWatch = new IntersectionObserver(seen => seen.filter(s => s.isIntersecting).forEach(({ target }) => {
+        thumbWatch.unobserve(target);
+        wantImages([{ id: Number(target.dataset.face) }], true);
+    }));
+    const thumbHtml = id => (saveData ? '' : `<canvas class="sm-thumb" width="66" height="96" data-face="${id}"></canvas>`);
+    function drawThumbs(id) {
+        (thumbs.get(id) || []).forEach(c => c.getContext('2d').drawImage(faces.get(id).half, 0, 0, c.width, c.height));
+    }
+    function findThumbs() {
+        thumbs.clear();
+        thumbWatch.disconnect();
+        side.querySelectorAll('[data-face]').forEach(c => {
+            const id = Number(c.dataset.face);
+            thumbs.set(id, [...(thumbs.get(id) || []), c]);
+            if (!asked.has(id)) thumbWatch.observe(c);
+        });
+        [...thumbs.keys()].filter(id => faces.has(id)).forEach(drawThumbs);
+    }
+
+    /** One group in the list, with the first of its cards or, when it's open, all of them. */
+    const groupHtml = ({ name, cards, found, faces: ids, attrs, inner }) => `
+            <li class="sm-group${inner ? ' is-open' : ''}"><button type="button" ${attrs}><span><b>${esc(name)}</b>${count(cards, 'card')} ${cards === 1 ? 'finds' : 'find'} ${found}</span>
+                ${inner ? '' : `<span class="sm-thumbs" aria-hidden="true">${ids.map(thumbHtml).join('')}</span>`}</button>${inner || ''}</li>`;
+
+    /** On the archetype's own page: the first groups, and the button to browse them all. */
+    function summaryHtml() {
+        const sum = summary(), heading = '<h3>Cards from elsewhere that find them</h3>';
+        if (!sum) return `${heading}<p role="status">Loading them…</p>`;
+        const { total, groups } = sum, byName = groups.some(([name]) => name === 'By name' || name === 'Other searches');
+        return !total ? '' : `${heading}
+            <p>${byName ? 'Grouped by what they look for:' : `None of them name ${esc(map.stars[open].name)}. They find it because of what they look for:`}</p>
+            <ul class="sm-groups">${groups.slice(0, GROUPS_LISTED).map(([name, cards, found, ids]) => groupHtml({ name, cards, found: `${found} of its cards`, faces: ids, attrs: `data-browse="${esc(name)}"` })).join('')}</ul>
+            <button type="button" class="sm-play" data-browse="">Browse ${total === 1 ? 'it' : `all ${total} cards`}</button>`;
+    }
+
+    function seekHtml() {
+        const { name } = map.stars[open], { groups, group, failed, total } = seek;
+        const head = `<button type="button" class="sm-up" data-leave>Back to ${esc(name)}${past() ? `, ${monthName(time.goal)}` : ''}</button>${title('h1', `What finds ${name}`)}`;
+        if (failed) return `${head}<p role="alert">These cards could not be loaded. Check your connection and try again.</p><button type="button" class="sm-play" data-browse="">Try again</button>`;
+        if (!groups) return `${head}<p role="status">Loading the cards…</p>`;
+        const now = groupsNow(), kinds = KINDS.map((k, i) => i).filter(i => groups.some(g => [...g.all.values()].flat().some(f => f.kind === i)));
+        const options = (list, value) => list.map(([i, text]) => `<option value="${i}"${i === value ? ' selected' : ''}>${esc(text)}</option>`).join('');
+        const own = seek.own.map(i => [i, world.nodes[i].card.name]).sort((a, b) => (a[1] < b[1] ? -1 : 1));
+        return `<div id="sm-seek-card" class="sm-seek-card"></div>${head}
+            <p><b>${total}</b> ${total === 1 ? 'card' : 'cards'} from elsewhere, grouped by what they look for. The most played come first.</p>
+            ${total ? `<div class="sm-sift">
+                <label>Which card?<select data-which="">${options([[-1, 'Any of its cards'], ...own], seek.which)}</select></label>
+                <label>How?<select data-how="">${options([[-1, 'Any way'], ...kinds.map(i => [i, KINDS[i].name])], seek.how)}</select></label></div>` : ''}
+            ${now.length || !total ? '' : '<p>No card from elsewhere finds it that way.</p>'}
+            <ul class="sm-groups">${now.map(({ i, name: label, list }) => groupHtml({
+                name: label, cards: list.length, found: seek.which < 0 ? `${foundIn(list.flatMap(x => x.finds)).size} of its cards` : esc(world.nodes[seek.which].card.name),
+                faces: list.slice(0, 3).map(x => seek.cards[x.c].card.id), attrs: `data-group="${i}" aria-expanded="${i === group && !seek.shut}"`,
+                inner: i === group && !seek.shut ? `<ul>${seek.list.map(seekerHtml).join('')}</ul>` : ''
+            })).join('')}</ul>`;
+    }
+    function seekerHtml({ node: { id, card }, finds }) {
+        face(card); // the plain one is there right away
+        return `
+                <li class="sm-seeker"><button type="button" data-seeker="${id}" aria-pressed="false">${thumbHtml(card.id)}<span><b>${esc(card.name)}</b><span><i style="--ink: ${KINDS[finds[0].kind].ink}"></i>${kindsSay(finds)}${card.home ? ` · ${esc(card.home)}` : ''}</span></span></button><div class="sm-seek-more"></div></li>`;
+    }
+    /** The chosen card's own words, what it finds, and where to go on. */
+    function moreHtml({ node: { card }, finds }) {
+        const found = [...foundIn(finds)].map(i => esc(world.nodes[i].card.name)), rest = found.length > 7 ? found.splice(6).length : 0;
+        const last = rest ? `${rest} more of its cards` : found.length > 1 ? found.pop() : '', home = card.home && map.byName.get(card.home);
+        const there = home !== undefined && home !== '' && home !== open && !(past() && map.stars[home].born > time.goal);
+        return `${[...new Set(finds.map(f => f.say))].map(say => `<p>“${esc(say)}.”</p>`).join('')}
+            <p class="sm-note">Finds ${found.join(', ')}${last ? ` and ${last}` : ''}.</p>
+            <div class="sm-seek-go">${there ? `<button type="button" data-star="${home}">Open ${esc(card.home)}</button>` : ''}<a href="All-Cards.html?card=${card.id}">Banlist status and who plays it</a></div>`;
+    }
+    /** Marks the chosen card in the list, with its words under it. */
+    function markSeeker() {
+        const x = chosen(), box = $('sm-seek-card');
+        side.querySelectorAll('.sm-seeker').forEach(row => {
+            const [button, more] = row.children, on = !!x && Number(button.dataset.seeker) === x.node.id;
+            if (row.classList.contains('is-on') === on) return;
+            row.classList.toggle('is-on', on);
+            button.setAttribute('aria-pressed', on);
+            more.innerHTML = on ? moreHtml(x) : '';
+        });
+        if (box) box.innerHTML = x ? `<h2>${esc(x.node.card.name)}</h2><p>${placeSay(x)} · ${kindsSay(x.finds)}${x.node.card.home ? ` · ${esc(x.node.card.home)}` : ''}</p>${moreHtml(x)}` : '';
+        reveal(side.querySelector('.sm-seeker.is-on'));
+    }
+    side.addEventListener('change', e => {
+        const { which, how } = e.target.dataset;
+        if (which !== undefined) sift({ which: Number(e.target.value) });
+        else if (how !== undefined) sift({ how: Number(e.target.value) });
+    });
+
     // ---------- The trail of visited archetypes, at the top of the map ----------
 
     function renderTrail() {
         const before = open < 0 ? trail : trail.slice(0, -1);
-        trailBox.hidden = !before.length;
-        stage.classList.toggle('has-trail', before.length > 0);
+        trailBox.hidden = !before.length || !!seek; // then the button has the archetype's name
+        stage.classList.toggle('has-trail', !trailBox.hidden);
         trailList.innerHTML = `${open < 0 ? '<li class="sm-trail-say">Back to</li>' : ''}${before.map(i => `
             <li><button type="button" data-star="${i}">${esc(map.stars[i].name)}</button></li>`).join('')}
             ${open < 0 ? '' : `<li aria-current="page">${esc(map.stars[open].name)}</li>`}`;
@@ -1888,9 +2408,14 @@
     function renderSide() {
         const hadFocus = side.contains(document.activeElement) || (!world && [gateBox, trailBox].some(box => box.contains(document.activeElement)));
         $('sm-back').hidden = open < 0;
-        side.innerHTML = open < 0 ? mapHtml() : !world ? `${title('h1', map.stars[open].name)}<p role="status">Loading its cards…</p>` : nearOpen >= 0 ? linkHtml() : picked < 0 ? starHtml() : cardHtml();
-        document.title = `${open < 0 ? 'Search Map: Which Yu-Gi-Oh! Cards Find Each Other' : `${picked < 0 ? map.stars[open].name : world.nodes[picked].card.name} | Search map`} | Archetype Nexus`;
+        $('sm-back').innerHTML = seek ? `<b>${esc(map.stars[open].name)}</b>` : 'All<span> archetypes</span>';
+        $('sm-back').setAttribute('aria-label', seek ? `Back to ${map.stars[open].name}` : 'All archetypes');
+        side.innerHTML = open < 0 ? mapHtml() : !world ? `${title('h1', map.stars[open].name)}<p role="status">Loading its cards…</p>` : seek ? seekHtml() : nearOpen >= 0 ? linkHtml() : picked < 0 ? starHtml() : cardHtml();
+        document.title = `${open < 0 ? 'Search Map: Which Yu-Gi-Oh! Cards Find Each Other' : `${seek ? `What finds ${map.stars[open].name}` : picked < 0 ? map.stars[open].name : world.nodes[picked].card.name} | Search map`} | Archetype Nexus`;
         if (chain) chain.told = -1;
+        if (!seek) seekBox.hidden = true;
+        findThumbs();
+        if ($('sm-seekers') && !summary()) fillSummary();
         if ($('sm-text')) fillText(world.nodes[picked].card);
         side.scrollTop = 0;
         if (stacked.matches && window.scrollY) window.scrollTo(0, 0);
@@ -1942,7 +2467,7 @@
         const best = finders();
         const linked = world.core.length;
         const ids = part => world.nodes.filter(n => n.part === part).map(n => n.id);
-        const from = ids(FINDER), to = ids(FOUND);
+        const to = ids(FOUND);
         const chains = best.slice(0, 7).map(({ n, first, all }) => `
             <li><button type="button" data-play="${n.id}" style="--w: ${Math.round(first / best[0].first * 100)}%">${esc(n.card.name)}<span>${all > first ? `${first}, then ${all - first} more` : count(first, 'card')}</span></button></li>`).join('');
         const format = formatNow();
@@ -1955,7 +2480,7 @@
             ${stacked.matches ? nearHtml(0) + nearHtml(1) : ''}
             ${chains ? `<h3>Play a chain from</h3><ul class="sm-rank">${chains}</ul>` : ''}
             ${stacked.matches ? '' : nearHtml(0) + nearHtml(1)}
-            ${from.length ? `<h3>Cards from elsewhere that find them</h3>${cardButtons(from)}` : ''}
+            <div id="sm-seekers">${summaryHtml()}</div>
             ${to.length ? `<h3>Cards from elsewhere they find</h3>${cardButtons(to)}` : ''}
             ${linked && !best.length ? '<p class="sm-note">Turn a kind of link back on to see chains.</p>' : ''}`;
     }
@@ -2072,8 +2597,12 @@
     side.addEventListener('click', e => {
         const button = e.target.closest('button');
         if (!button) return;
-        const { star, card, kind, play: from, up, more, step, link, whole: all, now } = button.dataset;
-        if (now !== undefined) toNow();
+        const { star, card, kind, play: from, up, more, step, link, whole: all, now, browse: name, group, seeker, leave } = button.dataset;
+        if (name !== undefined) browse({ name, step: true });
+        else if (group !== undefined) toggleGroup(Number(group));
+        else if (seeker !== undefined) choose(Number(seeker));
+        else if (leave !== undefined) leaveBrowse();
+        else if (now !== undefined) toNow();
         else if (step !== undefined) {
             pick(walk[(walk.indexOf(picked) + Number(step) + walk.length) % walk.length], true);
             side.querySelector(`[data-step="${step}"]`).focus({ preventScroll: true });
@@ -2096,7 +2625,7 @@
     // Pointing at a name lights it up on the map
     side.addEventListener('pointermove', e => {
         if (!mouseMoved(e)) return;
-        const { star, card, near } = (e.target.closest('[data-star], [data-card]') || { dataset: {} }).dataset;
+        const { star, near, seeker, card = seeker } = (e.target.closest('[data-star], [data-card], [data-seeker]') || { dataset: {} }).dataset;
         if (open < 0) hoverStar = star === undefined ? -1 : Number(star);
         else if (!chain) {
             hoverCard = card === undefined ? -1 : Number(card);
@@ -2309,7 +2838,8 @@
     function showTip(i, at) {
         tip.hidden = i < 0;
         if (i < 0) return;
-        if (open >= 0) {
+        if (seek) tip.innerHTML = seekTip(world.nodes[i]);
+        else if (open >= 0) {
             const n = world.nodes[i];
             const finds = new Set(n.out.map(l => l.to)).size, by = new Set(n.into.map(l => l.from)).size;
             tip.innerHTML = `<b>${esc(n.card.name)}</b><span>${finds ? `Finds ${finds}` : 'Finds none'}, found by ${by || 'none'}</span>`;
@@ -2412,6 +2942,8 @@
         if (open < 0) {
             if (touched && i !== peek) showPeek(i);
             else if (i >= 0) goToStar(i);
+        } else if (seek) {
+            if (i >= 0) touchSeek(i);
         } else if (i >= 0) {
             if (picked === i && !chain && !world.nodes[i].card.forbidden && reach(i).steps) play(i); // a second click plays its chain
             else pick(i);
@@ -2500,12 +3032,19 @@
         letGo();
     });
 
-    $('sm-back').addEventListener('click', () => { if (open < 0) showMap(); else goToMap(); });
+    $('sm-back').addEventListener('click', () => { if (open < 0) showMap(); else if (seek) leaveBrowse(); else goToMap(); });
     $('sm-in').addEventListener('click', () => { if (map) zoom(0.75); });
     $('sm-out').addEventListener('click', () => { if (map) zoom(1.35); });
     document.addEventListener('keydown', e => {
+        const way = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+        if (seek && way && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest('input, select, [role="slider"]')) {
+            e.preventDefault();
+            stepOn(way);
+            return;
+        }
         if (e.key !== 'Escape' || !map || e.target.id === 'sm-find') return;
-        if (picked >= 0 || nearOpen >= 0) unpick();
+        if (seek) leaveBrowse();
+        else if (picked >= 0 || nearOpen >= 0) unpick();
         else if (open >= 0) goToMap();
         else if (peek >= 0) showPeek(-1);
         else if (astray()) showMap();
@@ -2603,12 +3142,13 @@
         if (!map) return;
         // What's in the middle stays there, as near as it was; only the other arrangement of the cards starts from its overview
         const to = flight ? flight.to : cam, all = overview();
-        if (open >= 0 && tall() !== wasTall) Object.assign(to, all);
+        if (open >= 0 && (tall() !== wasTall || (seek && seek.small !== stacked.matches))) Object.assign(to, all);
         else to.d *= all.d / allD;
         if (open >= 0) Object.assign(to, middle());
         renderGates();
         fitTrail();
         settle(true);
+        seatSeekers(true);
         if (lastFrame) paint(lastFrame, 0); // a new size empties the canvas, and the next frame is too late for this picture
     }
     measure(); // the distances below need the stage's size, and the observer can come later than the data

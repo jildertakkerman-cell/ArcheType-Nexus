@@ -295,6 +295,13 @@
     border-width: 0 0 2px 2px;
     transform: rotate(45deg);
 }
+.is-seek .sm-back {
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.sm-back b { font-weight: 600; }
 .sm-zoom {
     position: absolute;
     right: 16px;
@@ -415,7 +422,8 @@
     pointer-events: none;
 }
 .sm-hint span { display: block; }
-.sm-caption:not([hidden]) ~ .sm-hint { visibility: hidden; } /* the caption can reach over it */
+.sm-caption:not([hidden]) ~ .sm-hint,
+.sm-seek:not([hidden]) ~ .sm-hint { visibility: hidden; } /* they can reach over it */
 @media not all and (any-pointer: fine) {
     .sm-hint span { display: none; } /* no mouse, no flying */
 }
@@ -509,6 +517,35 @@
     color: var(--cb-accent);
 }
 
+/* Everything that finds its cards, also when it isn't linked: under the archetypes on that side */
+.sm-gates button.sm-gate-all {
+    display: block;
+    flex: none;
+    align-self: flex-end;
+    height: 44px;
+    margin: 8px 0 0;
+    padding: 0 12px;
+    border: 1px solid var(--cb-accent);
+    background: #1b2352;
+    font-weight: 700;
+    text-shadow: none;
+    white-space: nowrap;
+}
+/* While those are browsed: what they look for */
+.is-groups button {
+    flex: 0 0 44px;
+    transition: background-color 0.2s;
+}
+.is-groups span { line-height: 1.2; }
+.is-groups small {
+    display: block;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--cb-muted);
+}
+.is-groups button.is-on { background: #2c3873; }
+.is-groups button.sm-gate-more { flex: 0 0 34px; }
+
 /* A small map has them in one row along the bottom */
 .sm-gates.is-strip {
     inset: auto 0 76px;
@@ -563,6 +600,85 @@
     bottom: 126px;
     max-width: calc(100% - 144px); /* beside the arrows */
     transform: none;
+}
+
+.is-seek .sm-gates.is-strip { inset: 68px 0 auto; }
+.is-seek .is-strip small {
+    display: inline;
+    margin-left: 2px;
+}
+.is-seek .is-strip ~ .sm-move { bottom: 68px; }
+
+/* The chosen card of what finds the archetype, with the arrows to the others of its group */
+.sm-seek {
+    position: absolute;
+    left: 144px; /* beside the speaker and the arrows */
+    right: 134px;
+    bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 66px;
+    max-width: 760px;
+    margin: 0 auto;
+    padding: 9px 10px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.95);
+}
+.sm-seek[hidden] { display: none; }
+.sm-seek p {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    text-align: center;
+    font-size: 13px;
+    line-height: 1.35;
+    color: var(--cb-muted);
+}
+.sm-seek b {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 15px;
+    color: #fff;
+}
+.sm-seek p > span {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+}
+.sm-seek.is-tight span span { display: none; } /* the list has the words */
+.sm-seek button {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 11px;
+    background: var(--cb-surface-2);
+}
+.sm-seek button:hover { border-color: var(--cb-accent); }
+.sm-seek button:disabled {
+    border-color: var(--cb-border);
+    opacity: 0.4;
+}
+.sm-seek button::before {
+    content: '';
+    width: 9px;
+    height: 9px;
+    margin-left: 4px;
+    border: solid currentColor;
+    border-width: 0 0 2px 2px;
+    transform: rotate(45deg);
+}
+.sm-seek button:last-child::before {
+    margin: 0 4px 0 0;
+    transform: rotate(225deg);
 }
 
 /* A star that was tapped on a touch screen, before it's opened */
@@ -972,6 +1088,181 @@
     line-height: 1.35;
     color: var(--cb-muted);
 }
+/* What finds the archetype's cards, by what it looks for */
+.sm-groups {
+    display: grid;
+    gap: 8px;
+}
+.sm-side p + .sm-groups { margin-top: 12px; }
+.sm-group {
+    border: 1px solid var(--cb-border);
+    border-radius: 12px;
+    background: #151f33;
+    overflow: hidden;
+}
+.sm-group.is-open { border-color: var(--cb-accent); }
+.sm-group > button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 60px;
+    padding: 8px 14px 8px 12px;
+    text-align: left;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.35;
+    color: var(--cb-muted);
+}
+.sm-group > button > span:first-child {
+    flex: 1;
+    min-width: 0;
+}
+.sm-group > button b {
+    display: block;
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--cb-text);
+}
+.sm-group > button::after {
+    content: '';
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border: solid var(--cb-muted);
+    border-width: 0 2px 2px 0;
+    transform: rotate(-45deg);
+}
+.sm-group > [aria-expanded]::after {
+    margin-top: -4px;
+    transform: rotate(45deg);
+}
+.sm-group > [aria-expanded="true"]::after {
+    margin-top: 4px;
+    transform: rotate(225deg);
+}
+.sm-group button:hover { background: #26325c; }
+.sm-group > button:focus-visible,
+.sm-seeker button:focus-visible { outline-offset: -3px; }
+.sm-thumb {
+    display: block;
+    flex: none;
+    width: 33px;
+    height: 48px;
+    border-radius: 3px;
+    background: var(--cb-border);
+}
+.sm-thumbs {
+    display: flex;
+    flex: none;
+}
+.sm-thumbs .sm-thumb {
+    width: 28px;
+    height: 41px;
+    margin-left: -9px;
+    box-shadow: 0 0 0 1px #0b1222;
+}
+.sm-group ul {
+    display: grid;
+    gap: 2px;
+    padding: 0 6px 6px;
+}
+.sm-seeker { border-radius: 9px; }
+.sm-seeker.is-on { background: #232d5c; }
+.sm-seeker > button {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+    width: 100%;
+    min-height: 58px;
+    padding: 5px 8px;
+    border-radius: 9px;
+    text-align: left;
+    font-size: 13px;
+    line-height: 1.3;
+    color: var(--cb-muted);
+}
+.sm-seeker > button > span { min-width: 0; }
+.sm-seeker b {
+    display: block;
+    margin-bottom: 2px;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--cb-text);
+}
+.sm-seeker i {
+    display: inline-block;
+    width: 12px;
+    height: 3px;
+    margin-right: 6px;
+    border-radius: 2px;
+    background: var(--ink);
+    vertical-align: middle;
+}
+.sm-seek-more { padding: 0 12px 0 52px; }
+.sm-seeker.is-on .sm-seek-more { padding-bottom: 12px; }
+.sm-side .sm-seek-more p {
+    margin: 4px 0 0;
+    font-size: 13.5px;
+    line-height: 1.45;
+    color: var(--cb-text);
+}
+.sm-side .sm-seek-more p.sm-note {
+    margin-top: 6px;
+    font-size: 13px;
+    color: var(--cb-muted);
+}
+.sm-seek-go {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 16px;
+    margin-top: 10px;
+}
+.sm-seek-go button {
+    min-height: 40px;
+    padding: 0 14px;
+    border-radius: 9px;
+    background: var(--cb-accent-fill);
+    text-align: left;
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #fff;
+}
+.sm-group .sm-seek-go button:hover,
+.sm-seek-go button:hover { background: #5d55ee; }
+.sm-side .sm-seek-go a {
+    margin: 0;
+    font-size: 13.5px;
+}
+.sm-seek-card { display: none; }
+.sm-sift {
+    display: flex;
+    gap: 10px;
+    margin: 16px 0;
+}
+.sm-sift label {
+    display: grid;
+    flex: 1 1 0;
+    gap: 5px;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--cb-muted);
+}
+.sm-sift select {
+    width: 100%;
+    height: 44px;
+    padding: 0 8px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 10px;
+    background: var(--cb-surface-2);
+    font: inherit;
+    font-size: 14px;
+    text-overflow: ellipsis;
+    color: var(--cb-text);
+}
+
 .sm-up.sm-all { margin: 6px 0 0; }
 .sm-pill:hover,
 .sm-names button:hover { border-color: var(--cb-accent); }
@@ -1343,6 +1634,73 @@
         border-color: var(--cb-accent);
         background: #333f8a;
     }
+    .is-rows button.sm-gate-all { order: 1; }
+    .is-seek .sm-gates.is-rows { inset: 60px 0 auto; height: 50px; }
+    .is-rows .sm-gate-side.is-groups { padding-left: 12px; }
+    .is-rows .is-groups small {
+        display: inline;
+        margin-left: 2px;
+    }
+    .is-seek .sm-back { max-width: 100%; }
+
+    /* Only the arrows, on either side of the row with the chosen card; the list starts with its words */
+    .sm-seek {
+        left: 8px;
+        right: 8px;
+        top: calc(var(--row, 50%) - 22px);
+        bottom: auto;
+        justify-content: space-between;
+        min-height: 0;
+        max-width: none;
+        padding: 0;
+        border: 0;
+        background: none;
+        pointer-events: none;
+    }
+    .sm-seek p {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+    .sm-seek button {
+        background: rgba(19, 28, 49, 0.95);
+        pointer-events: auto;
+    }
+    .sm-seek button:disabled { visibility: hidden; }
+    .sm-side [data-leave],
+    .sm-seek-more { display: none; }
+    .sm-seek-card:not(:empty) {
+        display: block;
+        margin-bottom: 20px;
+        padding: 12px 14px 14px;
+        border: 1px solid var(--cb-border-strong);
+        border-radius: 13px;
+        background: #151f33;
+    }
+    .sm-seek-card h2 {
+        margin: 0;
+        font-size: 17px;
+        font-weight: 700;
+        line-height: 1.25;
+        color: #fff;
+    }
+    .sm-side .sm-seek-card p {
+        margin: 6px 0 0;
+        font-size: 14px;
+        line-height: 1.45;
+        color: var(--cb-text);
+    }
+    .sm-side .sm-seek-card h2 + p,
+    .sm-side .sm-seek-card p.sm-note {
+        margin-top: 2px;
+        font-size: 13px;
+        color: var(--cb-muted);
+    }
+    .sm-side .sm-seek-card p.sm-note { margin-top: 8px; }
+    .sm-seek-go button { min-height: 44px; }
+
     .sm-centre {
         position: absolute;
         right: 12px;

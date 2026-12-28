@@ -21,6 +21,7 @@ const ATTRIBUTES = ['LIGHT', 'DARK', 'EARTH', 'WATER', 'FIRE', 'WIND', 'DIVINE']
 const SUBTYPES = ['Tuner', 'Pendulum', 'Union', 'Gemini', 'Flip', 'Spirit', 'Toon'];
 const KIND = { add: 'add', 'special summon': 'summon', set: 'set', place: 'set', send: 'gy', banish: 'gy' };
 const KINDS = ['add', 'summon', 'set', 'gy'];
+const BY_NAME = 'By name', OTHER = 'Other searches'; // see lookingFor
 
 // Not the "Set" in "that cannot be Normal Summoned/Set"
 const VERBS = 'add|special summon|(?<!\\/)set|send|place|take|banish|reveal';
@@ -195,7 +196,7 @@ function reader(cards, sets) {
         return c.kind === RITUAL || /\bmust (?:first )?be (?:\w+ )?Summoned\b|\bcannot be Special Summoned\b(?! from| during| the turn| while| if| by)/i.test(c.text);
     };
 
-    /** Every link that starts at this card: [{ to, kind, say, named, of }], `of` = how many cards the effect can get. */
+    /** Every link that starts at this card: [{ to, kind, say, named, of, want }], `of` = how many cards the effect can get, `want` = the part of the sentence that says which. */
     function read(card) {
         const best = new Map();
         // Full stops inside a name ("R.B." monster) don't end the sentence
@@ -248,7 +249,7 @@ function reader(cards, sets) {
                     for (const c of got) {
                         const key = `${kind}${c.id}`;
                         const old = best.get(key);
-                        if (!old || (t.named && !old.named)) best.set(key, { to: c, kind, say, named: t.named, of: got.length });
+                        if (!old || (t.named && !old.named)) best.set(key, { to: c, kind, say, named: t.named, of: got.length, want: `${option} ${limit}` });
                     }
                 }
             }
@@ -273,7 +274,26 @@ function reader(cards, sets) {
         return `${/^[aeiou]/i.test(names[at]) ? 'an' : at === 0 && clause[1] ? clause[1].trim() : 'a'} "${names[at]}" card`;
     }
 
-    return { read, family, treatedAs };
+    /** What a link's search looks for, in a few words, as far as the card it finds fits that: "Equip Spells", "Machine monsters". */
+    function lookingFor({ to, named, want, say }) {
+        if (named) return BY_NAME;
+        const text = (want || say).replace(NAME, ' ').replace(/,? \(?(?:except|but not|other than)\b[^)]*\)?/i, ' ').replace(/\bnon-[\w-]+/g, ' ');
+        const has = word => new RegExp(`\\b${word.replace(/[ -]/g, '[ -]')}\\b`).test(text);
+        if (to.kind >= SPELL) {
+            return to.property && has(to.property) ? `${to.property} ${to.kind === SPELL ? 'Spells' : 'Traps'}` : OTHER;
+        }
+        // "Beast" isn't meant in "Winged Beast" or "Beast-Warrior"
+        const longer = types.filter(t => t !== to.type && t.includes(to.type)).reduce((left, t) => left.replace(new RegExp(`\\b${t}\\b`, 'g'), ' '), text);
+        if (to.type && new RegExp(`\\b${to.type}\\b`).test(longer)) return `${to.type} monsters`;
+        const sub = SUBTYPES.find(s => has(s) && to.subtypes.includes(s));
+        if (sub) return `${sub} ${sub === 'Pendulum' ? 'Monsters' : 'monsters'}`; // as the cards write it
+        if (to.kind === RITUAL && has('Ritual')) return 'Ritual Monsters';
+        if (to.kind === 0 && has('Normal')) return 'Normal Monsters';
+        if (to.attribute && has(to.attribute)) return `${to.attribute} monsters`;
+        return /\bLevels?\b|\bATK\b|\bDEF\b/.test(text) ? 'Level or stats' : OTHER;
+    }
+
+    return { read, family, treatedAs, lookingFor };
 }
 
-module.exports = { reader, plain, KINDS };
+module.exports = { reader, plain, KINDS, BY_NAME, OTHER };
