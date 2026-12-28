@@ -85,7 +85,7 @@
     const BIGGER = 1.14;                    // the card that's pointed at or picked
     const CLOSE = 75;                       // camera distance at which the cards start to show
     const FACE_W = 200, FACE_H = 292;       // a card image as it's kept for drawing
-    const LOADS = 12;                       // card images loading at a time
+    const LOADS = 24;                       // card images loading at a time; they are small, so it is mostly waiting
     const ROOM = 100;                       // so many cards the chip gets room for at least: enough for most archetypes
     const GATES_W = 112;                    // room for the linked archetypes at a side of the map
     const GATE_H = 32;                      // the least height one of them needs
