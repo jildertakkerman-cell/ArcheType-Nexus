@@ -1,12 +1,13 @@
 // scripts/lib/search-data.js
 // What the Search map reads: the All cards list with its texts, and the duel engine's archetypes. Shared by
-// scripts/build-search-links.js and scripts/probe-search-links.mjs, so both see the same cards.
+// scripts/build-search-links.js, scripts/probe-search-links.mjs and scripts/probe-search-routes.mjs, so all see the
+// same cards and links.
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
-const { plain } = require('./search-links');
+const { plain, reader } = require('./search-links');
 
 const DATA_DIR = path.join(__dirname, '..', '..', 'assets', 'data');
 const CARDS_DIR = path.join(DATA_DIR, 'all-cards');
@@ -62,4 +63,36 @@ function readSets(fresh = {}) {
     return { names, known: new Set(codeOf.keys()) };
 }
 
-module.exports = { readCards, readSets, readJson, push, DATA_DIR };
+/**
+ * Every link on the map: what the card texts say, corrected by the duel engine's verdicts (`engine`, the content of
+ * search-links-engine.json). { out, into: Map(card -> its links { from, to, kind, say, named, of }), total, and from
+ * the text reader: treatedAs, lookingFor }.
+ */
+function readLinks(cards, engine) {
+    const { read, treatedAs, lookingFor } = reader(cards, readSets(engine));
+    const byId = new Map(cards.map(c => [c.id, c]));
+    const linksFrom = card => {
+        const refused = engine.refused[card.id] || {};
+        const links = read(card).filter(l => !(refused[l.kind] || []).includes(l.to.id));
+        const known = new Set(links.map(l => l.to.id));
+        for (const [kind, say, named, ids] of engine.found[card.id] || []) {
+            const targets = ids.map(id => byId.get(id)).filter(c => c && !known.has(c.id));
+            targets.forEach(to => links.push({ to, kind, say, named: !!named, of: targets.length }));
+        }
+        return links;
+    };
+    const out = new Map(), into = new Map();
+    let total = 0;
+    for (const from of cards) {
+        for (const l of linksFrom(from)) {
+            const link = { from, ...l };
+            push(out, from, link);
+            push(into, l.to, link);
+            total++;
+        }
+    }
+    if (total < 50000) throw new Error(`only ${total} links found: the card texts or cards.cdb are incomplete`);
+    return { out, into, total, treatedAs, lookingFor };
+}
+
+module.exports = { readCards, readSets, readLinks, readJson, push, DATA_DIR };

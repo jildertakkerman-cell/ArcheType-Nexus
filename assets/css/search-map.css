@@ -95,6 +95,7 @@
     font-weight: 500;
     color: var(--cb-muted);
 }
+.sm-end-list .is-card,
 .sm-hit .is-card {
     justify-self: center;
     width: 13px;
@@ -423,6 +424,7 @@
 }
 .sm-hint span { display: block; }
 .sm-caption:not([hidden]) ~ .sm-hint,
+.sm-ways:not([hidden]) ~ .sm-hint,
 .sm-seek:not([hidden]) ~ .sm-hint { visibility: hidden; } /* they can reach over it */
 @media not all and (any-pointer: fine) {
     .sm-hint span { display: none; } /* no mouse, no flying */
@@ -681,6 +683,73 @@
     transform: rotate(225deg);
 }
 
+/* A route from card to card: which way it is, with the arrows to the others */
+.sm-ways {
+    position: absolute;
+    left: 50%;
+    bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 14px;
+    background: rgba(15, 23, 42, 0.95);
+    transform: translateX(-50%);
+}
+.sm-ways[hidden] { display: none; }
+.sm-ways p {
+    min-width: 104px;
+    margin: 0;
+    text-align: center;
+    font-size: 15px;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.sm-ways button {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 10px;
+}
+.sm-ways button:hover { background: #26325c; }
+.sm-ways button::before {
+    content: '';
+    width: 9px;
+    height: 9px;
+    margin-left: 4px;
+    border: solid currentColor;
+    border-width: 0 0 2px 2px;
+    transform: rotate(45deg);
+}
+.sm-ways button:last-child::before {
+    margin: 0 4px 0 0;
+    transform: rotate(225deg);
+}
+.sm-ways.is-marks {
+    padding: 8px 14px;
+    pointer-events: none;
+}
+.sm-ways.is-marks button { display: none; }
+.sm-ways.is-marks p {
+    font-size: 14px;
+    font-weight: 500;
+}
+.sm-ways i {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    margin-right: 8px;
+    border-radius: 50%;
+    background: #ffb95e;
+    font-style: normal;
+    font-weight: 700;
+    line-height: 1;
+    color: #1c1710;
+}
+
 /* A star that was tapped on a touch screen, before it's opened */
 .sm-peek {
     position: absolute;
@@ -721,7 +790,8 @@
     color: #fff;
 }
 
-/* The time slider of the big map: a button, and the bar it opens */
+/* On the big map: the button for a route, and the time slider with the button that opens it */
+.sm-route-open,
 .sm-time-open,
 .sm-time {
     position: absolute;
@@ -730,6 +800,7 @@
     border: 1px solid var(--cb-border-strong);
     background: rgba(15, 23, 42, 0.95);
 }
+.sm-route-open,
 .sm-time-open {
     display: flex;
     align-items: center;
@@ -740,11 +811,19 @@
     font-size: 15px;
     font-weight: 600;
 }
+.sm-route-open .cb-icon,
 .sm-time-open .cb-icon {
     width: 20px;
     height: 20px;
 }
+.sm-route-open:hover,
 .sm-time-open:hover { border-color: var(--cb-accent); }
+.sm-route-open {
+    bottom: 134px;
+    border-color: #818cf8;
+    background: #37419a;
+    color: #fff;
+}
 .sm-time {
     display: none;
     right: 134px; /* beside the arrows */
@@ -753,9 +832,12 @@
     border-radius: 14px;
 }
 .sm-time.is-on { display: block; }
+.has-time .sm-route-open,
 .has-time .sm-time-open,
+.has-peek .sm-route-open,
 .has-peek .sm-time-open,
 .has-peek .sm-time,
+.is-open .sm-route-open,
 .is-open .sm-time-open,
 .is-open .sm-time { display: none; }
 .sm-time-row {
@@ -1385,6 +1467,266 @@
 }
 .sm-fold summary:hover::after { border-color: var(--cb-accent); }
 .sm-fold .sm-say:first-of-type { margin-top: 4px; }
+
+/* Find a route: the two cards, and what's between them */
+.sm-ends {
+    display: grid;
+    gap: 8px;
+    margin: 16px 0 22px;
+}
+.sm-end {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 64px;
+    padding: 0 8px 0 10px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 12px;
+    background: var(--cb-surface-2);
+}
+.sm-end:has(input:focus) {
+    border-color: var(--cb-accent);
+    box-shadow: 0 0 0 1px var(--cb-accent);
+}
+.sm-end input:focus-visible { outline: 0; } /* the field around it shows it */
+.sm-thumb.is-any {
+    border: 1.5px dashed #5b6b8c;
+    background: none;
+}
+.sm-end label {
+    flex: 1;
+    min-width: 0;
+}
+.sm-end label > span {
+    display: block;
+    font-size: 13px;
+    color: var(--cb-muted);
+}
+.sm-end input {
+    display: block;
+    width: 100%;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    outline: 0;
+    background: none;
+    font-size: 16px; /* smaller makes iPhones zoom in */
+    font-weight: 600;
+    text-overflow: ellipsis;
+    color: #fff;
+}
+.sm-end input::placeholder {
+    opacity: 1;
+    color: var(--cb-text);
+}
+.sm-end > button {
+    position: relative;
+    flex: none;
+    width: 40px;
+    height: 44px;
+    border-radius: 9px;
+}
+.sm-end > button:hover { background: #26325c; }
+.sm-end > button::before,
+.sm-end > button::after {
+    content: '';
+    position: absolute;
+    left: 12px;
+    top: 21px;
+    width: 16px;
+    height: 2px;
+    border-radius: 1px;
+    background: var(--cb-muted);
+    transform: rotate(45deg);
+}
+.sm-end > button::after { transform: rotate(-45deg); }
+.sm-end-list {
+    position: absolute;
+    left: -1px;
+    right: -1px;
+    top: calc(100% + 5px);
+    z-index: 3;
+    max-height: 330px;
+    padding: 6px;
+    overflow-y: auto;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 12px;
+    background: #111a2e;
+    box-shadow: 0 18px 40px rgba(0, 0, 0, 0.5);
+}
+.sm-end-list [role="option"] {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 5px 10px;
+    border-radius: 8px;
+    font-size: 15px;
+    line-height: 1.25;
+    cursor: pointer;
+}
+.sm-end-list [aria-selected="true"] { background: #26325c; }
+.sm-end-list .sm-thumb {
+    width: 13px;
+    height: 19px;
+}
+.sm-end-list small {
+    margin-left: auto;
+    white-space: nowrap;
+    font-size: 13px;
+    color: var(--cb-muted);
+}
+.sm-side .sm-end-list p {
+    margin: 0;
+    padding: 8px 10px;
+    font-size: 14px;
+}
+.sm-side .sm-ends ~ .sm-note { margin-top: 22px; }
+.sm-way {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 22px;
+}
+.sm-way h2 {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.3;
+    color: #fff;
+}
+.sm-way h3 { margin: 0; }
+.sm-way span {
+    font-size: 14px;
+    color: var(--cb-muted);
+}
+.sm-side .sm-need {
+    width: fit-content;
+    margin: 10px 0 0;
+    padding: 5px 11px 6px;
+    border: 1px solid #a86a1c;
+    border-radius: 9px;
+    background: #33230f;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.3;
+    color: #ffd9a0;
+}
+.sm-side .sm-need.is-alone {
+    border-color: #23875f;
+    background: #0d2f27;
+    color: #a7f0cd;
+}
+.sm-legs {
+    margin: 16px 0 0;
+    padding: 0;
+    list-style: none;
+}
+.sm-leg {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.sm-leg .sm-thumb {
+    width: 40px;
+    height: 58px;
+}
+.sm-leg > span { min-width: 0; }
+.sm-leg b,
+.sm-leg button {
+    display: block;
+    text-align: left;
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.3;
+    color: #fff;
+}
+.sm-leg button:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.sm-leg span span {
+    display: block;
+    margin-top: 2px;
+    font-size: 13.5px;
+    color: var(--cb-muted);
+}
+/* What it does, beside a line in the colour of that kind of link */
+.sm-side .sm-legs p {
+    position: relative;
+    margin: 0;
+    padding: 10px 0 12px 52px;
+    font-size: 14px;
+    line-height: 1.45;
+}
+.sm-legs p::before {
+    content: '';
+    position: absolute;
+    left: 18.5px;
+    top: 7px;
+    bottom: 7px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--ink);
+}
+.sm-side .sm-legs p b {
+    display: block;
+    color: #fff;
+}
+.sm-side .sm-legs p.is-end { padding: 6px 0 0 52px; }
+.sm-legs .is-end::before { content: none; }
+.sm-side .sm-others {
+    display: grid;
+    gap: 4px;
+    margin-top: 8px;
+}
+.sm-others button {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: 58px;
+    padding: 5px 10px 5px 8px;
+    border: 1px solid var(--cb-border);
+    border-radius: 11px;
+    background: #151f33;
+    text-align: left;
+    font-size: 13px;
+    line-height: 1.35;
+    color: var(--cb-muted);
+}
+.sm-others button:hover { background: #26325c; }
+.sm-others b {
+    display: block;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--cb-text);
+}
+.sm-between {
+    display: flex;
+    flex: none;
+    gap: 4px;
+}
+.sm-routes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+}
+.sm-routes button {
+    min-height: 40px;
+    padding: 6px 14px;
+    border: 1px solid var(--cb-border-strong);
+    border-radius: 10px;
+    background: var(--cb-surface-2);
+    text-align: left;
+    font-size: 14px;
+    font-weight: 600;
+}
+.sm-routes button:hover { border-color: var(--cb-accent); }
+
 .sm-play {
     width: 100%;
     height: 48px;
@@ -1502,6 +1844,9 @@
     }
     .sm-main[data-size="list"] { --sm-map: max(30vh, 150px); }
     .sm-main[data-size="map"] { --sm-map: calc(100vh - var(--sm-bar) - 100px); } /* the grip and the list's title stay */
+    .sm-main.is-choosing { --sm-map: 64px !important; } /* a card for a route: only the buttons stay */
+    .is-choosing .sm-stage canvas,
+    .is-choosing .sm-ways { visibility: hidden; }
     @supports (height: 1svh) {
         .sm-main { --sm-map: 58svh; }
         .sm-main[data-size="list"] { --sm-map: max(30svh, 150px); }
@@ -1545,7 +1890,14 @@
     .is-pulled .sm-grip { transition: none; }
     .sm-peek,
     .sm-time-open { bottom: 10px; }
+    .sm-route-open,
     .sm-time-open { left: 12px; }
+    .sm-route-open { bottom: 62px; }
+    .sm-ways {
+        bottom: 6px;
+        padding: 2px;
+    }
+    .sm-ways.is-marks { padding: 5px 12px; }
     .sm-time {
         left: 10px;
         right: 10px;

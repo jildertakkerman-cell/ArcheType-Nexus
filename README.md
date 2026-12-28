@@ -105,6 +105,7 @@ ArcheType-Nexus/
 │   │   ├── card-browser.js      # Card browser of one archetype
 │   │   ├── all-cards.js         # The All cards page: search, filters & card panel
 │   │   ├── search-map.js        # The Search map: 3D canvas & the list beside it
+│   │   ├── search-map-routes.js # Its "Find a route": reads the routes & decides where their cards stand
 │   │   ├── search-map-gl.js     # Its stars, lines and cards on the graphics chip (WebGL 2)
 │   │   ├── search-map-faces.js  # Its card pictures, made smaller in a worker beside the page
 │   │   ├── search-map-music.js  # The Search map's music, synthesized; on unless the speaker turns it off
@@ -140,6 +141,7 @@ ArcheType-Nexus/
 │   ├── update-genesys-points.js # Synchronizes banlist & Genesys points from API
 │   ├── build-all-cards.js       # Rebuilds the All cards page's data from Supabase
 │   ├── probe-search-links.mjs   # Checks those searches in the duel engine (weekly)
+│   ├── probe-search-routes.mjs  # Plays the Search map's routes from card to card in it (weekly)
 │   ├── build-search-links.js    # Reads the searches between cards from their texts
 │   ├── build-extra-packages.js  # Rebuilds Extra Deck packages based on weekly trends
 │   ├── check-decklists.js       # Validates test decks against active banlists

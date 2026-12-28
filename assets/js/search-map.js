@@ -16,7 +16,9 @@
  *                            past: the cards from elsewhere for earlier moments, those that find and those that are
  *                            found, best first: the first ones that are out by then count.
  *                            cards: [passcode, name, kind, "FIRE Level 1 Pyro", tops, archetype if from elsewhere,
- *                            Forbidden in the TCG, month of release as year * 12 + the month from 0, or 0]; says: sentences from the card texts;
+ *                            Forbidden in the TCG, month of release as year * 12 + the month from 0, or 0, and on a route
+ *                            (routes.json): 1 when one leads to it, 2 when one starts with it, 3 for both];
+ *                            says: sentences from the card texts;
  *                            links: [from card, to card, kind of link, sentence]; more: those of the other cards;
  *                            notes: [from card, sentence, why it finds a card with another name];
  *                            near: linked archetypes, strongest first: [archetype, 1 if this one finds cards of it or 0
@@ -34,6 +36,8 @@
  *                            since it came, but the last]
  *   find.json                the cards on the map, most played first, loaded when someone searches:
  *                            [passcode, name, kind, place of its archetype in stars]
+ *   routes.json              how one card gets you to another in one turn, loaded by "Find a route": see
+ *                            search-map-routes.js
  * On a touch screen one finger moves the map, two fingers move and zoom, and a double tap zooms in. A tap on a star
  * first says what it is, in a bar with a button to open it.
  *
@@ -47,7 +51,8 @@
  * it into its effects.
  *
  * Addresses: #snake-eye opens an archetype, #snake-eye/9674034 also picks a card, #snake-eye/found-by browses what finds
- * its cards from elsewhere, and #snake-eye/found-by/<passcode> has one of those chosen. The trail of visited archetypes is
+ * its cards from elsewhere, and #snake-eye/found-by/<passcode> has one of those chosen. #route/<passcode>/<passcode> is the
+ * way from one card to another, with "any" for a card that's left open. The trail of visited archetypes is
  * kept with each step in the browser's history (history.state.trail), so Back and a reload bring it back as it was.
  */
 (function () {
@@ -102,6 +107,10 @@
     const SEEK_RIGHT = 1.5;                 // and how far the picture goes on its other side
     const GROUPS_W = 150;                   // room for the names of their groups
     const GROUPS_LISTED = 5;                // groups on the archetype's own page
+    const ROUTE = 1e6;                      // "open" while a route is shown instead of an archetype
+    const ROUTE_MS = 650;                   // one step of a route
+    const ROUTE_SLUG = 'route', ANY = 'any'; // in the address
+    const EXAMPLES = [['Bonfire', 'Snake-Eyes Flamberge Dragon'], ['', 'Fallen of Albaz'], ['Aluber the Jester of Despia', 'Fallen of Albaz'], ['Diabellstar the Black Witch', '']];
 
     const $ = id => document.getElementById(id);
     const pad = $('sm-move'), stage = $('sm-stage'), canvas = $('sm-sky'), side = $('sm-side'), tip = $('sm-tip'), gateBox = $('sm-gates'), caption = $('sm-caption'), seekBox = $('sm-seek'), trailBox = $('sm-trail'), trailList = $('sm-trail-list'), peekBox = $('sm-peek'), grip = $('sm-grip');
@@ -150,10 +159,15 @@
     let trail = [];             // the archetypes visited, in order, the opened one last
     let gates = [];             // where the linked archetypes stand: { near, button, x, y }
     let gateFade = 0;           // they show once the camera is nearly there
+    let route = null;           // the route that's looked for: { from, to } as passcodes, 0 for any card, and which way
+    let routes = null;          // all of them, once loaded: see "A route from card to card"
     let time = null;            // the time slider's data, once it's opened: see "Through the years"
     let dust = [], labelOrder = [];
     let starNames = [];         // for the search: { star, keys }, the archetypes with the most linked cards first
     const shown = KINDS.map(() => true);
+    // A route stands near the middle of the map, in a spot between the stars
+    const crossroads = { name: 'Find a route', at: [0, 0, 0], then: { finders: 0, found: 0 } };
+    const opened = () => (open === ROUTE ? crossroads : map.stars[open]);
 
     // ---------- Pictures ----------
 
@@ -408,6 +422,7 @@
             if (stacked.matches) return { left: 0, right: 0, top: low ? 0 : GATES_H, bottom: 0 };
             return { left: gateStrip() ? 20 : GROUPS_W, right: 20, top: (gateStrip() ? 108 : 56) - topStrip(), bottom: 92 };
         }
+        if (open === ROUTE) return routeRoom();
         const { then } = map.stars[open], some = outward => !!world && (world.near.some(n => n.outward === outward) || (!outward && world.isFound)); // only known once it's loaded
         const finders = then.finders || some(false), found = then.found || some(true), strip = gateStrip(), rows = stacked.matches;
         return {
@@ -465,9 +480,9 @@
         const parts = partsOf(data), place = new Map();
         parts.forEach((part, i) => { if (part >= 0) place.set(i, place.size); });
         const nodes = [...place].map(([i, id]) => {
-            const [passcode, name, kind, line, tops, home, forbidden] = data.cards[i];
+            const [passcode, name, kind, line, tops, home, forbidden, , onRoute = 0] = data.cards[i];
             return {
-                id, card: { id: passcode, name, kind, line, tops, home, forbidden: !!forbidden && !past() }, part: parts[i],
+                id, card: { id: passcode, name, kind, line, tops, home, forbidden: !!forbidden && !past(), route: onRoute }, part: parts[i],
                 out: [], into: [], x: 0, y: 0, z: 0, at: null, box: null
             };
         });
@@ -609,7 +624,7 @@
     // ---------- A small map: only the cards that matter, in rows ----------
 
     const busyRows = () => !!seek || !!chain || picked >= 0 || nearOpen >= 0;
-    const inRows = () => stacked.matches && (!whole || busyRows());
+    const inRows = () => stacked.matches && (!whole || busyRows() || !!route);
     const ends = (n, way) => [...new Set(n[way].filter(l => shown[l.kind]).map(l => (way === 'out' ? l.to : l.from)))];
     const degree = n => n.out.length + n.into.length;
     const byDegree = (a, b) => degree(b) - degree(a) || b.card.tops - a.card.tops;
@@ -623,6 +638,7 @@
     /** The rows, from what finds to what's found: { ids, more: how many are left out }. */
     function layers(most) {
         const cut = list => ({ ids: list.map(i => world.nodes[i]).sort(byDegree).slice(0, most).map(n => n.id), more: Math.max(0, list.length - most) });
+        if (route) return routeRows(most);
         if (chain) {
             return Array.from({ length: chain.steps + 1 }, (_, s) => ({ ids: [...chain.step].filter(([, at]) => at === s).map(([i]) => i), more: 0 }));
         }
@@ -639,8 +655,9 @@
 
     /** The largest cards with which the rows fit in w by h pixels. */
     function fitRows(list, w, h) {
-        const gap = 14;
-        for (let c = 84; ; c--) {
+        const gap = !route || low ? 14 : route.b >= 0 ? 26 : 40; // with the number of steps over each row, and the first card's name
+        const single = route && !route.levels.length; // a route is one row
+        for (let c = single ? Math.min(84, Math.floor(w / list[0].ids.length / 1.27)) : 84; ; c--) {
             const across = Math.max(1, Math.floor(w / (c * 1.14)));
             const rows = list.flatMap(({ ids, more }, layer) => {
                 const n = Math.ceil(ids.length / across), each = Math.ceil(ids.length / n);
@@ -683,6 +700,7 @@
     /** Where a card is now: on a small map it glides to its place, or fades. */
     function glide(n, wide, part, now) {
         if (n.part === SEEKER && !stacked.matches) return float(n, part, now);
+        if (route) return glideRoute(n, part);
         const [x, y, z] = placeOf(n, wide), size = n.size * Math.sqrt(wide) * LOCAL * (narrow() ? 1.3 : 1);
         const extra = n.part === EXTRA;
         if (!stacked.matches) {
@@ -691,7 +709,7 @@
             n.fade = n.fade === undefined || Math.abs(due - n.fade) < 0.01 ? due : n.fade + (due - n.fade) * part;
             return { x, y, z, w: size, show: n.fade };
         }
-        const [sx, sy, sz] = map.stars[open].at;
+        const [sx, sy, sz] = opened().at;
         const to = !inRows() ? (extra ? null : { x, y, z, w: size, show: 1 }) : n.slot ? { x: sx + n.slot.x, y: sy + n.slot.y, z: sz, w: n.slot.w, show: 1 } : null;
         if (!n.now || (to && n.now.show < 0.03)) n.now = { ...(to || { x, y, z, w: size }), show: n.now || !to ? 0 : 1 };
         if (!to) n.now.show *= 1 - part;
@@ -702,6 +720,7 @@
     /** The camera distance that shows a whole constellation. */
     function starDistance() {
         if (inRows()) return ROWS_HALF * focal / (W / 2);
+        if (route) return routeDistance();
         const { left, right, top, bottom } = gateRoom();
         const w = (W - left - right) / 2, h = (H - topStrip() - top - bottom) / 2;
         if (seek) {
@@ -712,7 +731,7 @@
     }
     /** Where the camera stands to show the whole map, or the whole opened constellation. */
     function overview() {
-        const [x, y, z] = open < 0 ? [0, 0, 0] : map.stars[open].at;
+        const [x, y, z] = open < 0 ? [0, 0, 0] : opened().at;
         const aside = seek && !stacked.matches ? (WALL_OUT + SEEK_RIGHT) / 2 * LOCAL : 0; // the middle of the wall and the constellation
         return { x: tall() ? x : x + aside, y: tall() ? y + aside * 0.92 : y, z, d: open < 0 ? mapDistance() : starDistance() };
     }
@@ -755,7 +774,7 @@
 
     function showMap() {
         open = -1;
-        world = seek = null;
+        world = seek = route = null;
         showPeek(-1);
         picked = hoverCard = nearOpen = -1;
         chain = null;
@@ -788,6 +807,25 @@
         centreStar(i);
     }
 
+    /** Leaves for an archetype, or for a route: nothing is chosen there yet, and the camera is on its way. */
+    function setOut(i, going = null) {
+        const wasOpen = open >= 0;
+        open = i;
+        route = going;
+        world = seek = null;
+        showPeek(-1);
+        picked = hoverCard = hoverStar = nearOpen = -1;
+        whole = false;
+        chain = null;
+        queue = [];
+        pen.room(ROOM); // before it takes off, as these take a moment
+        PLAIN_INK.forEach((_, kind) => plainCard(kind));
+        const [x, y, z] = opened().at;
+        // From one constellation to another the camera rises, crosses and dives
+        const hop = wasOpen ? Math.min(500, 60 + Math.hypot(cam.x - x, cam.y - y, cam.z - z) * 0.55) : 0;
+        flyTo({ x, y, z, d: starDistance(), yaw: 0, pitch: 0.06, ...middle() }, hop ? 2600 : 2300, hop);
+    }
+
     /** Opens an archetype, and picks one of its cards when a passcode is given; browsing: one of the cards that find it. */
     function showStar(i, passcode, browsing) {
         const star = map.stars[i];
@@ -801,24 +839,12 @@
         }
         holdTime();
         meet(i);
-        const [x, y, z] = star.at;
-        // From one constellation to another the camera rises, crosses and dives
-        const hop = open < 0 ? 0 : Math.min(500, 60 + Math.hypot(cam.x - x, cam.y - y, cam.z - z) * 0.55);
-        open = i;
-        world = seek = null;
-        showPeek(-1);
-        picked = hoverCard = hoverStar = nearOpen = -1;
-        whole = false;
-        chain = null;
-        queue = [];
-        pen.room(ROOM); // before it takes off, as these take a moment
-        PLAIN_INK.forEach((_, kind) => plainCard(kind));
-        flyTo({ x, y, z, d: starDistance(), yaw: 0, pitch: 0.06, ...middle() }, hop ? 2600 : 2300, hop);
+        setOut(i);
         tell('place', { name: star.name, attribute: star.attribute });
         renderSide();
         renderGates();
         renderTrail();
-        const movedOn = () => open !== i || !!world;
+        const movedOn = () => open !== i || !!world || !!route;
         getJson(`archetypes/${star.slug}.json`).then(async data => {
             if (movedOn()) return;
             const built = buildWorld(i, data);
@@ -892,7 +918,7 @@
         if (i !== picked) setWalk(i);
         nearOpen = -1;
         picked = i;
-        chain = { ...reach(i), began: performance.now() - (still.matches ? 1e6 : 0), told: -1, rung: -1 };
+        chain = { ...reach(i), ms: STEP_MS, began: performance.now() - (still.matches ? 1e6 : 0), told: -1, rung: -1 };
         wantImages([...chain.step.keys()].map(n => world.nodes[n].card));
         remember();
         renderSide();
@@ -957,14 +983,15 @@
     /** Shows what the address says. Returns false for an archetype the map doesn't have. */
     function followAddress() {
         const [name, ...rest] = location.hash.slice(1).split('/'), browsing = rest[0] === FOUND_BY, passcode = rest[browsing ? 1 : 0];
-        const i = map.bySlug.get(name);
+        const i = map.bySlug.get(name), onRoute = name === ROUTE_SLUG && i === undefined;
         const saved = history.state && history.state.trail;
         if (Array.isArray(saved)) trail = saved.map(slug => map.bySlug.get(slug)).filter(star => star !== undefined);
         if (i !== undefined) walkTo(i);
         history.replaceState(browsing ? { ...history.state, ...trailState() } : trailState(), '');
         if (i !== undefined) showStar(i, Number(passcode), browsing);
+        else if (onRoute) showRoute(Number(rest[0]) || 0, Number(rest[1]) || 0, !rest.length);
         else showMap();
-        return !name || i !== undefined;
+        return !name || onRoute || i !== undefined;
     }
 
     // ---------- Every frame ----------
@@ -991,7 +1018,7 @@
         ticking = true;
         requestAnimationFrame(frame);
     }
-    const busyAt = now => !!(flight || aim || zooming || hands.size || now - used < BUSY_MS || (time && (time.playing || !time.settled)) || (seek && now - seek.moved < FLOCK_MS) || (chain && now - chain.began < (chain.steps + 1) * STEP_MS));
+    const busyAt = now => !!(flight || aim || zooming || hands.size || now - used < BUSY_MS || (time && (time.playing || !time.settled)) || (seek && now - seek.moved < FLOCK_MS) || (chain && now - chain.began < (chain.steps + 1) * chain.ms));
 
     // A computer that can't keep up gets fewer pixels: the next of these shares of the screen's own, but not less than
     // "least" per pixel of the page. The last level also leaves out part of the faint lines and of the stars behind an
@@ -1246,7 +1273,7 @@
         let j = ends.findIndex(end => end >= at);
         if (j < 0) j = ends.length - 1;
         const t = j ? (at - ends[j - 1]) / (ends[j] - ends[j - 1]) : 1;
-        const home = open >= 0 ? [...map.stars[open].at] : null;
+        const home = open >= 0 ? [...opened().at] : null;
         map.stars.forEach(s => {
             const skip = ends.length - s.places.length;
             const a = s.places[Math.max(0, j - 1 - skip)], b = s.places[Math.max(0, j - skip)];
@@ -1256,7 +1283,7 @@
         const scale = (radius / radii[radii.length - 1]) ** 0.65, by = scale / time.scale;
         time.scale = scale;
         if (home) { // the camera stays with the archetype it's in
-            const { at: now } = map.stars[open];
+            const { at: now } = opened();
             [cam, ...(flight ? [flight.from, flight.to] : [])].forEach(c => ['x', 'y', 'z'].forEach((axis, k) => { c[axis] += now[k] - home[k]; }));
             return;
         }
@@ -1372,11 +1399,14 @@
         lookBack(Math.round(time.at));
         time.settled = false;
     }
-    /** For an archetype that isn't there yet, the time goes to now. */
-    function meet(i) {
-        if (!time || map.stars[i].born <= time.goal) return;
+    function leavePast() {
+        if (!past()) return;
         setTime(time.last);
         holdTime();
+    }
+    /** For an archetype that isn't there yet, the time goes to now. */
+    function meet(i) {
+        if (time && map.stars[i].born > time.goal) leavePast();
     }
 
     function openTime() {
@@ -1543,7 +1573,7 @@
 
         const stars = map.stars;
         stars.forEach(s => { s.seen = project(s.at[0], s.at[1], s.at[2], o); });
-        const hot = open >= 0 ? open : hoverStar >= 0 ? hoverStar : peek;
+        const hot = route ? -1 : open >= 0 ? open : hoverStar >= 0 ? hoverStar : peek;
         if (fade > 0.02) {
             const alpha = (open < 0 && hot >= 0 ? 0.07 : 0.2) * fade;
             map.arcs.forEach(([from, to], i) => {
@@ -1624,11 +1654,12 @@
     function drawStarNames(hot) {
         const taken = [];
         const limit = narrow() ? 12 : 34;
+        const overHint = p => !stacked.matches && p.x < 330 && p.y > H - 84; // "Drag to turn" is there
         nameFont();
         for (const i of hot >= 0 ? [hot, ...map.stars[hot].then.near] : labelOrder) {
             if (taken.length >= limit) break;
             const s = map.stars[i], p = s.seen;
-            if (!p || s.show < 0.5 || i === open || p.x < 40 || p.x > W - 40 || p.y < 20 || p.y > H - 40) continue;
+            if (!p || s.show < 0.5 || i === open || p.x < 40 || p.x > W - 40 || p.y < 20 || p.y > H - 40 || overHint(p)) continue;
             cx.globalAlpha = hot >= 0 ? 1 : clamp(1.5 - p.away / cam.d * 0.6, 0.5, 1);
             const size = s.size * p.scale;
             writeName(s.name, p.x, p.y + Math.max(Math.min(16, size * 0.5), 10 * (size / 30) ** 0.4) + 3, taken, 4);
@@ -1652,8 +1683,8 @@
         const towards = (from, to) => (from === undefined || Math.abs(to - from) < 0.004 ? to : from + (to - from) * part);
         const wide = world.wide = stacked.matches ? stretch() : towards(world.wide, stretch());
         const turned = world.turned = towards(world.turned, seek ? 1 : 0);
-        const age = chain ? (now - chain.began) / STEP_MS : 0;
-        const [sx, sy, sz] = map.stars[open].at;
+        const age = chain ? (now - chain.began) / chain.ms : 0;
+        const [sx, sy, sz] = opened().at;
         const spread = 0.1 + 0.9 * bloom;
         nodes.forEach(n => {
             const { x, y, z, w, show } = glide(n, wide, part, now);
@@ -1693,7 +1724,9 @@
         nodes.filter(n => n.at).sort((a, b) => b.at.away - a.at.away)
             .forEach(n => drawCard(n, age, eye, busy, lit.has(n.id), bloom * n.clear));
 
-        if (rows && bloom === 1) rowNames(eye, lit, busy);
+        if (route) {
+            if (bloom === 1) drawRouteWords(o, age);
+        } else if (rows && bloom === 1) rowNames(eye, lit, busy);
         else if (busy && bloom === 1) {
             const taken = [];
             const { left, right } = gateRoom();
@@ -1723,6 +1756,11 @@
     }
 
     let drawn = 0;              // when the cards were last drawn
+    function shorten(name, room) {
+        if (cx.measureText(name).width <= room) return name;
+        while (name && cx.measureText(`${name}…`).width > room) name = name.slice(0, -1);
+        return `${name.trim()}…`;
+    }
     /** In rows a name stands under its card and never gets wider than its place, so it's left out until there's room. */
     function rowNames(eye, lit, busy) {
         nameFont();
@@ -1738,11 +1776,7 @@
                 cx.textAlign = 'center';
             }
             if (room < 62) return;
-            let { name } = n.card;
-            if (cx.measureText(name).width > room) {
-                while (name && cx.measureText(`${name}…`).width > room) name = name.slice(0, -1);
-                name = `${name.trim()}…`;
-            }
+            const name = shorten(n.card.name, room);
             const half = cx.measureText(name).width / 2 + 4;
             writeName(name, main ? clamp(x + w / 2, half, W - half) : x + w / 2, y + h + 3, [], 4);
         });
@@ -1781,7 +1815,7 @@
     function drawLink(l, now, age, near, eye, busy, bloom, normal, crowded, later, sparks, apart) {
         const from = world.nodes[l.from], to = world.nodes[l.to];
         const a = from.at, b = to.at;
-        if (!a || !b || !(l.seek || shown[l.kind])) return;
+        if (!a || !b || !(l.seek || route || shown[l.kind])) return;
         if (l.aside && !near && !(chain ? chain.used.has(l) : from.part === EXTRA && l.from === eye || to.part === EXTRA && l.to === eye)) return;
         bloom *= Math.min(from.clear, to.clear);
         const foreign = from.part !== OWN || to.part !== OWN;
@@ -1799,7 +1833,7 @@
         else if (eye >= 0) strong = l.from === eye || l.to === eye;
         const { ink } = KINDS[l.kind];
         if (strong) later.push([STRONG_LINK[foreign ? 1 : 0], ink, bloom * 0.95, a, c, b, grown]);
-        else if (normal) pen.line(LINK[foreign && !crowded ? 1 : 0], ink, bloom * (l.seek ? 0.12 : busy ? 0.05 : !foreign ? normal : crowded ? 0.17 : 0.3), a, c, b); // hundreds of dashed lines flicker when they move
+        else if (normal) pen.line(LINK[foreign && !crowded ? 1 : 0], ink, bloom * (l.seek ? 0.12 : route ? (chain ? 0.3 : 0.45) : busy ? 0.05 : !foreign ? normal : crowded ? 0.17 : 0.3), a, c, b); // hundreds of dashed lines flicker when they move
         else return;
         if (still.matches) return;
 
@@ -1825,10 +1859,10 @@
         const depth = clamp(1.45 - n.at.away / cam.d * 0.45, 0.55, 1);
         if (bloom > 0.004 && x < W && y < H && x + w > 0 && y + h > 0) {
             const beside = seek && n.part === SEEKER && world.nodes[eye] && world.nodes[eye].part === SEEKER; // the rest of the group stays in sight
-            pen.card(look(n.card), x, y, w, h, bloom, dim ? (beside ? 0.68 * depth : 0.22) : n.out.length || n.into.length || seek ? depth : 0.5, busy && !dim ? (main ? 3 : 1.5) : 0);
+            pen.card(look(n.card), x, y, w, h, bloom, dim ? (route && n.seat && !n.seat.main ? 0.6 : beside ? 0.68 * depth : 0.22) : n.out.length || n.into.length || seek || route ? depth : 0.5, busy && !dim ? (main ? 3 : 1.5) : 0);
         }
         if (flare >= 0 && flare < 0.9) pen.frame(x, y, w, h, flare * 26, bloom * (1 - flare / 0.9));
-        if (flare >= 0 && w > 26 && n.id !== chain.from) { // the number of the step
+        if (flare >= 0 && w > 26 && n.id !== chain.from && (!route || stacked.matches)) { // the number of the step
             const q = Math.min(13, w * 0.22);
             cx.globalAlpha = 1;
             cx.fillStyle = '#fff';
@@ -1867,6 +1901,7 @@
 
     function renderGates() {
         stage.classList.toggle('is-open', open >= 0);
+        stage.classList.toggle('is-route', !!route);
         hoverNear = -1;
         caption.hidden = true;
         const strip = gateStrip(), rows = stacked.matches;
@@ -1875,11 +1910,12 @@
         const height = near => (near.ends.length ? world.nodes[near.ends[0]].y : 0);
         gateBox.classList.toggle('is-strip', strip && !rows);
         gateBox.classList.toggle('is-rows', rows);
+        if (!route) waysBox.hidden = true;
         if (seek) {
             renderGroupGates(strip, rows);
             return;
         }
-        gateBox.innerHTML = !world || low ? '' : NEAR_TITLES.map((text, outward) => {
+        gateBox.innerHTML = !world || low || route ? '' : NEAR_TITLES.map((text, outward) => {
             const all = world.near.filter(n => n.outward === !!outward);
             const { total } = (!outward && summary()) || {};
             const every = total ? `<button type="button" class="sm-gate-all" data-browse="">Browse all ${total}</button>` : '';
@@ -2402,15 +2438,484 @@
         else if (how !== undefined) sift({ how: Number(e.target.value) });
     });
 
+    // ---------- A route from card to card ----------
+    //
+    // "Find a route": how one card gets you to another in one turn. The two cards are chosen beside the map. With both,
+    // the way between them stands there from left to right and plays like a chain, with the cards of the other ways under
+    // it. With one, there's everything that leads to it, or that it leads to. search-map-routes.js reads the routes and
+    // says where the cards stand; here they become a small world of their own, in which a card that stays glides on.
+
+    const { read: readRoutes, planRoute, planLevels } = window.SearchMapRoutes;
+    const waysBox = $('sm-ways');
+    const NEED_INK = '#ffb95e', NEED_TEXT = '#ffd9a0', SOFT_TEXT = '#c3cddc';
+    const ENDS_LISTED = 40;     // cards in the list under a field
+    const ROWS_FIRST = 15;      // cards listed per number of steps before "Show all"
+    const WAYS_FIRST = 8;       // the same for the other ways
+    let routesAsked = null;
+
+    const verbOf = ({ kind, say }) => ['adds', 'summons', /\bplace\b/i.test(say) ? 'places' : 'sets', /\bbanish/i.test(say) ? 'banishes' : 'sends'][kind];
+    const needSay = way => (way.need ? `needs ${way.need}` : 'on its own');
+    const upper = text => text[0].toUpperCase() + text.slice(1);
+    const routeAddress = (from, to) => `#${ROUTE_SLUG}/${from || ANY}/${to || ANY}`;
+
+    /** 0 for a card that's left open; example: the first of the examples, for someone who has nothing in mind yet. */
+    function goToRoute(from, to, example) {
+        if (seek) remember();
+        history.pushState(trailState(), '', example ? `#${ROUTE_SLUG}` : routeAddress(from, to));
+        showRoute(from, to, example);
+    }
+    function showRoute(from, to, example) {
+        const next = { from, to, way: 0, example, failed: false, a: -1, b: -1, ways: [], levels: [] };
+        if (route) route = next;
+        else {
+            holdTime();
+            leavePast(); // the engine plays with today's cards
+            setOut(ROUTE, next);
+            tell('place', {});
+            renderGates();
+            renderTrail();
+        }
+        if (routes) {
+            layRoute();
+            return;
+        }
+        renderSide();
+        routesAsked = routesAsked || getJson('routes.json').then(data => { routes = readRoutes(data); });
+        routesAsked.then(() => { if (route && !world) layRoute(); }, () => {
+            routesAsked = null;
+            if (!route) return;
+            route.failed = true;
+            renderSide();
+        });
+    }
+
+    const findCard = name => (name ? routes.cards.findIndex(c => c.name === name) : -1);
+    /** The examples there are routes for, as places in routes.cards. */
+    const examples = () => EXAMPLES.map(names => names.map(findCard))
+        .filter(([a, b], n) => EXAMPLES[n].every((name, end) => !name || [a, b][end] >= 0) && (a < 0 ? routes.to(b) : b < 0 ? routes.from(a) : routes.ways(a, b)).length);
+    const codeOf = i => (i < 0 ? 0 : routes.cards[i].id);
+
+    /** The spot nearest to the middle of the map without a star close by. */
+    function quietSpot() {
+        const random = dice(11), spots = [[0, 0, 0], ...Array.from({ length: 400 }, () => [0, 0, 0].map(() => (random() - 0.5) * 200))];
+        const free = spots.filter(spot => map.stars.every(s => Math.hypot(...s.at.map((v, k) => v - spot[k])) > 30));
+        return (free.length ? free : spots).reduce((a, b) => (Math.hypot(...b) < Math.hypot(...a) ? b : a));
+    }
+
+    /** Looks the chosen cards up, puts them on the map and lists them. */
+    function layRoute() {
+        choosing = null;
+        makeRoom();
+        const place = passcode => (routes.byId.has(passcode) ? routes.byId.get(passcode) : -1);
+        [route.a, route.b] = route.example && examples().length ? examples()[0] : [place(route.from), place(route.to)];
+        const { a, b } = route;
+        route.from = codeOf(a);
+        route.to = codeOf(b);
+        route.example = false;
+        route.ways = a >= 0 && b >= 0 ? routes.ways(a, b) : [];
+        route.levels = a >= 0 && b >= 0 ? [] : b >= 0 ? routes.to(b) : a >= 0 ? routes.from(a) : [];
+        history.replaceState(history.state, '', routeAddress(route.from, route.to));
+
+        const { ways, levels, way } = route, alone = [a, b].filter(i => i >= 0);
+        const plan = levels.length ? planLevels(alone[0], levels, b >= 0)
+            : alone.length === 2 ? planRoute(ways.length ? ways : [{ cards: alone, links: [], need: '' }], way)
+                : { seats: alone.map(card => ({ card, column: 0, x: 0, y: 0, z: 0, size: 0.68, main: true })), peers: [], wide: 2.1, high: 1.3, down: [1, 1], heads: [], extra: null };
+
+        const free = new Set(world ? world.nodes.filter(n => n.now) : []);
+        const nodes = plan.seats.map((seat, id) => {
+            const card = routes.cards[seat.card], same = [...free].filter(n => n.card.id === card.id);
+            const was = same.find(n => n.seat && n.seat.main === seat.main) || same[0];
+            free.delete(was);
+            return { id, card, part: OWN, out: [], into: [], seat, at: null, box: null, slot: null, now: was ? was.now : null, late: !!world };
+        });
+        const gone = [...free].filter(n => n.now.show > 0.03).map((n, k) => ({ ...n, id: nodes.length + k, out: [], into: [], seat: null, slot: null }));
+
+        // The lines: of the ways with as many steps, or from each card to the next one on its best way, if that's there
+        const seated = new Map(nodes.map(n => [`${n.seat.column} ${n.seat.card}`, n])), lines = new Map(), used = new Set();
+        const join = (from, to, link, isUsed) => {
+            if (!from || !to) return;
+            const key = `${from.id} ${to.id}`;
+            if (!lines.has(key)) lines.set(key, { from: from.id, to: to.id, kind: link.kind, link, aside: false, bend: 0.03, phase: (lines.size * 0.6180339) % 1, via: null });
+            if (isUsed) {
+                Object.assign(lines.get(key), { kind: link.kind, link });
+                used.add(lines.get(key));
+            }
+        };
+        plan.peers.forEach(peer => peer.links.forEach((link, i) => join(seated.get(`${i} ${peer.cards[i]}`), seated.get(`${i + 1} ${peer.cards[i + 1]}`), link, peer === ways[way])));
+        if (levels.length) nodes.slice(1).forEach(n => {
+            const { cards, links } = n.seat.way, last = links.length - 1, at = card => nodes.find(other => other.seat.card === card);
+            if (b >= 0) join(n, at(cards[1]), links[0]);
+            else join(at(cards[last]), n, links[last]);
+        });
+        const links = [...lines.values()];
+        links.forEach(l => {
+            nodes[l.from].out.push(l);
+            nodes[l.to].into.push(l);
+        });
+
+        world = { star: ROUTE, nodes: [...nodes, ...gone], base: nodes.length, isFound: false, cast: nodes, core: nodes, links, lines: links.length, near: [], says: [], notes: new Map(), plan };
+        hoverCard = -1;
+        const main = nodes.filter(n => n.seat.main), wait = flight ? Math.max(0, flight.began + flight.ms * 0.85 - performance.now()) : 0; // it plays once it's in sight
+        chain = !ways.length ? null : {
+            from: main[0].id, step: new Map(main.map((n, i) => [n.id, i])), used, steps: main.length - 1, ms: ROUTE_MS,
+            began: performance.now() + wait - (still.matches ? 1e6 : 0), told: -1, rung: -1
+        };
+        pen.room(Math.max(ROOM, world.nodes.length));
+        wantImages([...main, ...nodes.filter(n => !n.seat.main)].map(n => n.card));
+        renderWays();
+        if (flight) Object.assign(flight.to, overview(), middle());
+        else if (!stacked.matches) flyTo({ ...overview(), ...middle(), yaw: 0, pitch: 0.06 }, 500);
+        renderSide();
+    }
+
+    function showWay(n) {
+        route.way = n;
+        layRoute();
+    }
+    function turnWay(by) {
+        const all = route.ways.length;
+        if (all > 1) showWay((route.way + by + all) % all);
+    }
+
+    /** The bar at the bottom of the map: which way it is, or what the marks on the cards mean. */
+    function renderWays() {
+        const { ways, way } = route, marks = world.cast.some(n => n.seat.way && n.seat.way.need), turns = ways.length > 1;
+        waysBox.hidden = !turns && !marks;
+        waysBox.classList.toggle('is-marks', !turns);
+        $('sm-ways-say').innerHTML = turns ? `Way ${way + 1} of ${ways.length}` : marks ? '<i aria-hidden="true">+</i>needs another card as well' : '';
+    }
+    waysBox.addEventListener('click', e => {
+        const button = e.target.closest('button');
+        if (button && route) turnWay(Number(button.dataset.way));
+    });
+    $('sm-route-open').addEventListener('click', () => { if (map) goToRoute(0, 0, true); });
+
+    // Where it all stands
+
+    function routeRoom() {
+        const bar = !world || !waysBox.hidden, words = route.levels.length || low ? 0 : 56; // the names under a row on a phone
+        return stacked.matches ? { left: 0, right: 0, top: low ? 0 : 18, bottom: (bar ? 54 : 0) + words } : { left: 24, right: tall() ? 24 : 110, top: 48, bottom: tall() ? 130 : bar ? 70 : 24 }; // beside or above the axes
+    }
+    /** The camera distance that shows all of it. */
+    function routeDistance() {
+        const { wide, high, down } = world ? world.plan : { wide: 2.1, high: 1.3, down: [1, 1] }, { left, right, top, bottom } = routeRoom();
+        const w = (W - left - right) / 2, h = (H - topStrip() - top - bottom) / 2;
+        return (tall() ? Math.max(high * down[1] * focal / w, wide * down[0] * focal / h) : Math.max(wide * focal / w, high * focal / h)) * LOCAL;
+    }
+    /** On a small map: the way in one row, or a row per number of steps. */
+    function routeRows(most) {
+        const cast = world.cast, ids = list => list.map(n => n.id), main = { ids: ids(cast.filter(n => n.seat.main)), more: 0 };
+        const rows = route.levels.map(({ steps, list }) => {
+            const row = ids(cast.filter(n => !n.seat.main && n.seat.column === steps).slice(0, most));
+            return { ids: row, more: list.length - row.length };
+        });
+        return route.b >= 0 ? [...rows.reverse(), main] : [main, ...rows];
+    }
+    /** Where something of the plan is in the big map; a tall one turns the plan. */
+    function onMap({ x, y, z }) {
+        const [sx, sy, sz] = crossroads.at, [along, across] = world.plan.down;
+        return { x: sx + (tall() ? y * across : x) * LOCAL, y: sy + (tall() ? x * along : y) * LOCAL, z: sz + z * LOCAL };
+    }
+    function glideRoute(n, part) {
+        const [sx, sy, sz] = crossroads.at, { seat, slot } = n;
+        const to = stacked.matches ? slot && { x: sx + slot.x, y: sy + slot.y, z: sz, w: slot.w, show: 1 } : seat && { ...onMap(seat), w: seat.size * LOCAL, show: 1 };
+        if (!n.now || (to && n.now.show < 0.03)) n.now = { ...(to || { x: sx, y: sy, z: sz, w: 0.1 }), show: to && !n.now && !n.late ? 1 : 0 };
+        n.late = false;
+        if (to) Object.keys(to).forEach(key => { n.now[key] += (to[key] - n.now[key]) * part; });
+        else n.now.show *= 1 - part;
+        return n.now;
+    }
+
+    // The words on the map
+
+    /** Breaks a text into lines that fit. */
+    function wrap(text, width) {
+        const rows = [];
+        text.split(' ').forEach(word => {
+            const longer = rows.length ? `${rows[rows.length - 1]} ${word}` : word;
+            if (rows.length && cx.measureText(longer).width <= width) rows[rows.length - 1] = longer;
+            else rows.push(word);
+        });
+        return rows;
+    }
+    /** Lines under each other, from y down; or up to y, when they stand over something. */
+    function writeLines(rows, x, y, ink, up) {
+        const step = narrow() ? 15 : 17;
+        rows.forEach((text, i) => {
+            const at = y + (up ? i - rows.length : i) * step;
+            cx.strokeStyle = '#070b17';
+            cx.lineWidth = 5;
+            cx.strokeText(text, x, at);
+            cx.fillStyle = Array.isArray(ink) ? ink[Math.min(i, ink.length - 1)] : ink;
+            cx.fillText(text, x, at);
+        });
+        written = written || rows.length > 0;
+        return rows.length * step;
+    }
+    function plate(x, y, w, h, r, fill, edge, width) {
+        cx.beginPath();
+        if (cx.roundRect) cx.roundRect(x, y, w, h, r);
+        else cx.rect(x, y, w, h);
+        cx.fillStyle = fill;
+        cx.fill();
+        cx.strokeStyle = edge;
+        cx.lineWidth = width;
+        cx.stroke();
+        written = true;
+    }
+
+    function drawRouteWords(o, age) {
+        const { plan, cast } = world, { ways, way, levels } = route, small = stacked.matches;
+        const spot = thing => {
+            const { x, y, z } = onMap(thing);
+            return project(x, y, z, o);
+        };
+        const font = () => {
+            nameFont();
+            if (small) cx.font = '600 12.5px Inter, sans-serif';
+        };
+        font();
+        const main = cast.filter(n => n.seat.main && n.box), chosen = ways[way];
+        if (chosen) world.links.filter(l => chain.used.has(l)).forEach(l => { // what the card before it does
+            const a = cast[l.from], b = cast[l.to], late = age - chain.step.get(l.from) - 0.45;
+            if (!a.box || !b.box || late <= 0 || small) return;
+            const x = (a.at.x + b.at.x) / 2 + (b.at.x > a.at.x && !tall() ? (a.box.w - b.box.w) / 4 : 0), y = tall() ? (a.box.y + a.box.h + b.box.y) / 2 + 8 : (a.at.y + b.at.y) / 2, text = verbOf(l.link), w = cx.measureText(text).width + 20;
+            cx.globalAlpha = Math.min(1, late * 4) * Math.min(a.clear, b.clear);
+            plate(x - w / 2, y - 12, w, 24, 12, '#0b1222', KINDS[l.kind].ink, 1.5);
+            cx.fillStyle = '#fff';
+            cx.fillText(text, x, y - 6);
+        });
+        main.forEach((n, i) => {
+            const { x, y, w, h } = n.box, middle = x + w / 2, next = main[i + 1] || main[i - 1];
+            const room = levels.length && !small ? Math.max(100, w * 1.6) : levels.length || !next || tall() ? 200 : Math.abs(next.at.x - n.at.x) - 10;
+            if (low && (levels.length || room < 90)) return;
+            cx.globalAlpha = n.clear * (chain && age < chain.step.get(n.id) - 0.15 ? 0.45 : 1);
+            const half = Math.min(room, small ? 200 : 190) / 2, at = clamp(middle, half + 2, W - half - 2);
+            const used = writeLines(low && small ? [shorten(n.card.name, half * 2)] : wrap(n.card.name, half * 2), at, y + h + 6, '#eef2fb');
+            if (!chosen || (low && small)) return;
+            if (i === main.length - 1) writeLines(wrap(chosen.end, half * 2), at, y + h + 7 + used, SOFT_TEXT);
+            if (!i && small && chosen.need) writeLines(wrap(`and ${chosen.need}`, half * 2), at, y + h + 7 + used, NEED_TEXT);
+            if (!i || i === main.length - 1) writeLines([i ? 'You get' : 'You have'], middle, y - 4, SOFT_TEXT, true);
+        });
+        if (plan.extra && !small) { // the other card it needs, whichever that is
+            const at = spot(plan.extra);
+            if (at) {
+                const w = plan.extra.size * LOCAL * at.scale, h = w * FACE_H / FACE_W;
+                cx.globalAlpha = 1;
+                cx.setLineDash([6, 5]);
+                plate(at.x - w / 2, at.y - h / 2, w, h, 5, 'rgba(28, 23, 16, 0.85)', NEED_INK, 2);
+                cx.setLineDash([]);
+                cx.strokeStyle = NEED_TEXT;
+                cx.beginPath();
+                [[-8, 0, 8, 0], [0, -8, 0, 8]].forEach(([x1, y1, x2, y2]) => {
+                    cx.moveTo(at.x + x1, at.y + y1);
+                    cx.lineTo(at.x + x2, at.y + y2);
+                });
+                cx.stroke();
+                writeLines(wrap(`and ${plan.extra.say}`, 150), at.x, at.y + h / 2 + 7, NEED_TEXT);
+            }
+        }
+        cx.globalAlpha = 1;
+        if (small && !low) route.levels.forEach(({ steps }) => { // over its row
+            const row = cast.filter(n => n.seat.column === steps && !n.seat.main && n.box);
+            if (row.length) writeLines([count(steps, 'step')], W / 2, Math.min(...row.map(n => n.box.y)) - 3, SOFT_TEXT, true);
+        });
+        if (!small) plan.heads.forEach(head => {
+            const at = spot(head);
+            if (at) writeLines(head.lines, at.x, at.y - 6, ['#eef2fb', SOFT_TEXT], true);
+        });
+        cast.forEach(({ box, seat, clear }) => { // the ones that can't do it alone
+            if (!box || !seat.way || !seat.way.need) return;
+            const r = clamp(box.w * 0.17, 6, 11), x = box.x + box.w - r * 0.4, y = box.y + r * 0.4, arm = r * 0.5;
+            cx.globalAlpha = clear;
+            cx.fillStyle = NEED_INK;
+            cx.beginPath();
+            cx.arc(x, y, r, 0, 7);
+            cx.fill();
+            cx.fillStyle = '#1c1710';
+            cx.fillRect(x - arm, y - 1, arm * 2, 2);
+            cx.fillRect(x - 1, y - arm, 2, arm * 2);
+            written = true;
+        });
+    }
+
+    function routeTip({ card, seat }) {
+        const say = seat.way ? `${count(seat.way.links.length, 'step')}, ${needSay(seat.way)}` : seat.main ? esc(card.line) : 'Another way: click to see it';
+        return `<b>${esc(card.name)}</b><span>${say}</span>`;
+    }
+    /** A click on a card: its route, the way it's on, or its place in the list. */
+    function touchRoute({ card, seat }) {
+        if (seat.way) goToRoute(route.b >= 0 ? card.id : route.from, route.b >= 0 ? route.to : card.id);
+        else if (seat.main) reveal(side.querySelector(`[data-leg="${seat.column}"]`));
+        else showWay(route.ways.findIndex(way => world.plan.peers.includes(way) && way.cards[seat.column] === seat.card));
+    }
+
+    // The list beside it
+
+    const nameAt = i => routes.cards[i].name;
+    function routeTitle() {
+        const { a, b } = route;
+        return a >= 0 && b >= 0 ? `${nameAt(a)} to ${nameAt(b)}` : b >= 0 ? `What gets you to ${nameAt(b)}` : a >= 0 ? `What ${nameAt(a)} gets you to` : 'Find a route';
+    }
+    const anyThumb = '<span class="sm-thumb is-any" aria-hidden="true"></span>';
+    function endHtml(end, label, i) {
+        const name = i < 0 ? '' : nameAt(i);
+        return `<div class="sm-end" data-end="${end}">${i < 0 ? anyThumb : thumbHtml(codeOf(i))}
+            <label><span>${label}</span><input id="sm-end-${end}" type="text" role="combobox" aria-expanded="false" aria-controls="sm-end-${end}-list" aria-autocomplete="list"
+                value="${esc(name)}" placeholder="Any card" autocomplete="off" spellcheck="false" enterkeyhint="go"></label>
+            ${i < 0 ? '' : `<button type="button" data-clear="${end}" aria-label="Any card instead of ${esc(name)}"></button>`}
+            <div class="sm-end-list" id="sm-end-${end}-list" role="listbox" aria-label="${label}" hidden></div></div>`;
+    }
+
+    function routeHtml() {
+        const head = `${title('h1', 'Find a route')}<p>From one card to another in one turn.</p>`;
+        if (route.failed) return `${head}<p role="alert">The routes could not be loaded. Check your connection and try again.</p><button type="button" class="sm-play" data-route-again>Try again</button>`;
+        if (!world) return `${head}<p role="status">Loading the routes…</p>`;
+        const { a, b, ways, levels } = route;
+        return `${head}<div class="sm-ends">${endHtml('from', 'I have', a)}${endHtml('to', 'I want', b)}</div>
+            ${ways.length ? wayHtml() : a >= 0 && b >= 0 ? noWayHtml() : levels.length ? levelsHtml() : `
+            <h3>Try one of these</h3><div class="sm-row">${examples().map(([from, to], n) => `<button type="button" class="sm-pill" data-example="${n}">${from < 0 ? 'Any card' : esc(nameAt(from))} to ${to < 0 ? 'any card' : esc(nameAt(to))}</button>`).join('')}</div>`}
+            <p class="sm-note">Every route was played out in the duel engine: from an opening hand, going first, with cards from tournament decks. The opponent does nothing in it, so a hand trap can still stop you. It’s renewed every Sunday.</p>`;
+    }
+
+    /** The chosen way, card by card, and the other ways. */
+    function wayHtml() {
+        const { ways, way } = route, { cards, links, need, end } = ways[way], others = ways.map((w, k) => ({ w, k })).filter(({ k }) => k !== way);
+        const first = others.length > WAYS_FIRST + 1 ? WAYS_FIRST : others.length;
+        return `<div class="sm-way"><h2>${count(links.length, 'step')}</h2><span>${ways.length > 1 ? `Way ${way + 1} of ${ways.length}` : 'The only way'}</span></div>
+            <p class="sm-need${need ? '' : ' is-alone'}">${need ? `Needs ${need}` : 'Works on its own'}</p>
+            <ol class="sm-legs">${cards.map((i, n) => {
+                const card = routes.cards[i], home = map.byName.get(card.home), link = links[n];
+                return `
+                <li data-leg="${n}"><div class="sm-leg">${thumbHtml(card.id)}<span>${home === undefined ? `<b>${esc(card.name)}</b>` : `<button type="button" data-star="${home}" data-visit="${card.id}" title="See it in ${esc(card.home)}">${esc(card.name)}</button>`}<span>${esc(card.home || card.line)}</span></span></div>
+                    ${link ? `<p style="--ink: ${KINDS[link.kind].ink}"><b>${KINDS[link.kind].name}</b>“${esc(link.say)}.”</p>` : `<p class="is-end">${end === 'banished' ? 'It ends up banished.' : `It ends up ${end}.`}</p>`}</li>`;
+            }).join('')}</ol>
+            ${others.length ? `<h3>Other ways</h3><ul class="sm-others">${others.map(({ w, k }, n) => `
+                <li${n < first ? '' : ' hidden'}><button type="button" data-take="${k}">${w.cards.length > 2 ? `<span class="sm-between" aria-hidden="true">${w.cards.slice(1, -1).map(i => thumbHtml(codeOf(i))).join('')}</span>` : ''}<span><b>${w.cards.length > 2 ? w.cards.slice(1, -1).map(i => esc(nameAt(i))).join(', then ') : 'Directly'}</b>${count(w.links.length, 'step')}, ${needSay(w)}</span></button></li>`).join('')}</ul>
+            ${first < others.length ? `<button type="button" class="sm-up sm-all" data-more="">Show all ${others.length}</button>` : ''}` : ''}`;
+    }
+    function noWayHtml() {
+        const { a, b } = route;
+        return `<div class="sm-way"><h2>No route in one turn</h2></div>
+            <p>The duel engine found no way from ${esc(nameAt(a))} to ${esc(nameAt(b))} in 3 steps or fewer.</p>
+            <div class="sm-routes"><button type="button" data-route-to="${codeOf(b)}">What gets you to ${esc(nameAt(b))}?</button><button type="button" data-route-from="${codeOf(a)}">What does ${esc(nameAt(a))} get you to?</button></div>`;
+    }
+    /** Everything that leads to the card, or that it leads to, by the number of steps. */
+    function levelsHtml() {
+        const { levels, b } = route, total = levels.reduce((n, l) => n + l.list.length, 0);
+        return `<div class="sm-way"><h2>${b >= 0 ? `${count(total, 'card')} ${total === 1 ? 'gets' : 'get'} you there` : `It gets you to ${count(total, 'card')}`}</h2></div>
+            <p>In 3 steps or fewer. Pick one to see the route.</p>
+            ${levels.map(({ steps, list }) => {
+                const first = list.length > ROWS_FIRST + 1 ? ROWS_FIRST : list.length;
+                return `<div class="sm-way"><h3>${count(steps, 'step')}</h3><span>${count(list.length, 'card')}</span></div>
+            <ul class="sm-others">${list.map(({ card, way }, n) => `
+                <li${n < first ? '' : ' hidden'}><button type="button" data-far="${codeOf(card)}">${thumbHtml(codeOf(card))}<span><b>${esc(nameAt(card))}</b>${upper(needSay(way))}</span></button></li>`).join('')}</ul>
+            ${first < list.length ? `<button type="button" class="sm-up sm-all" data-more="">Show all ${list.length}</button>` : ''}`;
+            }).join('')}`;
+    }
+
+    /** The buttons that have to do with routes; also those on a card's own page. */
+    function routeClick(button) {
+        const { routeTo, routeFrom, routeAgain, clear, take, far, example } = button.dataset;
+        if (routeTo !== undefined) goToRoute(0, Number(routeTo));
+        else if (routeFrom !== undefined) goToRoute(Number(routeFrom), 0);
+        else if (routeAgain !== undefined) showRoute(route.from, route.to, route.example);
+        else if (clear !== undefined) goToRoute(clear === 'from' ? 0 : route.from, clear === 'to' ? 0 : route.to);
+        else if (take !== undefined) showWay(Number(take));
+        else if (far !== undefined) goToRoute(route.b >= 0 ? Number(far) : route.from, route.b >= 0 ? route.to : Number(far));
+        else if (example !== undefined) goToRoute(...examples()[example].map(codeOf));
+        else return false;
+        return true;
+    }
+
+    // The two fields: a list opens under them, first the cards there's a route with
+
+    let choosing = null;        // { end, input, list, options: places in routes.cards or -1 for any card, at }
+    function listEnd(input, typed) {
+        const { end } = input.closest('[data-end]').dataset, other = end === 'from' ? route.b : route.a, mine = end === 'from' ? route.a : route.b;
+        const steps = new Map((other < 0 ? [] : end === 'from' ? routes.to(other) : routes.from(other)).flatMap(l => l.list.map(({ card }) => [card, l.steps])));
+        const pool = (end === 'from' ? routes.starts : routes.ends).filter(i => i !== other), ordered = [...steps.keys(), ...pool.filter(i => !steps.has(i))];
+        const found = typed ? bestNames(ordered.map(i => ({ i, keys: [plain(nameAt(i))] })), ranker(typed), ENDS_LISTED).map(f => f.item.i) : (steps.size ? [...steps.keys()] : pool).slice(0, ENDS_LISTED);
+        const options = typed ? found : [-1, ...found], list = $(`sm-end-${end}-list`);
+        choosing = { end, input, list, options, at: -1 };
+        list.innerHTML = options.map((i, n) => `<div role="option" id="sm-end-${n}" aria-selected="false">${i < 0 ? `${anyThumb}<span>Any card</span>`
+            : `<i class="is-card" style="--ink: ${FRAME_INK[routes.cards[i].kind]}"></i><span>${esc(nameAt(i))}</span>${other < 0 ? '' : `<small>${steps.has(i) ? count(steps.get(i), 'step') : 'no route'}</small>`}`}</div>`).join('')
+            || `<p>No route ${end === 'from' ? 'starts with' : 'leads to'} a card with that name. Only cards from tournament decks are in here.</p>`;
+        list.hidden = false;
+        list.scrollTop = 0;
+        input.setAttribute('aria-expanded', 'true');
+        markEnd(typed && options.length ? 0 : options.indexOf(mine));
+    }
+    /** On a phone the names need the height, as the keyboard takes half of it: the map makes room until one is chosen. */
+    function makeRoom(input) {
+        stage.parentElement.classList.toggle('is-choosing', !!input);
+        if (input && stacked.matches) window.scrollTo(0, input.closest('.sm-end').getBoundingClientRect().top - side.getBoundingClientRect().top - 8);
+    }
+    function markEnd(n) {
+        choosing.at = n;
+        choosing.list.querySelectorAll('[role="option"]').forEach((row, i) => {
+            row.setAttribute('aria-selected', String(i === n));
+            if (i === n) row.scrollIntoView({ block: 'nearest' });
+        });
+        if (n < 0) choosing.input.removeAttribute('aria-activedescendant');
+        else choosing.input.setAttribute('aria-activedescendant', `sm-end-${n}`);
+    }
+    function closeEnd() {
+        if (!choosing) return;
+        const { input, list, end } = choosing, i = end === 'from' ? route.a : route.b;
+        choosing = null;
+        makeRoom();
+        list.hidden = true;
+        input.value = i < 0 ? '' : nameAt(i);
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+    }
+    function chooseEnd(n) {
+        const { end, options } = choosing, passcode = codeOf(options[n]);
+        choosing = null;
+        makeRoom();
+        goToRoute(end === 'from' ? passcode : route.from, end === 'to' ? passcode : route.to);
+    }
+    const isEnd = e => !!routes && !!route && e.target.matches('.sm-end input');
+    side.addEventListener('focusin', e => {
+        if (!isEnd(e)) return;
+        listEnd(e.target, '');
+        e.target.select();
+        makeRoom(e.target);
+    });
+    side.addEventListener('click', e => { if (isEnd(e) && !choosing) listEnd(e.target, ''); }); // it was closed with Escape
+    side.addEventListener('input', e => { if (isEnd(e)) listEnd(e.target, plain(e.target.value)); });
+    side.addEventListener('focusout', e => { if (isEnd(e)) closeEnd(); });
+    side.addEventListener('keydown', e => {
+        if (!isEnd(e) || e.isComposing) return;
+        const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+        if (step) {
+            e.preventDefault();
+            if (!choosing) listEnd(e.target, '');
+            else if (choosing.options.length) markEnd((choosing.at + step + choosing.options.length) % choosing.options.length);
+        } else if (e.key === 'Enter' && choosing && choosing.at >= 0) {
+            e.preventDefault();
+            chooseEnd(choosing.at);
+        } else if (e.key === 'Escape' && choosing) {
+            e.stopPropagation(); // the route stays
+            closeEnd();
+        }
+    });
+    side.addEventListener('mousedown', e => { if (e.target.closest('.sm-end-list')) e.preventDefault(); }); // the field keeps the focus
+    const endUnder = e => { const row = choosing && e.target.closest('.sm-end-list [role="option"]'); return row ? Number(row.id.slice(7)) : -1; };
+    side.addEventListener('pointermove', e => { if (endUnder(e) >= 0 && mouseMoved(e) && endUnder(e) !== choosing.at) markEnd(endUnder(e)); });
+    side.addEventListener('click', e => { if (endUnder(e) >= 0) chooseEnd(endUnder(e)); });
+
     // ---------- The trail of visited archetypes, at the top of the map ----------
 
     function renderTrail() {
-        const before = open < 0 ? trail : trail.slice(0, -1);
+        const off = open < 0 || !!route; // not in one of them
+        const before = off ? trail : trail.slice(0, -1);
         trailBox.hidden = !before.length || !!seek; // then the button has the archetype's name
         stage.classList.toggle('has-trail', !trailBox.hidden);
-        trailList.innerHTML = `${open < 0 ? '<li class="sm-trail-say">Back to</li>' : ''}${before.map(i => `
+        trailList.innerHTML = `${off ? '<li class="sm-trail-say">Back to</li>' : ''}${before.map(i => `
             <li><button type="button" data-star="${i}">${esc(map.stars[i].name)}</button></li>`).join('')}
-            ${open < 0 ? '' : `<li aria-current="page">${esc(map.stars[open].name)}</li>`}`;
+            ${off ? '' : `<li aria-current="page">${esc(map.stars[open].name)}</li>`}`;
         fitTrail();
     }
 
@@ -2454,8 +2959,8 @@
         $('sm-back').hidden = open < 0;
         $('sm-back').innerHTML = seek ? `<b>${esc(map.stars[open].name)}</b>` : 'All<span> archetypes</span>';
         $('sm-back').setAttribute('aria-label', seek ? `Back to ${map.stars[open].name}` : 'All archetypes');
-        side.innerHTML = open < 0 ? mapHtml() : !world ? `${title('h1', map.stars[open].name)}<p role="status">Loading its cards…</p>` : seek ? seekHtml() : nearOpen >= 0 ? linkHtml() : picked < 0 ? starHtml() : cardHtml();
-        document.title = `${open < 0 ? 'Search Map: Which Yu-Gi-Oh! Cards Find Each Other' : `${seek ? `What finds ${map.stars[open].name}` : picked < 0 ? map.stars[open].name : world.nodes[picked].card.name} | Search map`} | Archetype Nexus`;
+        side.innerHTML = open < 0 ? mapHtml() : route ? routeHtml() : !world ? `${title('h1', map.stars[open].name)}<p role="status">Loading its cards…</p>` : seek ? seekHtml() : nearOpen >= 0 ? linkHtml() : picked < 0 ? starHtml() : cardHtml();
+        document.title = `${open < 0 ? 'Search Map: Which Yu-Gi-Oh! Cards Find Each Other' : `${route ? routeTitle() : seek ? `What finds ${map.stars[open].name}` : picked < 0 ? map.stars[open].name : world.nodes[picked].card.name} | Search map`} | Archetype Nexus`;
         if (chain) chain.told = -1;
         if (!seek) seekBox.hidden = true;
         findThumbs();
@@ -2602,6 +3107,7 @@
                 </div>
             </div>
             ${reached ? `<button type="button" class="sm-play" data-play="${picked}">${chain ? 'Play it again' : `Play the chain: ${count(reached, 'card')}`}</button>` : ''}
+            ${card.route && !past() ? `<div class="sm-routes">${card.route & 1 ? `<button type="button" data-route-to="${card.id}">How to get to it</button>` : ''}${card.route & 2 ? `<button type="button" data-route-from="${card.id}">What it gets you to</button>` : ''}</div>` : ''}
             <div id="sm-steps"></div>
             ${chain ? '' : `
             <div class="sm-text is-loading" id="sm-text"><p>Loading the card text…</p></div>
@@ -2641,7 +3147,8 @@
     side.addEventListener('click', e => {
         const button = e.target.closest('button');
         if (!button) return;
-        const { star, card, kind, play: from, up, more, step, link, whole: all, now, browse: name, group, seeker, leave } = button.dataset;
+        const { star, card, kind, play: from, up, more, step, link, whole: all, now, browse: name, group, seeker, leave, visit } = button.dataset;
+        if (routeClick(button)) return;
         if (name !== undefined) browse({ name, step: true });
         else if (group !== undefined) toggleGroup(Number(group));
         else if (seeker !== undefined) choose(Number(seeker));
@@ -2655,7 +3162,7 @@
             whole = !!all;
             renderSide();
             side.querySelector(`[data-whole="${all}"]`).focus({ preventScroll: true });
-        } else if (star !== undefined) goToStar(Number(star));
+        } else if (star !== undefined) goToStar(Number(star), visit && Number(visit));
         else if (more !== undefined) showAllNear(button);
         else if (from !== undefined) play(Number(from));
         else if (card !== undefined) pick(Number(card));
@@ -2715,8 +3222,8 @@
             return;
         }
         const rank = ranker(typed);
-        const here = !world ? [] : bestNames(world.cast.map(node => ({ card: node.card, node: node.id, keys: [plain(node.card.name)] })), rank, HITS.here);
-        const isHere = new Set(world ? world.cast.map(n => n.card.id) : []);
+        const here = !world || route ? [] : bestNames(world.cast.map(node => ({ card: node.card, node: node.id, keys: [plain(node.card.name)] })), rank, HITS.here);
+        const isHere = new Set(world && !route ? world.cast.map(n => n.card.id) : []);
         let groups = [
             // What's on the screen comes first when it fits about as well
             { title: 'Cards on this map', list: here, fit: here.length ? here[0].fit - 1.5 : 9 },
@@ -2869,7 +3376,7 @@
     function under({ x, y }) {
         if (open >= 0) {
             if (!world) return -1;
-            const hits = world.nodes.filter(({ at, box, clear }) => at && box && clear > 0.4 && x >= box.x - 4 && x <= box.x + box.w + 4 && y >= box.y - 4 && y <= box.y + box.h + 4);
+            const hits = world.nodes.filter(({ at, box, clear, seat }) => at && box && clear > 0.4 && (!route || seat) && x >= box.x - 4 && x <= box.x + box.w + 4 && y >= box.y - 4 && y <= box.y + box.h + 4);
             return hits.length ? hits.reduce((a, b) => (b.at.away < a.at.away ? b : a)).id : -1;
         }
         let best = -1, nearest = 26;
@@ -2888,7 +3395,8 @@
     function showTip(i, at) {
         tip.hidden = i < 0;
         if (i < 0) return;
-        if (seek) tip.innerHTML = seekTip(world.nodes[i]);
+        if (route) tip.innerHTML = routeTip(world.nodes[i]);
+        else if (seek) tip.innerHTML = seekTip(world.nodes[i]);
         else if (open >= 0) {
             const n = world.nodes[i];
             const finds = new Set(n.out.map(l => l.to)).size, by = new Set(n.into.map(l => l.from)).size;
@@ -2968,7 +3476,7 @@
         if (e.pointerType !== 'mouse') return;
         const i = under(at);
         if (open < 0) hoverStar = i;
-        else hoverCard = chain ? -1 : i;
+        else hoverCard = chain && !route ? -1 : i;
         canvas.classList.toggle('is-point', i >= 0);
         showTip(i, at);
     });
@@ -2992,6 +3500,8 @@
         if (open < 0) {
             if (touched && i !== peek) showPeek(i);
             else if (i >= 0) goToStar(i);
+        } else if (route) {
+            if (i >= 0) touchRoute(world.nodes[i]);
         } else if (seek) {
             if (i >= 0) touchSeek(i);
         } else if (i >= 0) {
@@ -3090,6 +3600,11 @@
         if (seek && way && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest('input, select, [role="slider"]')) {
             e.preventDefault();
             stepOn(way);
+            return;
+        }
+        if (route && way && !e.altKey && !e.ctrlKey && !e.metaKey && !e.target.closest('input, select, [role="slider"]')) {
+            e.preventDefault();
+            turnWay(way);
             return;
         }
         if (e.key !== 'Escape' || !map || e.target.id === 'sm-find') return;
@@ -3232,6 +3747,7 @@
             bySlug: new Map([...stars.map((s, i) => [s.slug, i]), ...Object.entries(data.also)]),
             byName: new Map(stars.map((s, i) => [s.name, i]))
         };
+        crossroads.at = quietSpot();
         $('sm-load').remove();
         Object.assign(cam, { d: mapDistance(), pitch: mapTilt() });
         if (!followAddress()) side.querySelector('p').insertAdjacentHTML('beforebegin', '<p><b>That archetype isn’t on the map.</b> It has fewer than three cards or no deck guide yet.</p>');
