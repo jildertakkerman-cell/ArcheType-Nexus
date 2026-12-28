@@ -155,6 +155,29 @@
         return glows.get(ink);
     }
 
+    /** A card's face with its corners cut off, in full and in half size. Cutting them off once saves doing it in every frame. */
+    function cut(source) {
+        const at = (from, w, h) => {
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            const g = c.getContext('2d');
+            g.beginPath();
+            g.roundRect(0, 0, w, h, w * 0.03);
+            g.clip();
+            g.imageSmoothingQuality = 'high';
+            if (from) g.drawImage(from, 0, 0, w, h);
+            else {
+                g.fillStyle = '#0a1020';
+                g.fillRect(0, 0, w, h);
+            }
+            return c;
+        };
+        const full = at(source, FACE_W, FACE_H);
+        return { full, half: at(source && full, FACE_W / 2, FACE_H / 2) };
+    }
+    const DARK = cut(null).half; // behind a card that's dimmed
+
     // Per passcode the card as it's drawn: first a plain face with its name, then the real image
     const faces = new Map();
     function face(card) {
@@ -180,7 +203,7 @@
                 line += word;
             }
             g.fillText(line.trim(), 15, y);
-            faces.set(card.id, c);
+            faces.set(card.id, cut(c));
         }
         return faces.get(card.id);
     }
@@ -202,18 +225,12 @@
             loading++;
             const image = new Image();
             const done = () => { loading--; nextImage(); };
-            image.onload = () => {
-                const c = document.createElement('canvas');
-                c.width = FACE_W;
-                c.height = FACE_H;
-                const g = c.getContext('2d');
-                g.imageSmoothingQuality = 'high';
-                g.drawImage(image, 0, 0, FACE_W, FACE_H);
-                faces.set(card.id, c);
-                done();
-            };
-            image.onerror = done; // the plain face stays
             image.src = `${IMAGE_BASE}/${card.id}.png`;
+            // Unpacked beside the page's own work, so the camera doesn't stop for it
+            image.decode().then(() => {
+                faces.set(card.id, cut(image));
+                refresh();
+            }).catch(() => { /* the plain face stays */ }).then(done);
         }
     }
 
@@ -529,6 +546,7 @@
 
     function flyTo(to, ms, hop) {
         cam.yaw = Math.atan2(Math.sin(cam.yaw), Math.cos(cam.yaw)); // the short way round, however often it has turned
+        wake();
         if (still.matches || !ms) {
             Object.assign(cam, to);
             flight = null;
@@ -600,6 +618,7 @@
             if (open !== i || world) return; // moved on in the meantime
             worldData = data;
             world = buildWorld(i, data);
+            wake();
             const best = [...world.cast].sort((a, b) => b.out.length + b.into.length - a.out.length - a.into.length).map(n => n.card);
             wantImages(best);
             pickPasscode(passcode);
@@ -728,10 +747,86 @@
 
     const ease = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(2 - 2 * t, 3) / 2);
 
-    function frame(now) {
+    // The map is only drawn as often as it's worth: up to 60 times a second (or what the screen does up to 90) while
+    // something happens, about 30 while it only drifts, and not at all once nobody has touched it for a while. Then the
+    // drift slows down first, and one last picture is drawn with all the screen's pixels. wake() starts it again.
+    const BUSY_GAP = 11, DRIFT_GAP = 24;    // ms between two pictures, at least; a bit less than meant, as no screen is exact
+    const BUSY_MS = 700;                    // this long after a movement or key press something can still be moving
+    const REST_MS = 30000, AWAY_MS = 3000;  // when it comes to rest: untouched, and while another window is being used
+    let ticking = false;        // frames are being asked for
+    let used = 0;               // when someone last did something
+    let drift = still.matches ? 0 : 1; // how fast it moves by itself: 1, or on its way to 0 before the rest
+
+    function wake() {
+        used = performance.now();
+        refresh();
+    }
+    /** Draws it at least once more, without keeping it awake. */
+    function refresh() {
+        if (ticking || !map) return;
+        ticking = true;
         requestAnimationFrame(frame);
+    }
+    const busyAt = now => !!(flight || aim || zooming || hands.size || now - used < BUSY_MS || (time && (time.playing || !time.settled)) || (chain && now - chain.began < (chain.steps + 1) * STEP_MS));
+
+    // A computer that can't keep up gets fewer pixels: the next of these shares of the screen's own. The big map and an
+    // opened archetype each have their level, as one can be much heavier than the other.
+    const SHARES = [1, 0.75, 0.6];
+    const SLOW_MS = 22, WATCHED = 30;       // too slow when half of this many pictures take longer than that
+    const MOST_TRIES = 2;                   // so often it goes up again
+    const levels = [0, 1].map(() => ({ at: 0, slow: 0, fast: 0, tries: 0, gaps: [] }));
+    let sharp = 1, lastTick = 0, drew = false;
+    const ratioAt = level => Math.max(Math.min(1, sharp), sharp * SHARES[level]);
+    function setRatio(ratio) {
+        const w = Math.round(W * ratio), h = Math.round(H * ratio);
+        dpr = ratio;
+        if (canvas.width === w && canvas.height === h) return;
+        canvas.width = w;
+        canvas.height = h;
+    }
+    /**
+     * Takes the time a picture took. Too long: a level down. If even the lowest one doesn't help, something else holds
+     * it up, such as a battery saver, and it gets all its pixels back for good. With time to spare it goes up again.
+     */
+    function watchSpeed(gap) {
+        const level = levels[open < 0 ? 0 : 1];
+        if (level.tries > MOST_TRIES) return;
+        level.gaps.push(gap);
+        if (level.gaps.length < WATCHED) return;
+        const ms = level.gaps.sort((a, b) => a - b)[WATCHED >> 1];
+        level.gaps = [];
+        level.fast = ms < SLOW_MS * 0.8 ? level.fast + 1 : 0;
+        if (ms > SLOW_MS) {
+            if (!level.at) level.slow = ms;
+            if (level.at < SHARES.length - 1 && ratioAt(level.at + 1) < ratioAt(level.at)) level.at++;
+            else if (level.at && ms > level.slow * 0.9) {
+                level.at = 0;
+                level.tries = MOST_TRIES + 1;
+            }
+        } else if (level.at && level.fast > 8 && level.tries < MOST_TRIES) {
+            level.at--;
+            level.tries++;
+            level.fast = 0;
+        }
+    }
+
+    function frame(now) {
+        const busy = busyAt(now), resting = !busy && now - used > (still.matches ? BUSY_MS : document.hasFocus() ? REST_MS : AWAY_MS);
+        if (resting && !drift) {
+            ticking = drew = false;
+            setRatio(sharp);
+            paint(now, 0);
+            return;
+        }
+        requestAnimationFrame(frame);
+        if (drew) watchSpeed(now - lastTick);
+        lastTick = now;
+        drew = now - lastFrame >= (busy ? BUSY_GAP : DRIFT_GAP);
+        if (!drew) return;
         const seconds = Math.min(0.05, (now - lastFrame) / 1000);
         lastFrame = now;
+        drift = still.matches ? 0 : clamp(drift + (resting ? -seconds / 2 : seconds), 0, 1);
+        setRatio(ratioAt(levels[open < 0 ? 0 : 1].at));
         if (flight) moveCamera(now);
         else if (aim) fly(seconds);
         if (zooming) zoomOn(seconds);
@@ -740,20 +835,20 @@
         showCentre();
         if (!still.matches && !hands.size) {
             if (open < 0) {
-                if (peek < 0 && !(touched && astray())) cam.yaw += 0.00045; // it lies still for a finger that's looking for a star
-                sway *= 0.96;
-            } else sway += (Math.sin(now / 4200) * (inRows() ? 0.05 : 0.2) - sway) * 0.02;
+                if (peek < 0 && !(touched && astray())) cam.yaw += 0.027 * drift * seconds; // it lies still for a finger that's looking for a star
+                sway *= Math.exp(-2.4 * seconds);
+            } else sway += (Math.sin(now / 4200) * (inRows() ? 0.05 : 0.2) - sway) * (1 - Math.exp(-1.2 * drift * seconds));
         }
-        paint(now);
+        paint(now, seconds);
     }
 
-    function paint(now) {
+    function paint(now, seconds) {
         cx.setTransform(dpr, 0, 0, dpr, 0, 0);
         cx.clearRect(0, 0, W, H);
         const o = lens();
         const there = !!world && cam.d < CLOSE / 2 && !(flight && now < flight.began + flight.ms * 0.7);
         gateBox.classList.toggle('is-on', there && !(chain && stacked.matches)); // a chain needs their room
-        gateFade = there ? Math.min(1, gateFade + 0.05) : 0;
+        gateFade = there ? Math.min(1, gateFade + 3 * seconds) : 0;
         drawMap(o, now);
         if (world && cam.d < CLOSE) drawCards(o, now);
         cx.globalAlpha = 1;
@@ -1164,6 +1259,9 @@
         }
     }
 
+    /** A line of one pixel of the screen takes a fraction of the time of a wider one, so on a sharp screen it's brighter instead. */
+    const thin = () => 1 + 0.45 * (dpr - 1);
+
     function drawMap(o, now) {
         const fade = open >= 0 ? clamp((cam.d - 4) / 90, 0, 1) : 1; // how much of the map still shows
         const behind = open >= 0 && fade < 0.5;                      // it's the background of a constellation
@@ -1184,20 +1282,21 @@
             cx.lineTo(b.x, b.y);
         };
         if (fade > 0.02) {
-            cx.globalAlpha = (open < 0 && hot >= 0 ? 0.07 : 0.2) * fade;
-            cx.lineWidth = 1;
+            cx.globalAlpha = (open < 0 && hot >= 0 ? 0.07 : 0.2) * thin() * fade;
+            cx.lineWidth = 1 / dpr;
             cx.strokeStyle = '#7f92e8';
-            cx.beginPath();
-            map.arcs.forEach(([from, to], i) => {
+            map.arcs.forEach(([from, to], i) => { // each on its own: all of them as one shape take many times longer
                 if (arcShow(i) < 1) return;
                 let a = stars[from].seen, b = stars[to].seen;
                 if (open < 0) {
                     if (!b && a) b = cutOff(stars[from].at, stars[to].at, o);
                     else if (!a && b) a = cutOff(stars[to].at, stars[from].at, o);
                 } else if (a && b && Math.hypot(a.x - b.x, a.y - b.y) >= 2400) return;
-                if (a && b) line(a, b);
+                if (!a || !b || (a.x < 0 && b.x < 0) || (a.y < 0 && b.y < 0) || (a.x > W && b.x > W) || (a.y > H && b.y > H)) return;
+                cx.beginPath();
+                line(a, b);
+                cx.stroke();
             });
-            cx.stroke();
             if (time) drawNewArcs(line, fade);
             // Now and then a spark, from the card that searches to what it finds
             if (!still.matches) {
@@ -1213,9 +1312,12 @@
             cx.globalAlpha = open >= 0 ? 0.16 : 0.85;
             cx.lineWidth = open >= 0 ? 1 : 1.6;
             cx.strokeStyle = open >= 0 ? '#7f92e8' : '#c3cdff';
-            cx.beginPath();
-            stars[hot].then.near.forEach(i => { if (stars[i].seen) line(stars[hot].seen, stars[i].seen); });
-            cx.stroke();
+            stars[hot].then.near.forEach(i => {
+                if (!stars[i].seen) return;
+                cx.beginPath();
+                line(stars[hot].seen, stars[i].seen);
+                cx.stroke();
+            });
         }
         stars.forEach((s, i) => {
             const p = s.seen;
@@ -1248,7 +1350,7 @@
     }
 
     function spark(x, y, r, ink, alpha) {
-        cx.globalAlpha = alpha;
+        cx.globalAlpha = alpha * drift; // they're gone when it comes to rest
         cx.drawImage(glow(ink), x - r, y - r, r * 2, r * 2);
     }
 
@@ -1432,8 +1534,8 @@
         else if (eye >= 0) strong = l.from === eye || l.to === eye;
         const { ink } = KINDS[l.kind];
         cx.strokeStyle = ink;
-        cx.globalAlpha = bloom * (strong ? 0.95 : busy ? 0.05 : outside ? 0.3 : normal);
-        cx.lineWidth = strong ? 2.4 : 1.2;
+        cx.globalAlpha = bloom * (strong ? 0.95 : (busy ? 0.05 : outside ? 0.3 : normal) * thin());
+        cx.lineWidth = strong ? 2.4 : 1 / dpr;
         if (outside) cx.setLineDash([6, 6]);
         cx.beginPath();
         cx.moveTo(a.x, a.y);
@@ -1471,17 +1573,16 @@
             cx.roundRect(x - by, y - by, w + 2 * by, h + 2 * by, r + by);
         };
 
-        cx.globalAlpha = bloom;
-        cx.fillStyle = '#0a1020';
-        outline(0);
-        cx.fill();
-        cx.save();
-        cx.clip();
-        cx.globalAlpha = bloom * (dim ? 0.22 : n.out.length || n.into.length ? depth : 0.5);
-        cx.drawImage(face(n.card), x, y, w, h);
-        cx.restore();
+        const bright = dim ? 0.22 : n.out.length || n.into.length ? depth : 0.5, { full, half } = face(n.card);
+        if (bright < 1) {
+            cx.globalAlpha = bloom;
+            cx.drawImage(DARK, x, y, w, h);
+        }
+        cx.globalAlpha = bloom * bright;
+        cx.drawImage(w * dpr > FACE_W * 0.55 ? full : half, x, y, w, h);
         cx.strokeStyle = '#fff';
         if (busy && !dim) {
+            outline(0);
             cx.globalAlpha = bloom;
             cx.lineWidth = main ? 3 : 1.5;
             cx.stroke();
@@ -2329,6 +2430,8 @@
         setSize(to);
     });
     window.addEventListener('popstate', () => { if (map) followAddress(); });
+    ['pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'wheel', 'keydown', 'input', 'click', 'popstate', 'focus'].forEach(type => window.addEventListener(type, wake, { capture: true, passive: true }));
+    still.addEventListener('change', wake);
 
     // ---------- Start ----------
 
@@ -2344,9 +2447,8 @@
         const wasTall = tall(), allD = map ? overview().d : 0;
         W = stage.clientWidth;
         H = stage.clientHeight;
-        dpr = Math.min(2, window.devicePixelRatio || 1);
-        canvas.width = W * dpr;
-        canvas.height = H * dpr;
+        sharp = Math.min(2, window.devicePixelRatio || 1);
+        setRatio(ticking ? ratioAt(levels[open < 0 ? 0 : 1].at) : sharp);
         focal = Math.min(W, H) * 1.15;
         low = stacked.matches && (H < window.innerHeight * 0.4 || H < 260);
         if (!map) return;
@@ -2358,7 +2460,7 @@
         renderGates();
         fitTrail();
         settle(true);
-        if (lastFrame) paint(lastFrame); // a new size empties the canvas, and the next frame is too late for this picture
+        if (lastFrame) paint(lastFrame, 0); // a new size empties the canvas, and the next frame is too late for this picture
     }
     measure(); // the distances below need the stage's size, and the observer can come later than the data
     new ResizeObserver(measure).observe(stage);
@@ -2394,7 +2496,7 @@
         $('sm-load').remove();
         Object.assign(cam, { d: mapDistance(), pitch: mapTilt() });
         if (!followAddress()) side.querySelector('p').insertAdjacentHTML('beforebegin', '<p><b>That archetype isn’t on the map.</b> It has fewer than three cards or no deck guide yet.</p>');
-        requestAnimationFrame(frame);
+        wake();
         if (document.activeElement === findBox) search(); // typed before the map was there
     }).catch(err => {
         console.error('Search map:', err);

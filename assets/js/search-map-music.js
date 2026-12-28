@@ -33,6 +33,7 @@
     const PREF = 'searchMapMusic';
     const TICK_MS = 80, AHEAD_S = 0.35; // how often notes are planned, and how far ahead
     const MASTER = 0.2;
+    const RATE = 32000;                 // nothing here sounds above 16 kHz, and this takes half the work of 48000
 
     const SCALES = {
         major: [0, 2, 4, 5, 7, 9, 11], lydian: [0, 2, 4, 6, 7, 9, 11], mixolydian: [0, 2, 4, 5, 7, 9, 10],
@@ -391,7 +392,7 @@
     function play() {
         if (!on || playing || document.hidden) return;
         if (!ctx) {
-            ctx = new Context({ latencyHint: 'balanced' });
+            ctx = new Context({ latencyHint: 'balanced', sampleRate: RATE });
             engine = makeEngine(ctx);
         }
         clearTimeout(sleep);
