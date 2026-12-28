@@ -21,6 +21,10 @@
  *                            more cards link them, then the places in "cards" of those that find and those found]
  *   find.json                the cards on the map, most played first, loaded when someone searches:
  *                            [passcode, name, kind, place of its archetype in stars]
+ * On a touch screen one finger moves the big map or turns a constellation, two fingers move and zoom, and a double tap
+ * zooms in. A tap on a star first says what it is, in a bar with a button to open it. Up to 900px wide the grip under
+ * the map makes it higher or lower.
+ *
  * The picked card's text comes from the All cards page's files, assets/data/all-cards/text-<n>.json; card-text.js splits
  * it into its effects.
  *
@@ -63,7 +67,7 @@
     const TEXT_FILES = 16;                  // build-all-cards.js has the same number
 
     const $ = id => document.getElementById(id);
-    const pad = $('sm-move'), stage = $('sm-stage'), canvas = $('sm-sky'), side = $('sm-side'), tip = $('sm-tip'), gateBox = $('sm-gates'), caption = $('sm-caption'), trailBox = $('sm-trail'), trailList = $('sm-trail-list');
+    const pad = $('sm-move'), stage = $('sm-stage'), canvas = $('sm-sky'), side = $('sm-side'), tip = $('sm-tip'), gateBox = $('sm-gates'), caption = $('sm-caption'), trailBox = $('sm-trail'), trailList = $('sm-trail-list'), peekBox = $('sm-peek'), grip = $('sm-grip');
     const cx = canvas.getContext('2d');
     const still = window.matchMedia('(prefers-reduced-motion: reduce)');
     const stacked = window.matchMedia('(max-width: 900px)');
@@ -98,6 +102,8 @@
     let picked = -1;            // the chosen card (an index in world.nodes)
     let chain = null;           // the chain being played
     let hoverCard = -1, hoverStar = -1;
+    let peek = -1;              // the star that was tapped on a touch screen, not opened yet
+    let low = false;            // the grip made the map so low that there's no room for the linked archetypes
     let hoverNear = -1;         // the linked archetype pointed at (an index in world.near)
     let trail = [];             // the archetypes visited, in order, the opened one last
     let gates = [];             // where the linked archetypes stand: { near, button, x, y }
@@ -200,7 +206,7 @@
         return {
             left: !strip && finders ? GATES_W : 0,
             right: !strip && found ? GATES_W : 0,
-            bottom: strip && finders + found ? (stacked.matches ? 54 : 130) : 0
+            bottom: strip && !low && finders + found ? (stacked.matches ? 54 : 130) : 0
         };
     }
     /** Where the middle of an opened constellation is, seen from the middle of the stage. */
@@ -388,6 +394,7 @@
     function showMap() {
         open = -1;
         world = null;
+        showPeek(-1);
         picked = hoverCard = -1;
         chain = null;
         queue = [];
@@ -406,6 +413,16 @@
         flyTo({ x, y, z, d: clamp((flight ? flight.to : cam).d, far * 0.35, far * 0.65), sx, sy: 0 }, 900);
     }
 
+    /** A tapped star: says what it is and lights up its links. The bar's button, or another tap on the star, opens it. */
+    function showPeek(i) {
+        peek = i;
+        peekBox.hidden = i < 0;
+        if (i < 0) return;
+        const s = map.stars[i];
+        $('sm-peek-say').innerHTML = `<b>${esc(s.name)}</b><span>${linkedSay(s)}</span>`;
+        centreStar(i);
+    }
+
     /** Opens an archetype, and picks one of its cards when a passcode is given. */
     function showStar(i, passcode) {
         const star = map.stars[i];
@@ -418,6 +435,7 @@
         const hop = open < 0 ? 0 : Math.min(500, 60 + Math.hypot(cam.x - x, cam.y - y, cam.z - z) * 0.55);
         open = i;
         world = null;
+        showPeek(-1);
         picked = hoverCard = hoverStar = -1;
         chain = null;
         queue = [];
@@ -528,10 +546,14 @@
         showBack();
         if (!still.matches && !hands.size) {
             if (open < 0) {
-                cam.yaw += 0.00045;
+                if (peek < 0 && !(touched && astray())) cam.yaw += 0.00045; // it lies still for a finger that's looking for a star
                 sway *= 0.96;
             } else sway += (Math.sin(now / 4200) * 0.2 - sway) * 0.02;
         }
+        paint(now);
+    }
+
+    function paint(now) {
         cx.setTransform(dpr, 0, 0, dpr, 0, 0);
         cx.clearRect(0, 0, W, H);
         const o = lens();
@@ -586,6 +608,52 @@
         axes.forEach((axis, i) => { cam[axis] = home[axis] + next[i] * keep + looks[axis] * cam.d; });
     }
 
+    // ---------- Fingers on the map ----------
+
+    /** A dive in or out goes on first: stopped halfway there's nothing to see. */
+    const diving = () => !!flight && (open >= 0 || cam.d < 140);
+    const nearest = () => (open < 0 ? 140 : starDistance() * 0.35);
+
+    /** Moves the camera along the screen, so the map goes along with the finger. There's an edge, wider when it's close by. */
+    function slide(dx, dy, by = 1) {
+        const o = lens(), home = overview(), k = cam.d / focal, axes = ['x', 'y', 'z'];
+        const step = [o.cy * dx + o.sy * o.sp * dy, o.cp * dy, o.sy * dx - o.cy * o.sp * dy];
+        const off = axes.map(axis => cam[axis] - home[axis]);
+        const next = off.map((v, i) => v - step[i] * k);
+        const room = (open < 0 ? 1000 : 1.9 * LOCAL) * clamp(1.25 - 0.9 * cam.d / home.d, 0.35, 1);
+        const keep = Math.min(1, Math.max(room, Math.hypot(...off) / by) / (Math.hypot(...next) || 1));
+        axes.forEach((axis, i) => { cam[axis] = home[axis] + next[i] * keep; });
+    }
+
+    /** Zooms so that what was under one point of the stage ends up under the other. */
+    function pinch(by, was, at) {
+        if (open >= 0 && cam.d * by > starDistance() * 2.1) { // far enough out to leave
+            spent = true;
+            goToMap();
+            return;
+        }
+        flight = null;
+        const d = clamp(cam.d * by, nearest(), open < 0 ? mapDistance() * 1.4 : Infinity), real = d / cam.d;
+        const o = lens();
+        slide((at.x - o.mx) * real - (was.x - o.mx), (at.y - o.my) * real - (was.y - o.my), Math.max(1, real * real));
+        cam.d = d;
+    }
+
+    /** A double tap: twice as near to that point, or to the star the first tap brought to the middle. */
+    function zoomIn(at) {
+        if (diving()) return;
+        if (peek >= 0) {
+            const [x, y, z] = map.stars[peek].at;
+            flyTo({ x, y, z, d: Math.max(nearest(), (flight ? flight.to : cam).d / 2), sx: 0, sy: 0 }, 400);
+            return;
+        }
+        const from = { ...cam };
+        pinch(0.5, at, at);
+        const { x, y, z, d } = cam;
+        Object.assign(cam, from);
+        flyTo({ x, y, z, d }, 400);
+    }
+
     /** Flown away from the middle of the big map. */
     const astray = () => open < 0 && !flight && Math.hypot(cam.x, cam.y, cam.z) > 100;
     function showBack() {
@@ -632,7 +700,7 @@
 
         const stars = map.stars;
         stars.forEach(s => { s.seen = project(s.at[0], s.at[1], s.at[2], o); });
-        const hot = open < 0 ? hoverStar : open;
+        const hot = open >= 0 ? open : hoverStar >= 0 ? hoverStar : peek;
         const line = (a, b) => {
             cx.moveTo(a.x, a.y);
             cx.lineTo(b.x, b.y);
@@ -936,7 +1004,7 @@
         const strip = gateStrip();
         const height = near => (near.ends.length ? world.nodes[near.ends[0]].y : 0);
         gateBox.classList.toggle('is-strip', strip);
-        gateBox.innerHTML = !world ? '' : NEAR_TITLES.map((text, outward) => {
+        gateBox.innerHTML = !world || low ? '' : NEAR_TITLES.map((text, outward) => {
             const all = world.near.filter(n => n.outward === !!outward);
             if (!all.length) return '';
             // The strongest links that fit; the heights are those of .sm-gate-side and its title in the CSS
@@ -1058,6 +1126,7 @@
         const inks = [...new Set(map.stars.map(s => s.attribute))].filter(a => a !== 'DIVINE').sort();
         return `${title('h1', 'Search map')}
             <p>Every star is an archetype. A line means a card of one can find a card of the other in the Deck. Open a star to see its cards, or search for an archetype or card at the top.</p>
+            <p class="sm-note sm-touch">Drag to move the map, pinch or double-tap to zoom. Tap a star to see its name and links.</p>
             <h3>Start with</h3>
             <div class="sm-row">${START.filter(name => map.byName.has(name)).map(name => starButton(map.byName.get(name))).join('')}</div>
             <h3>Linked to the most archetypes</h3>
@@ -1356,6 +1425,9 @@
     const wheelZoom = e => Math.exp(clamp(e.deltaY, -60, 60) * 0.0035);
     const hands = new Map();    // pointers that are down, and where
     let travelled = 0;          // how far they moved: a click hardly does
+    let touched = false;        // the map was last used with a finger or pen, not a mouse
+    let spent = false;          // these fingers zoomed out of a constellation, and do nothing more until they're lifted
+    let tapped = null;          // the last tap: { when, x, y }
 
     function zoom(by) {
         flight = null;
@@ -1404,6 +1476,7 @@
         return best;
     }
 
+    const linkedSay = s => `${s.linked} of ${s.cards} cards linked${s.near.length ? `, ${count(s.near.length, 'linked archetype')}` : ''}`;
     function showTip(i, at) {
         tip.hidden = i < 0;
         if (i < 0) return;
@@ -1413,7 +1486,7 @@
             tip.innerHTML = `<b>${esc(n.card.name)}</b><span>${finds ? `Finds ${finds}` : 'Finds none'}, found by ${by || 'none'}</span>`;
         } else {
             const s = map.stars[i];
-            tip.innerHTML = `<b>${esc(s.name)}</b><span>${s.linked} of ${s.cards} cards linked${s.near.length ? `, ${count(s.near.length, 'linked archetype')}` : ''}</span>`;
+            tip.innerHTML = `<b>${esc(s.name)}</b><span>${linkedSay(s)}</span>`;
         }
         const w = tip.offsetWidth, h = tip.offsetHeight;
         const y = at.y + 18 + h > H ? at.y - h - 12 : at.y + 18;
@@ -1434,10 +1507,20 @@
         hoverCard = hoverStar = -1;
     }
 
+    const SLIP = 10;            // a finger moves this much in a tap
+    function turn(dx, dy) {
+        cam.yaw += dx * 0.005;
+        cam.pitch = clamp(cam.pitch - dy * 0.004, -1.3, 1.3);
+    }
+
     canvas.addEventListener('pointerdown', e => {
         if (!map) return;
         canvas.setPointerCapture(e.pointerId);
-        if (!hands.size) travelled = 0;
+        touched = e.pointerType !== 'mouse';
+        if (!hands.size) {
+            travelled = 0;
+            spent = false;
+        }
         hands.set(e.pointerId, pointOf(e));
         canvas.classList.add('is-grab');
         tip.hidden = true;
@@ -1446,12 +1529,14 @@
         if (!map) return;
         const at = pointOf(e), was = hands.get(e.pointerId);
         if (was) {
-            if (hands.size === 2) {
-                const other = [...hands].find(([id]) => id !== e.pointerId)[1];
-                const before = Math.hypot(was.x - other.x, was.y - other.y), after = Math.hypot(at.x - other.x, at.y - other.y);
+            if (hands.size > 1) {
                 travelled = 99;
                 hands.set(e.pointerId, at);
-                if (before && after) zoom(before / after);
+                if (hands.size > 2 || spent || diving()) return;
+                const other = [...hands].find(([id]) => id !== e.pointerId)[1];
+                const middleOf = p => ({ x: (p.x + other.x) / 2, y: (p.y + other.y) / 2 });
+                const before = Math.hypot(was.x - other.x, was.y - other.y), after = Math.hypot(at.x - other.x, at.y - other.y);
+                if (before && after) pinch(before / after, middleOf(was), middleOf(at));
                 return;
             }
             steer(e, at);
@@ -1461,10 +1546,15 @@
             }
             const dx = at.x - was.x, dy = at.y - was.y;
             travelled += Math.abs(dx) + Math.abs(dy);
-            if (travelled > 5) {
+            if (touched) {
+                if (travelled > SLIP && !spent && !diving()) {
+                    flight = null;
+                    if (open < 0) slide(dx, dy);
+                    else turn(dx, dy);
+                }
+            } else if (travelled > 5) {
                 flight = null;
-                cam.yaw += dx * 0.005;
-                cam.pitch = clamp(cam.pitch - dy * 0.004, -1.3, 1.3);
+                turn(dx, dy);
             }
             hands.set(e.pointerId, at);
             return;
@@ -1480,12 +1570,22 @@
         if (!hands.delete(e.pointerId) || hands.size) return;
         canvas.classList.remove('is-grab');
         steer(e);
-        if (travelled > 5 || e.type === 'pointercancel' || e.button) return; // the right button only flies and turns
-        const i = under(pointOf(e));
+        if (travelled > (touched ? SLIP : 5) || e.type === 'pointercancel' || e.button) return; // the right button only flies and turns
+        const at = pointOf(e), i = under(at);
         hoverCard = hoverStar = -1;
         tip.hidden = true;
+        if (touched) {
+            const now = performance.now();
+            const twice = tapped && now - tapped.when < 320 && Math.hypot(at.x - tapped.x, at.y - tapped.y) < 36;
+            tapped = twice ? null : { when: now, ...at };
+            if (twice) {
+                zoomIn(at);
+                return;
+            }
+        }
         if (open < 0) {
-            if (i >= 0) goToStar(i);
+            if (touched && i !== peek) showPeek(i);
+            else if (i >= 0) goToStar(i);
         } else if (i >= 0) {
             if (picked === i && !chain && !world.nodes[i].card.forbidden && reach(i).steps) play(i); // a second click plays its chain
             else pick(i);
@@ -1581,7 +1681,73 @@
         if (e.key !== 'Escape' || !map || e.target.id === 'sm-find') return;
         if (picked >= 0) unpick();
         else if (open >= 0) goToMap();
+        else if (peek >= 0) showPeek(-1);
         else if (astray()) showMap();
+    });
+    $('sm-peek-open').addEventListener('click', () => { if (peek >= 0) goToStar(peek); });
+
+    // ---------- The grip under the map, up to 900px ----------
+
+    const SIZES = ['list', 'half', 'map'], SIZE_SAYS = ['Mostly list', 'Half map, half list', 'Mostly map'];
+    let size = 1, pull = null;  // pull: { y, from, last, speed, when, heights, moved } while it's dragged
+
+    function setSize(n) {
+        size = clamp(n, 0, 2);
+        const main = stage.parentElement;
+        main.dataset.size = SIZES[size];
+        main.style.removeProperty('--sm-map');
+        grip.setAttribute('aria-valuenow', size);
+        grip.setAttribute('aria-valuetext', SIZE_SAYS[size]);
+    }
+    /** How high the map is in each size; the CSS knows. */
+    function sizeHeights() {
+        const main = stage.parentElement, was = main.dataset.size;
+        const heights = SIZES.map(name => {
+            main.dataset.size = name;
+            return stage.offsetHeight;
+        });
+        main.dataset.size = was;
+        return heights;
+    }
+    grip.addEventListener('pointerdown', e => {
+        if (e.button || pull) return;
+        grip.setPointerCapture(e.pointerId);
+        stage.parentElement.classList.add('is-pulled'); // no transition, also while the heights are looked up
+        const from = stage.offsetHeight;
+        pull = { id: e.pointerId, y: e.clientY, from, last: e.clientY, speed: 0, when: e.timeStamp, heights: sizeHeights(), moved: false };
+    });
+    grip.addEventListener('pointermove', e => {
+        if (!pull || e.pointerId !== pull.id) return;
+        const by = e.clientY - pull.y;
+        if (Math.abs(by) > 6) pull.moved = true;
+        if (!pull.moved) return;
+        const ms = e.timeStamp - pull.when;
+        if (ms > 0) pull.speed = pull.speed * 0.6 + (e.clientY - pull.last) / ms * 0.4;
+        pull.last = e.clientY;
+        pull.when = e.timeStamp;
+        stage.parentElement.style.setProperty('--sm-map', `${clamp(pull.from + by, pull.heights[0], pull.heights[2])}px`);
+    });
+    function dropGrip(e) {
+        if (!pull || e.pointerId !== pull.id) return;
+        const { heights, moved, from, y, speed, when } = pull;
+        pull = null;
+        stage.parentElement.classList.remove('is-pulled');
+        if (!moved) {
+            if (e.type === 'pointerup') setSize(size === 1 ? 2 : 1); // a tap
+            return;
+        }
+        // Where it would come to rest: a flick goes on a little
+        const rest = from + e.clientY - y + (e.timeStamp - when < 80 ? speed * 180 : 0);
+        void stage.offsetHeight; // the way there is a transition again
+        setSize(heights.reduce((best, h, n) => (Math.abs(h - rest) < Math.abs(heights[best] - rest) ? n : best), 0));
+    }
+    grip.addEventListener('pointerup', dropGrip);
+    grip.addEventListener('pointercancel', dropGrip);
+    grip.addEventListener('keydown', e => {
+        const to = { ArrowUp: size + 1, ArrowRight: size + 1, ArrowDown: size - 1, ArrowLeft: size - 1, Home: 0, End: 2 }[e.key];
+        if (to === undefined) return;
+        e.preventDefault();
+        setSize(to);
     });
     window.addEventListener('popstate', () => { if (map) followAddress(); });
 
@@ -1596,16 +1762,23 @@
     }
 
     function measure() {
+        const wasTall = tall(), allD = map ? overview().d : 0;
         W = stage.clientWidth;
         H = stage.clientHeight;
         dpr = Math.min(2, window.devicePixelRatio || 1);
         canvas.width = W * dpr;
         canvas.height = H * dpr;
         focal = Math.min(W, H) * 1.15;
+        low = stacked.matches && H < window.innerHeight * 0.4;
         if (!map) return;
-        Object.assign(flight ? flight.to : cam, overview(), open >= 0 && middle());
+        // What's in the middle stays there, as near as it was; only the other arrangement of the cards starts from its overview
+        const to = flight ? flight.to : cam, all = overview();
+        if (open >= 0 && tall() !== wasTall) Object.assign(to, all);
+        else to.d *= all.d / allD;
+        if (open >= 0) Object.assign(to, middle());
         renderGates();
         fitTrail();
+        if (lastFrame) paint(lastFrame); // a new size empties the canvas, and the next frame is too late for this picture
     }
     measure(); // the distances below need the stage's size, and the observer can come later than the data
     new ResizeObserver(measure).observe(stage);
