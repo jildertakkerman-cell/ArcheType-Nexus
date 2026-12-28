@@ -106,6 +106,7 @@ ArcheType-Nexus/
 │   │   ├── all-cards.js         # The All cards page: search, filters & card panel
 │   │   ├── search-map.js        # The Search map: 3D canvas & the list beside it
 │   │   ├── search-map-gl.js     # Its stars, lines and cards on the graphics chip (WebGL 2)
+│   │   ├── search-map-faces.js  # Its card pictures, made smaller in a worker beside the page
 │   │   ├── search-map-music.js  # The Search map's music, synthesized; on unless the speaker turns it off
 │   │   ├── card-name-search.js  # Card name matching, shared by All cards & the homepage
 │   │   ├── card-text.js         # Splits a card's text into its effects, for the Search map

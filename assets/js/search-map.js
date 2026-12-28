@@ -69,6 +69,7 @@
     // Card frames: Normal, Effect, Ritual, Fusion, Synchro, Xyz, Link, Spell, Trap
     const FRAME_INK = ['#c8a657', '#b4673a', '#5679bd', '#8653a6', '#c9ced6', '#2b2e38', '#2a6aae', '#1d8a78', '#ab4279'];
     const LIGHT_FRAMES = [0, 4];
+    const PLAIN_INK = FRAME_INK.map(ink => (ink === '#2b2e38' ? '#4b5063' : ink)); // an Xyz Monster's black would look like a hole
 
     const OWN = 0, FINDER = 1, FOUND = 2;   // a card's part in a constellation
     const EXTRA = 3;                        // not in it: only shows where it links another archetype
@@ -81,7 +82,8 @@
     const BIGGER = 1.14;                    // the card that's pointed at or picked
     const CLOSE = 75;                       // camera distance at which the cards start to show
     const FACE_W = 200, FACE_H = 292;       // a card image as it's kept for drawing
-    const LOADS = 6;                        // card images loading at a time
+    const LOADS = 12;                       // card images loading at a time
+    const ROOM = 100;                       // so many cards the chip gets room for at least: enough for most archetypes
     const GATES_W = 112;                    // room for the linked archetypes at a side of the map
     const GATE_H = 32;                      // the least height one of them needs
     const TRAIL_MAX = 8;                    // archetypes the trail remembers
@@ -170,62 +172,70 @@
         return glows.get(ink);
     }
 
-    /** A card's face with its corners cut off, in full, half and quarter size. Cutting them off once saves doing it in every frame. */
-    function cut(source) {
-        const at = (from, w, h) => {
-            const c = document.createElement('canvas');
-            c.width = w;
-            c.height = h;
-            const g = c.getContext('2d');
-            g.beginPath();
-            g.roundRect(0, 0, w, h, w * 0.03);
-            g.clip();
-            g.imageSmoothingQuality = 'high';
-            if (from) g.drawImage(from, 0, 0, w, h);
-            else {
-                g.fillStyle = '#0a1020';
-                g.fillRect(0, 0, w, h);
-            }
-            return c;
-        };
-        const full = at(source, FACE_W, FACE_H);
-        const half = at(source && full, FACE_W / 2, FACE_H / 2);
-        return { full, half, quarter: at(source && half, FACE_W / 4, FACE_H / 4) };
-    }
-    const DARK = cut(null).half; // behind a card that's dimmed
+    // ---------- The cards' pictures ----------
 
-    // Per passcode the card as it's drawn: first a plain face with its name, then the real image
-    const faces = new Map();
-    function face(card) {
-        if (!faces.has(card.id)) {
-            const c = document.createElement('canvas');
-            c.width = FACE_W;
-            c.height = FACE_H;
-            const g = c.getContext('2d');
-            g.fillStyle = FRAME_INK[card.kind];
-            g.fillRect(0, 0, FACE_W, FACE_H);
-            g.fillStyle = 'rgba(0, 0, 0, 0.18)';
-            g.fillRect(15, 122, FACE_W - 30, FACE_H - 137);
-            g.fillStyle = LIGHT_FRAMES.includes(card.kind) ? '#161b27' : '#fff';
-            g.font = '700 26px Inter, sans-serif';
-            g.textBaseline = 'top';
-            let line = '', y = 15;
-            for (const word of `${card.name} `.split(/(?<=[ -])/)) {
-                if (line && g.measureText(line + word).width > FACE_W - 28) {
-                    g.fillText(line.trim(), 15, y);
-                    y += 30;
-                    line = '';
-                }
-                line += word;
-            }
-            g.fillText(line.trim(), 15, y);
-            faces.set(card.id, cut(c));
+    const { cut, load } = window.SearchMapFaces;
+    const solid = ink => {
+        const c = document.createElement('canvas');
+        c.width = FACE_W;
+        c.height = FACE_H;
+        const g = c.getContext('2d');
+        g.fillStyle = ink;
+        g.fillRect(0, 0, FACE_W, FACE_H);
+        return [c, g];
+    };
+    const DARK = cut(solid('#0a1020')[0], FACE_W, FACE_H).half; // behind a card that's dimmed
+
+    // Per kind of card what's drawn until its picture is there: its frame, with places for the picture and the text
+    const plains = new Map();
+    function plainCard(kind) {
+        if (!plains.has(kind)) {
+            const [c, g] = solid(PLAIN_INK[kind]);
+            // Muted as a whole, so it lights up when its picture comes; then the picture, the text and the name
+            [[0, 0, FACE_W, FACE_H, 0.45], [25, 54, 150, 150, 0.3], [14, 220, 172, 54, 0.16], [12, 12, 176, 25, 0.1]].forEach(([x, y, w, h, dark]) => {
+                g.fillStyle = `rgba(16, 22, 48, ${dark})`;
+                g.fillRect(x, y, w, h);
+            });
+            plains.set(kind, { id: `plain ${kind}`, face: cut(c, FACE_W, FACE_H) });
         }
-        return faces.get(card.id);
+        return plains.get(kind);
+    }
+    /** For a card without a picture: its name on its colour. */
+    function namedCard(card) {
+        const [c, g] = solid(PLAIN_INK[card.kind]);
+        g.fillStyle = 'rgba(0, 0, 0, 0.18)';
+        g.fillRect(15, 122, FACE_W - 30, FACE_H - 137);
+        g.fillStyle = LIGHT_FRAMES.includes(card.kind) ? '#161b27' : '#fff';
+        g.font = '700 26px Inter, sans-serif';
+        g.textBaseline = 'top';
+        let line = '', y = 15;
+        for (const word of `${card.name} `.split(/(?<=[ -])/)) {
+            if (line && g.measureText(line + word).width > FACE_W - 28) {
+                g.fillText(line.trim(), 15, y);
+                y += 30;
+                line = '';
+            }
+            line += word;
+        }
+        g.fillText(line.trim(), 15, y);
+        return cut(c, FACE_W, FACE_H);
+    }
+
+    const faces = new Map();    // per passcode its picture, in three sizes
+    const missing = new Set();  // the ones that couldn't be loaded
+    let naming = 0;             // names written for this frame; more would take too long
+    /** What the pen needs of a card. */
+    function look(card) {
+        if ((saveData || missing.has(card.id)) && !faces.has(card.id)) {
+            if (naming++ < 2) faces.set(card.id, namedCard(card));
+            else refresh();
+        }
+        return { id: card.id, face: faces.get(card.id) || null, plain: plainCard(card.kind) };
     }
 
     const asked = new Set();
     let queue = [], loading = 0;
+    let arrived = [];           // the ones the chip can have before they're in sight
     /** Fetches the real images of these cards, a few at a time; the ones asked for last go first, unless they can wait. */
     function wantImages(cards, later) {
         if (saveData) return;
@@ -235,21 +245,24 @@
     }
     function nextImage() {
         while (loading < LOADS && queue.length) {
-            const card = queue.shift();
-            if (asked.has(card.id)) continue;
-            asked.add(card.id);
+            const { id, name } = queue.shift();
+            if (asked.has(id)) continue;
+            asked.add(id);
             loading++;
-            const image = new Image();
-            image.crossOrigin = 'anonymous'; // or the graphics chip may not have it
-            const done = () => { loading--; nextImage(); };
-            image.src = `${IMAGE_BASE}/${card.id}.png`;
-            // Unpacked beside the page's own work, so the camera doesn't stop for it
-            image.decode().then(() => {
-                faces.set(card.id, cut(image));
-                drawThumbs(card.id);
+            load(`${IMAGE_BASE}/${id}.png`, FACE_W, FACE_H).then(face => {
+                faces.set(id, face);
+                if (name) arrived.push(id); // not one that's only in the list
+                drawThumbs(id);
+            }).catch(() => { missing.add(id); }).then(() => {
                 refresh();
-            }).catch(() => { /* the plain face stays */ }).then(done);
+                loading--;
+                nextImage();
+            });
         }
+    }
+    /** Sends pictures to the chip while the camera is still on its way, a few per frame. */
+    function sendAhead() {
+        while (arrived.length && pen.keep(arrived[0], faces.get(arrived[0]))) arrived.shift();
     }
 
     // ---------- Drawing ----------
@@ -269,6 +282,8 @@
         // are brighter instead. In groups they look the same, in fewer and bigger strokes; wider ones take longer that way.
         const thin = () => 1 + 0.45 * (dpr - 1);
         const groups = new Map(), GROUP = 250;
+        const since = new Map(), FADE_MS = 280; // when each card's picture was first drawn: it fades in
+        let now = 0, fading = false;
         const draw = ({ style, ink, alpha, path }) => {
             cx.strokeStyle = ink;
             cx.globalAlpha = alpha;
@@ -285,7 +300,10 @@
         return {
             chip: '',
             room() {},
-            start() {},
+            start() {
+                now = performance.now();
+                fading = false;
+            },
             dot(x, y, size, alpha) {
                 cx.fillStyle = '#c9d4ff';
                 cx.globalAlpha = alpha;
@@ -325,13 +343,19 @@
                 }
                 if (!style.faint) draw(group);
             },
-            card(id, { full, half }, x, y, w, h, alpha, bright, edge) {
+            keep: () => true,
+            card({ id, face, plain }, x, y, w, h, alpha, bright, edge) {
                 if (bright < 1) {
                     cx.globalAlpha = alpha;
                     cx.drawImage(DARK, x, y, w, h);
                 }
+                if (face && !since.has(id)) since.set(id, now);
+                const shown = face ? Math.min(1, (now - since.get(id)) / FADE_MS) : 0, size = w * dpr > FACE_W * 0.55 ? 'full' : 'half';
                 cx.globalAlpha = alpha * bright;
-                cx.drawImage(w * dpr > FACE_W * 0.55 ? full : half, x, y, w, h);
+                if (shown < 1) cx.drawImage(plain.face[size], x, y, w, h);
+                if (face && shown < 1) fading = true;
+                cx.globalAlpha *= shown;
+                if (shown) cx.drawImage(face[size], x, y, w, h);
                 if (!edge) return;
                 outline(x, y, w, h, 0);
                 cx.globalAlpha = alpha;
@@ -349,7 +373,7 @@
                 groups.forEach(draw);
                 groups.clear();
             },
-            end: () => false,
+            end: () => fading,
             calls: () => 0
         };
     }
@@ -784,17 +808,24 @@
         whole = false;
         chain = null;
         queue = [];
+        pen.room(ROOM); // before it takes off, as these take a moment
+        PLAIN_INK.forEach((_, kind) => plainCard(kind));
         flyTo({ x, y, z, d: starDistance(), yaw: 0, pitch: 0.06, ...middle() }, hop ? 2600 : 2300, hop);
         tell('place', { name: star.name, attribute: star.attribute });
         renderSide();
         renderGates();
         renderTrail();
-        getJson(`archetypes/${star.slug}.json`).then(data => {
-            if (open !== i || world) return; // moved on in the meantime
+        const movedOn = () => open !== i || !!world;
+        getJson(`archetypes/${star.slug}.json`).then(async data => {
+            if (movedOn()) return;
+            const built = buildWorld(i, data);
+            await new Promise(next => { setTimeout(next); }); // the camera is flying: let it go on before the rest
+            if (movedOn()) return;
             worldData = data;
             const expected = starDistance();
-            world = buildWorld(i, data);
-            pen.room(world.cast.length + Math.max(0, ...(data.groups || []).map(([, cards]) => cards))); // also for a group that's browsed
+            world = built;
+            pen.room(data.cards.length + Math.max(0, ...(data.groups || []).map(([, cards]) => cards))); // also for a group that's browsed
+            arrived = world.cast.map(n => n.card.id).filter(id => faces.has(id));
             // With only loose links there's a side for them after all, so the middle moves
             if (flight) Object.assign(flight.to, { d: starDistance() }, middle());
             else Object.assign(cam, cam.d === expected ? { d: starDistance() } : null, middle());
@@ -1081,7 +1112,9 @@
         cx.setTransform(textRatio(), 0, 0, textRatio(), 0, 0);
         if (written || !pen.chip) cx.clearRect(0, 0, W, H);
         written = false;
+        naming = 0;
         pen.start(W, H, dpr);
+        sendAhead();
         const o = lens();
         const there = !!world && cam.d < CLOSE / 2 && !(flight && now < flight.began + flight.ms * 0.7);
         gateBox.classList.toggle('is-on', there && !(chain && stacked.matches)); // a chain needs their room
@@ -1789,7 +1822,7 @@
         const depth = clamp(1.45 - n.at.away / cam.d * 0.45, 0.55, 1);
         if (bloom > 0.004 && x < W && y < H && x + w > 0 && y + h > 0) {
             const beside = seek && n.part === SEEKER && world.nodes[eye] && world.nodes[eye].part === SEEKER; // the rest of the group stays in sight
-            pen.card(n.card.id, face(n.card), x, y, w, h, bloom, dim ? (beside ? 0.68 * depth : 0.22) : n.out.length || n.into.length || seek ? depth : 0.5, busy && !dim ? (main ? 3 : 1.5) : 0);
+            pen.card(look(n.card), x, y, w, h, bloom, dim ? (beside ? 0.68 * depth : 0.22) : n.out.length || n.into.length || seek ? depth : 0.5, busy && !dim ? (main ? 3 : 1.5) : 0);
         }
         if (flare >= 0 && flare < 0.9) pen.frame(x, y, w, h, flare * 26, bloom * (1 - flare / 0.9));
         if (flare >= 0 && w > 26 && n.id !== chain.from) { // the number of the step
@@ -1884,6 +1917,15 @@
     }
     gateBox.addEventListener('pointermove', e => { if (mouseMoved(e)) lightGate(e.target.closest('[data-near]')); });
     gateBox.addEventListener('pointerleave', () => lightGate(null));
+    // The pictures of a group are fetched once the mouse rests on its name, so they're there sooner after the click
+    let resting = 0;
+    [gateBox, side].forEach(box => box.addEventListener('pointerover', e => {
+        clearTimeout(resting);
+        const button = seek && seek.groups && e.target.closest('[data-group]'), g = button && Number(button.dataset.group);
+        if (button && g !== seek.group) resting = setTimeout(() => {
+            if (seek && seek.groups[g]) wantImages(fits(seek.groups[g]).map(x => seek.cards[x.c].card), true);
+        }, 90);
+    }));
     gateBox.addEventListener('focusin', e => { if (e.target.matches(':focus-visible')) lightGate(e.target.closest('[data-near]')); });
     gateBox.addEventListener('focusout', () => lightGate(null));
     gateBox.addEventListener('scroll', placeGates, { passive: true, capture: true }); // also of a row in it
@@ -2326,7 +2368,6 @@
             })).join('')}</ul>`;
     }
     function seekerHtml({ node: { id, card }, finds }) {
-        face(card); // the plain one is there right away
         return `
                 <li class="sm-seeker"><button type="button" data-seeker="${id}" aria-pressed="false">${thumbHtml(card.id)}<span><b>${esc(card.name)}</b><span><i style="--ink: ${KINDS[finds[0].kind].ink}"></i>${kindsSay(finds)}${card.home ? ` · ${esc(card.home)}` : ''}</span></span></button><div class="sm-seek-more"></div></li>`;
     }
