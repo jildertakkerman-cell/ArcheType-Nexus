@@ -748,7 +748,16 @@
     // ---------- Through the years ----------
 
     // The time slider under the big map. Its last place is "now", the map as it always is; the others are months.
-    const FORMATS = [['GOAT', 2005, 7], ['Edison', 2010, 4]]; // the last month whose cards the format has
+    // Iconic formats: name, the last month whose cards it has (the month before the next big set), and what it was
+    const FORMATS = [
+        ['GOAT', 2005, 7, 'Chaos and control decks with Pot of Greed and Scapegoat, years before Synchro Monsters.'],
+        ['TeleDAD', 2008, 11, 'Emergency Teleport and Dark Armed Dragon in one explosive deck, at the start of the Synchro era.'],
+        ['Edison', 2010, 4, 'The early Synchro era, loved for how many different decks could win.'],
+        ['Tengu Plant', 2011, 9, 'Reborn Tengu and a Plant engine: flexible Synchro decks that play for resources.'],
+        ['Dragon Rulers', 2013, 7, 'Dragon Rulers against Spellbooks, an arms race between two decks.'],
+        ['HAT', 2014, 7, 'Hands, Artifacts and Traptrix: games full of Traps, years before Link Monsters.'],
+        ['TOSS', 2019, 7, 'Thunder Dragon, Orcust, Sky Striker and Salamangreat, four top decks side by side.']
+    ].map(([name, year, month, say]) => ({ name, year, month, say, at: 0 }));
     const SNAP = 3;             // months around a format in which a dragged slider goes to it
     const PLAY_MONTHS = 9;      // months per second
     const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -762,6 +771,7 @@
     };
     const past = () => !!time && time.goal < time.last;
     const monthName = m => (m >= time.last ? 'Now' : `${MONTHS[(time.first + m) % 12]} ${Math.floor((time.first + m) / 12)}`);
+    const formatNow = () => (past() ? FORMATS.find(f => f.at === time.goal) : undefined);
     const arcShow = i => (time ? time.arcShow[i] : 1);
     const aliveStars = () => map.stars.filter(s => s.born <= time.goal).length;
     const aliveArcs = () => time.arcs.filter(m => m <= time.goal).length;
@@ -895,16 +905,24 @@
         time.settled = false;
         slider.value = valueOf(goal);
         slider.style.setProperty('--at', `${slider.value / time.steps * 100}%`);
-        slider.setAttribute('aria-valuetext', monthName(goal));
-        $('sm-when-say').innerHTML = `<b>${monthName(goal)}</b><span>${count(aliveStars(), 'archetype')}</span>`;
+        const format = formatNow(), month = monthName(goal);
+        slider.setAttribute('aria-valuetext', format ? `${format.name}, ${month}` : month);
+        $('sm-when-say').innerHTML = `<b>${format ? format.name : month}</b><span>${format ? `${month.replace(/^(\w{3})\w*/, '$1')}, ` : ''}${count(aliveStars(), 'archetype')}</span>`;
         $('sm-earlier').disabled = Number(slider.value) <= 0;
         $('sm-later').disabled = Number(slider.value) >= time.steps;
-        timeBox.querySelectorAll('[data-month]').forEach(b => b.classList.toggle('is-on', Number(b.dataset.month) === goal));
+        const row = $('sm-formats');
+        row.querySelectorAll('button').forEach(b => {
+            const on = Number(b.dataset.month) === goal;
+            b.classList.toggle('is-on', on);
+            if (on) row.scrollTo({ left: b.offsetLeft - (row.clientWidth - b.offsetWidth) / 2, behavior: still.matches ? 'auto' : 'smooth' });
+        });
     }
     /** The list beside the map says what's there, once the slider stands still. */
     function tellTime() {
         if (open >= 0 || side.contains(document.activeElement)) return;
         side.innerHTML = mapHtml();
+        side.scrollTop = 0;
+        if (stacked.matches && window.scrollY) window.scrollTo(0, 0);
     }
     function stopPlaying() {
         if (!time.playing) return;
@@ -951,10 +969,10 @@
             time = buildTime(data);
             slider.max = time.steps;
             slider.disabled = $('sm-run').disabled = false;
-            const marks = FORMATS.map(([name, year, month]) => [name, year * 12 + month - 1 - time.first]);
-            $('sm-marks').innerHTML = [...marks, ['Now', time.last]].map(([name, m]) =>
-                `<button type="button" data-month="${m}" style="--at: ${(valueOf(m) / time.steps * 100).toFixed(1)}%">${name}</button>`).join('');
-            time.marks = marks.map(mark => mark[1]);
+            FORMATS.forEach(f => { f.at = f.year * 12 + f.month - 1 - time.first; });
+            $('sm-marks').innerHTML = FORMATS.map(f => `<i style="--at: ${(valueOf(f.at) / time.steps * 100).toFixed(1)}%"></i>`).join('');
+            $('sm-formats').innerHTML = [...FORMATS, { name: 'Now', at: time.last }].map(({ name, at }) =>
+                `<button type="button" data-month="${at}">${name}</button>`).join('');
             setTime(time.last);
             if (timeBox.classList.contains('is-on') && open < 0) slider.focus({ preventScroll: true });
         }).catch(err => {
@@ -979,9 +997,9 @@
     ['pointerup', 'pointercancel', 'blur'].forEach(type => slider.addEventListener(type, () => { sliding = false; }));
     slider.addEventListener('input', () => {
         const m = monthAt(Number(slider.value));
-        setTime((sliding && m < time.last && time.marks.find(mark => Math.abs(mark - m) <= SNAP)) || m);
+        setTime((sliding && m < time.last && (FORMATS.find(f => Math.abs(f.at - m) <= SNAP) || {}).at) || m);
     });
-    $('sm-marks').addEventListener('click', e => {
+    $('sm-formats').addEventListener('click', e => {
         const button = e.target.closest('[data-month]');
         if (button) setTime(Number(button.dataset.month));
     });
@@ -1579,8 +1597,10 @@
 
     function mapHtml() {
         const linked = map.stars.map((s, i) => ({ i, n: s.then.near.length })).sort((a, b) => b.n - a.n).slice(0, 6);
+        const format = formatNow();
         const inks = [...new Set(map.stars.map(s => s.attribute))].filter(a => a !== 'DIVINE').sort();
-        return `${title('h1', past() ? `Search map, ${monthName(time.goal)}` : 'Search map')}
+        return `${title('h1', past() ? `${format ? format.name : 'Search map'}, ${monthName(time.goal)}` : 'Search map')}
+            ${format ? `<p>${format.say}</p>` : ''}
             ${past() ? `<p>The map with the cards released in the TCG by ${monthName(time.goal)}: <b>${count(aliveStars(), 'archetype')}</b> and <b>${count(aliveArcs(), 'link')}</b> between them. It reads today’s card texts and leaves banlists out, so it can differ a little from how the cards worked then.</p>` : ''}
             <p>Every star is an archetype. A line means a card of one can find a card of the other in the Deck. Open a star to see its cards, or search for an archetype or card at the top.</p>
             <p class="sm-note sm-touch">Drag to move the map, pinch or double-tap to zoom. Tap a star to see its name and links, then open it.</p>
