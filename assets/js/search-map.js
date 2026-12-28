@@ -155,7 +155,7 @@
         return glows.get(ink);
     }
 
-    /** A card's face with its corners cut off, in full and in half size. Cutting them off once saves doing it in every frame. */
+    /** A card's face with its corners cut off, in full, half and quarter size. Cutting them off once saves doing it in every frame. */
     function cut(source) {
         const at = (from, w, h) => {
             const c = document.createElement('canvas');
@@ -174,7 +174,8 @@
             return c;
         };
         const full = at(source, FACE_W, FACE_H);
-        return { full, half: at(source && full, FACE_W / 2, FACE_H / 2) };
+        const half = at(source && full, FACE_W / 2, FACE_H / 2);
+        return { full, half, quarter: at(source && half, FACE_W / 4, FACE_H / 4) };
     }
     const DARK = cut(null).half; // behind a card that's dimmed
 
@@ -224,6 +225,7 @@
             asked.add(card.id);
             loading++;
             const image = new Image();
+            image.crossOrigin = 'anonymous'; // or the graphics chip may not have it
             const done = () => { loading--; nextImage(); };
             image.src = `${IMAGE_BASE}/${card.id}.png`;
             // Unpacked beside the page's own work, so the camera doesn't stop for it
@@ -233,6 +235,123 @@
             }).catch(() => { /* the plain face stays */ }).then(done);
         }
     }
+
+    // ---------- Drawing ----------
+
+    // Lines: how wide, dashed or not, and faint for the many that are drawn at once
+    const ARC = { width: 1, dashed: false, faint: true }, NEW_ARC = { width: 1, dashed: false }, HOT_ARC = { width: 1.6, dashed: false };
+    const LINK = [{ width: 1.2, dashed: false, faint: true }, { width: 1.2, dashed: true, faint: true }];
+    const STRONG_LINK = [{ width: 2.4, dashed: false }, { width: 2.4, dashed: true }];
+    const GATE_LINE = { width: 1.2, dashed: false }, STRONG_GATE_LINE = { width: 2, dashed: false };
+
+    /** Nothing of what's between these points can be in the picture. */
+    const outside = (...at) => at.every(p => p.x < 0) || at.every(p => p.y < 0) || at.every(p => p.x > W) || at.every(p => p.y > H);
+
+    /** Draws on the ordinary canvas, for browsers without fast WebGL 2. The calls are described in search-map-gl.js. */
+    function plainPen() {
+        // A line of one pixel of the screen takes a fraction of the time of a wider one, so on a sharp screen faint lines
+        // are brighter instead. In groups they look the same, in fewer and bigger strokes; wider ones take longer that way.
+        const thin = () => 1 + 0.45 * (dpr - 1);
+        const groups = new Map(), GROUP = 250;
+        const draw = ({ style, ink, alpha, path }) => {
+            cx.strokeStyle = ink;
+            cx.globalAlpha = alpha;
+            cx.lineWidth = style.faint ? 1 / dpr : style.width;
+            if (style.dashed) cx.setLineDash([6, 6]);
+            cx.stroke(path);
+            if (style.dashed) cx.setLineDash([]);
+        };
+        const outline = (x, y, w, h, by) => {
+            cx.beginPath();
+            cx.roundRect(x - by, y - by, w + 2 * by, h + 2 * by, w * 0.03 + by);
+            cx.strokeStyle = '#fff';
+        };
+        return {
+            chip: '',
+            room() {},
+            start() {},
+            dot(x, y, size, alpha) {
+                cx.fillStyle = '#c9d4ff';
+                cx.globalAlpha = alpha;
+                cx.fillRect(x, y, size, size);
+            },
+            glow(ink, x, y, r, alpha) {
+                cx.globalAlpha = alpha;
+                cx.drawImage(glow(ink), x - r, y - r, r * 2, r * 2);
+            },
+            ring(ink, x, y, r, alpha) {
+                cx.globalAlpha = alpha;
+                cx.strokeStyle = ink;
+                cx.lineWidth = 1.5;
+                cx.beginPath();
+                cx.arc(x, y, r, 0, 7);
+                cx.stroke();
+            },
+            line(style, ink, alpha, a, c, b, grown = 1) {
+                let group = { style, ink, alpha, path: new Path2D(), lines: 0 };
+                if (style.faint) {
+                    group.alpha = alpha * thin();
+                    const key = `${ink} ${Math.round(group.alpha * 100)} ${style.dashed}`, had = groups.get(key);
+                    if (had && had.lines < GROUP) group = had;
+                    else {
+                        if (had) draw(had);
+                        groups.set(key, group);
+                    }
+                    group.lines++;
+                }
+                const { path } = group;
+                path.moveTo(a.x, a.y);
+                if (!c) path.lineTo(b.x, b.y);
+                else if (grown === 1) path.quadraticCurveTo(c.x, c.y, b.x, b.y);
+                else {
+                    const end = onCurve(a, c, b, grown);
+                    path.quadraticCurveTo(a.x + (c.x - a.x) * grown, a.y + (c.y - a.y) * grown, end.x, end.y);
+                }
+                if (!style.faint) draw(group);
+            },
+            card(id, { full, half }, x, y, w, h, alpha, bright, edge) {
+                if (bright < 1) {
+                    cx.globalAlpha = alpha;
+                    cx.drawImage(DARK, x, y, w, h);
+                }
+                cx.globalAlpha = alpha * bright;
+                cx.drawImage(w * dpr > FACE_W * 0.55 ? full : half, x, y, w, h);
+                if (!edge) return;
+                outline(x, y, w, h, 0);
+                cx.globalAlpha = alpha;
+                cx.lineWidth = edge;
+                cx.stroke();
+            },
+            frame(x, y, w, h, by, alpha) {
+                outline(x, y, w, h, by);
+                cx.globalAlpha = alpha;
+                cx.lineWidth = 2;
+                cx.stroke();
+            },
+            /** Faint lines wait until here, so what follows comes on top. */
+            flush() {
+                groups.forEach(draw);
+                groups.clear();
+            },
+            end: () => false,
+            calls: () => 0
+        };
+    }
+
+    // The graphics chip draws on a canvas of its own, under the ordinary one, which then only has the names
+    const chipCanvas = document.createElement('canvas');
+    let pen = null, written = true; // written: there's something on the ordinary canvas
+    try { pen = window.SearchMapGL(chipCanvas, FACE_W, FACE_H); } catch (err) { console.warn('Search map:', err); }
+    if (pen) {
+        chipCanvas.className = 'sm-chip';
+        chipCanvas.setAttribute('aria-hidden', 'true');
+        canvas.before(chipCanvas);
+        chipCanvas.addEventListener('webglcontextlost', () => { // the chip was needed elsewhere, or its driver restarted
+            chipCanvas.remove();
+            pen = plainPen();
+            if (map) wake();
+        });
+    } else pen = plainPen();
 
     // ---------- Looking ----------
 
@@ -356,7 +475,7 @@
             });
         });
         const notes = new Map((data.notes || []).filter(([from]) => place.has(from)).map(([from, say, note]) => [`${place.get(from)} ${say}`, note]));
-        return { star, nodes, cast, links, core, near, says: data.says, notes };
+        return { star, nodes, cast, links, lines: links.filter(l => !l.aside).length, core, near, says: data.says, notes };
     }
 
     /** Places the archetype's own cards: those that find others drift to one side, what they find to the other. */
@@ -618,6 +737,7 @@
             if (open !== i || world) return; // moved on in the meantime
             worldData = data;
             world = buildWorld(i, data);
+            pen.room(world.cast.length);
             wake();
             const best = [...world.cast].sort((a, b) => b.out.length + b.into.length - a.out.length - a.into.length).map(n => n.card);
             wantImages(best);
@@ -769,21 +889,34 @@
     }
     const busyAt = now => !!(flight || aim || zooming || hands.size || now - used < BUSY_MS || (time && (time.playing || !time.settled)) || (chain && now - chain.began < (chain.steps + 1) * STEP_MS));
 
-    // A computer that can't keep up gets fewer pixels: the next of these shares of the screen's own. The big map and an
-    // opened archetype each have their level, as one can be much heavier than the other.
-    const SHARES = [1, 0.75, 0.6];
+    // A computer that can't keep up gets fewer pixels: the next of these shares of the screen's own, but not less than
+    // "least" per pixel of the page. The last level also leaves out part of the faint lines and of the stars behind an
+    // archetype. The big map and an opened archetype each have their level, as one can be much heavier than the other.
+    const STEPS = [{ share: 1, least: 1 }, { share: 0.75, least: 1 }, { share: 0.6, least: 1 }, { share: 0.5, least: 0.75, lean: true }];
     const SLOW_MS = 22, WATCHED = 30;       // too slow when half of this many pictures take longer than that
     const VERY_SLOW_MS = 40, SOON = 10;     // then this many are enough, and it's two levels at once
     const MOST_TRIES = 2;                   // so often it goes up again and turns out to be too slow after all
     const levels = [0, 1].map(() => ({ at: 0, slow: 0, fast: 0, tries: 0, up: -1e9, off: false, gaps: [] }));
-    let sharp = 1, lastTick = 0, drew = false;
-    const ratioAt = level => Math.max(Math.min(1, sharp), sharp * SHARES[level]);
+    let sharp = 1, lastTick = 0, drew = false, lean = false;
+    const ratioAt = level => Math.max(Math.min(STEPS[level].least, sharp), sharp * STEPS[level].share);
+    /** The levels that differ on this screen. */
+    const ladder = () => STEPS.map((_, i) => i).filter(i => !i || ratioAt(i) < ratioAt(i - 1));
     function setRatio(ratio) {
-        const w = Math.round(W * ratio), h = Math.round(H * ratio);
         dpr = ratio;
-        if (canvas.width === w && canvas.height === h) return;
-        canvas.width = w;
-        canvas.height = h;
+        const fit = (c, by) => {
+            const w = Math.round(W * by), h = Math.round(H * by);
+            if (c.width === w && c.height === h) return;
+            c.width = w;
+            c.height = h;
+            written = true;
+        };
+        fit(canvas, textRatio());
+        if (pen.chip) fit(chipCanvas, ratio);
+    }
+    const textRatio = () => (pen.chip ? sharp : dpr); // names alone are quickly drawn, so they stay sharp
+    function setLevel(level) {
+        lean = !!STEPS[level].lean;
+        setRatio(ratioAt(level));
     }
     /**
      * Takes the time a picture took. Too long: a level down. If even the lowest one doesn't help, something else holds
@@ -799,29 +932,52 @@
         if (gaps.length < WATCHED && ms < VERY_SLOW_MS) return;
         level.gaps = [];
         level.fast = ms < SLOW_MS * 0.8 ? level.fast + 1 : 0;
-        const lowest = SHARES.findIndex((_, i) => i === SHARES.length - 1 || ratioAt(i + 1) === ratioAt(i));
+        const steps = ladder(), step = steps.indexOf(level.at), last = steps.length - 1;
         if (ms > SLOW_MS) {
             if (!level.at) level.slow = ms;
-            if (level.at < lowest) {
+            if (step < last) {
                 if (now - level.up < 10000) level.tries++;
-                level.at = ms > VERY_SLOW_MS ? lowest : level.at + 1;
+                level.at = steps[Math.min(last, step + (ms > VERY_SLOW_MS ? 2 : 1))];
             } else if (level.at && ms > level.slow * 0.9) {
                 level.at = 0;
                 level.off = true;
             }
         } else if (level.at && level.fast > 5 && level.tries < MOST_TRIES) {
-            level.at--;
+            level.at = steps[step - 1];
             level.up = now;
             level.fast = 0;
         }
     }
 
+    /** With ?speed in the address: how fast it goes and what draws it. Nothing of it leaves the page. */
+    const meter = new URLSearchParams(location.search).has('speed') ? document.createElement('pre') : null;
+    const measured = { since: 0, pictures: 0, ms: 0 };
+    if (meter) {
+        meter.className = 'sm-meter';
+        stage.append(meter);
+    }
+    function tellSpeed(now, ms) {
+        const m = measured;
+        m.pictures++;
+        m.ms += ms;
+        if (now - m.since < 500) return;
+        const level = levels[open < 0 ? 0 : 1];
+        meter.textContent = [
+            `${Math.round(m.pictures * 1000 / (now - m.since))} pictures a second${busyAt(now) ? '' : ' (30 is meant while it drifts)'}`,
+            `${(m.ms / m.pictures).toFixed(1)} ms of work for each`,
+            `drawn by: ${pen.chip || 'the processor (no graphics chip)'}`,
+            `${Math.round(W * dpr)} × ${Math.round(H * dpr)} pixels, ${dpr.toFixed(2)} of ${(window.devicePixelRatio || 1).toFixed(2)}, level ${level.at}${level.off ? ' (fixed)' : ''}`,
+            world ? `${world.cast.length} cards, ${world.lines} lines` : `${map.stars.length} stars, ${map.arcs.length} lines`
+        ].join('\n');
+        Object.assign(m, { since: now, pictures: 0, ms: 0 });
+    }
+
     function frame(now) {
         const busy = busyAt(now), resting = !busy && now - used > (still.matches ? BUSY_MS : document.hasFocus() ? REST_MS : AWAY_MS);
         if (resting && !drift) {
-            ticking = drew = false;
+            ticking = drew = lean = false;
             setRatio(sharp);
-            paint(now, 0);
+            if (paint(now, 0)) refresh(); // there are card pictures left to send to the chip
             return;
         }
         requestAnimationFrame(frame);
@@ -832,7 +988,8 @@
         const seconds = Math.min(0.05, (now - lastFrame) / 1000);
         lastFrame = now;
         drift = still.matches ? 0 : clamp(drift + (resting ? -seconds / 2 : seconds), 0, 1);
-        setRatio(ratioAt(levels[open < 0 ? 0 : 1].at));
+        setLevel(levels[open < 0 ? 0 : 1].at);
+        const began = meter ? performance.now() : 0;
         if (flight) moveCamera(now);
         else if (aim) fly(seconds);
         if (zooming) zoomOn(seconds);
@@ -846,11 +1003,15 @@
             } else sway += (Math.sin(now / 4200) * (inRows() ? 0.05 : 0.2) - sway) * (1 - Math.exp(-1.2 * drift * seconds));
         }
         paint(now, seconds);
+        if (meter) tellSpeed(now, performance.now() - began);
     }
 
+    /** True when it isn't all there yet. */
     function paint(now, seconds) {
-        cx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        cx.clearRect(0, 0, W, H);
+        cx.setTransform(textRatio(), 0, 0, textRatio(), 0, 0);
+        if (written || !pen.chip) cx.clearRect(0, 0, W, H);
+        written = false;
+        pen.start(W, H, dpr);
         const o = lens();
         const there = !!world && cam.d < CLOSE / 2 && !(flight && now < flight.began + flight.ms * 0.7);
         gateBox.classList.toggle('is-on', there && !(chain && stacked.matches)); // a chain needs their room
@@ -858,6 +1019,7 @@
         drawMap(o, now);
         if (world && cam.d < CLOSE) drawCards(o, now);
         cx.globalAlpha = 1;
+        return pen.end();
     }
 
     /**
@@ -1051,14 +1213,11 @@
     }
 
     /** Lines that come are bright and then become like the others; those that go fade. */
-    function drawNewArcs(line, fade) {
+    function drawNewArcs(fade) {
         map.arcs.forEach(([from, to], i) => {
             const show = time.arcShow[i], a = map.stars[from].seen, b = map.stars[to].seen;
             if (show <= 0 || show >= 1 || !a || !b) return;
-            cx.globalAlpha = fade * (time.arcs[i] <= time.at ? 0.2 + 0.7 * Math.sin(Math.PI * Math.min(1, show * 1.1)) : 0.2 * show);
-            cx.beginPath();
-            line(a, b);
-            cx.stroke();
+            pen.line(NEW_ARC, '#7f92e8', fade * (time.arcs[i] <= time.at ? 0.2 + 0.7 * Math.sin(Math.PI * Math.min(1, show * 1.1)) : 0.2 * show), a, null, b);
         });
     }
 
@@ -1265,58 +1424,22 @@
         }
     }
 
-    /** A line of one pixel of the screen takes a fraction of the time of a wider one, so on a sharp screen it's brighter instead. */
-    const thin = () => 1 + 0.45 * (dpr - 1);
-    // Such thin lines are drawn in groups that look the same: fewer, bigger strokes. Wider ones take longer that way.
-    const groups = new Map();
-    const GROUP = 250;
-    function thinLine(ink, alpha, dashed) {
-        const key = `${ink} ${Math.round(alpha * 100)} ${dashed}`;
-        let g = groups.get(key);
-        if (g && g.lines === GROUP) {
-            strokeGroup(g);
-            g = null;
-        }
-        if (!g) groups.set(key, g = { ink, alpha, dashed, lines: 0, path: new Path2D() });
-        g.lines++;
-        return g.path;
-    }
-    function strokeGroup({ ink, alpha, dashed, path }) {
-        cx.strokeStyle = ink;
-        cx.globalAlpha = alpha;
-        cx.lineWidth = 1 / dpr;
-        if (dashed) cx.setLineDash([6, 6]);
-        cx.stroke(path);
-        if (dashed) cx.setLineDash([]);
-    }
-    function strokeGroups() {
-        groups.forEach(strokeGroup);
-        groups.clear();
-    }
-    /** Nothing of what's between these points can be in the picture. */
-    const outside = (...at) => at.every(p => p.x < 0) || at.every(p => p.y < 0) || at.every(p => p.x > W) || at.every(p => p.y > H);
-
     function drawMap(o, now) {
         const fade = open >= 0 ? clamp((cam.d - 4) / 90, 0, 1) : 1; // how much of the map still shows
         const behind = open >= 0 && fade < 0.5;                      // it's the background of a constellation
-        cx.fillStyle = '#c9d4ff';
         for (const [x, y, z, alpha, size] of dust) {
             const depth = z * o.cy - x * o.sy;
             const away = y * o.sp + depth * o.cp;
             if (away < 0.12) continue;
-            cx.globalAlpha = alpha;
-            cx.fillRect(o.mx + (x * o.cy + z * o.sy) * focal / away, o.my + (y * o.cp - depth * o.sp) * focal / away, size, size);
+            const px = o.mx + (x * o.cy + z * o.sy) * focal / away, py = o.my + (y * o.cp - depth * o.sp) * focal / away;
+            if (px > -2 && py > -2 && px < W && py < H) pen.dot(px, py, size, alpha);
         }
 
         const stars = map.stars;
         stars.forEach(s => { s.seen = project(s.at[0], s.at[1], s.at[2], o); });
         const hot = open >= 0 ? open : hoverStar >= 0 ? hoverStar : peek;
-        const line = (a, b) => {
-            cx.moveTo(a.x, a.y);
-            cx.lineTo(b.x, b.y);
-        };
         if (fade > 0.02) {
-            const alpha = (open < 0 && hot >= 0 ? 0.07 : 0.2) * thin() * fade;
+            const alpha = (open < 0 && hot >= 0 ? 0.07 : 0.2) * fade;
             map.arcs.forEach(([from, to], i) => {
                 if (arcShow(i) < 1) return;
                 let a = stars[from].seen, b = stars[to].seen;
@@ -1324,13 +1447,10 @@
                     if (!b && a) b = cutOff(stars[from].at, stars[to].at, o);
                     else if (!a && b) a = cutOff(stars[to].at, stars[from].at, o);
                 } else if (a && b && Math.hypot(a.x - b.x, a.y - b.y) >= 2400) return;
-                if (!a || !b || outside(a, b)) return;
-                const path = thinLine('#7f92e8', alpha, false);
-                path.moveTo(a.x, a.y);
-                path.lineTo(b.x, b.y);
+                if (a && b && !outside(a, b)) pen.line(ARC, '#7f92e8', alpha, a, null, b);
             });
-            strokeGroups(); // leaves the colour and width for the new ones
-            if (time) drawNewArcs(line, fade);
+            pen.flush();
+            if (time) drawNewArcs(fade);
             // Now and then a spark, from the card that searches to what it finds
             if (!still.matches) {
                 map.arcs.forEach(([from, to], i) => {
@@ -1342,14 +1462,8 @@
             }
         }
         if (hot >= 0 && stars[hot].seen && !behind) {
-            cx.globalAlpha = open >= 0 ? 0.16 : 0.85;
-            cx.lineWidth = open >= 0 ? 1 : 1.6;
-            cx.strokeStyle = open >= 0 ? '#7f92e8' : '#c3cdff';
             stars[hot].then.near.forEach(i => {
-                if (!stars[i].seen) return;
-                cx.beginPath();
-                line(stars[hot].seen, stars[i].seen);
-                cx.stroke();
+                if (stars[i].seen) pen.line(open >= 0 ? NEW_ARC : HOT_ARC, open >= 0 ? '#7f92e8' : '#c3cdff', open >= 0 ? 0.16 : 0.85, stars[hot].seen, null, stars[i].seen);
             });
         }
         stars.forEach((s, i) => {
@@ -1359,17 +1473,11 @@
             const size = s.size * p.scale, big = i !== open && size > 30;
             const r = (big ? 30 * (size / 30) ** (0.4 * fade) : clamp(size, behind ? 3 : 4, 90)) * (open < 0 && i === hot ? 1.5 : 1);
             const passing = i === open ? 1 : clamp((p.away - 8) / 50, 0, 1);
-            if (p.x < -r || p.y < -r || p.x > W + r || p.y > H + r) return;
+            if (p.x < -r || p.y < -r || p.x > W + r || p.y > H + r || (lean && behind && i % 3)) return;
             const dim = hot >= 0 && i !== hot && !stars[hot].then.near.includes(i);
-            cx.globalAlpha = passing * s.show * (i === open ? clamp((cam.d - 22) / 40, 0, 1) : behind ? 0.35 : dim ? 0.3 : 1);
-            cx.drawImage(glow(s.ink), p.x - r, p.y - r, r * 2, r * 2);
+            pen.glow(s.ink, p.x, p.y, r, passing * s.show * (i === open ? clamp((cam.d - 22) / 40, 0, 1) : behind ? 0.35 : dim ? 0.3 : 1));
             if (s.show < 1 && s.born <= (time ? time.at : 0) && !still.matches) { // a new one arrives with a ring
-                cx.globalAlpha = (1 - s.show) * passing * fade;
-                cx.strokeStyle = s.ink;
-                cx.lineWidth = 1.5;
-                cx.beginPath();
-                cx.arc(p.x, p.y, r + s.show * 22, 0, 7);
-                cx.stroke();
+                pen.ring(s.ink, p.x, p.y, r + s.show * 22, (1 - s.show) * passing * fade);
             }
         });
         if (!behind) drawStarNames(hot);
@@ -1383,8 +1491,7 @@
     }
 
     function spark(x, y, r, ink, alpha) {
-        cx.globalAlpha = alpha * drift; // they're gone when it comes to rest
-        cx.drawImage(glow(ink), x - r, y - r, r * 2, r * 2);
+        if (alpha * drift > 0.01) pen.glow(ink, x, y, r, alpha * drift); // they're gone when it comes to rest
     }
 
     /** White text with a dark edge, when it doesn't touch a name that's already there. */
@@ -1397,6 +1504,7 @@
         cx.strokeText(name, x, y);
         cx.fillStyle = '#eef2fb';
         cx.fillText(name, x, y);
+        written = true;
         return true;
     }
     function nameFont() {
@@ -1428,7 +1536,7 @@
     }
 
     function drawCards(o, now) {
-        const { nodes, links } = world;
+        const { nodes, links, lines } = world;
         const bloom = clamp((CLOSE - cam.d) / 55, 0, 1); // the cards unfold while the camera comes close
         const wide = stretch(), rows = inRows();
         const ms = clamp(now - drawn, 0, 60);
@@ -1456,11 +1564,14 @@
             nodes[eye].into.forEach(l => { if (shown[l.kind]) lit.add(l.from); });
         }
 
-        gates.forEach(g => drawGate(g, now, near, eye, busy, gateFade));
-        const sparks = [], apart = Math.max(6, links.length / SPARKS);
-        links.forEach(l => drawLink(l, now, age, near, eye, busy, bloom, links.length > 180 ? 0.2 : 0.38, sparks, apart));
-        strokeGroups();
-        sparks.forEach(draw => draw());
+        // The strong lines come over the faint ones, and the sparks over all of them
+        const strong = [], sparks = [], apart = Math.max(6, lines / SPARKS);
+        const each = lean ? Math.ceil(lines / LEAN_LINKS) : 1, crowded = lines > 180, normal = (crowded ? 0.2 : 0.38) * Math.sqrt(each);
+        gates.forEach(g => drawGate(g, now, near, eye, busy, gateFade, sparks));
+        links.forEach((l, i) => drawLink(l, now, age, near, eye, busy, bloom, i % each ? 0 : normal, crowded, strong, sparks, apart));
+        pen.flush();
+        strong.forEach(line => pen.line(...line));
+        sparks.forEach(at => spark(...at));
         nodes.filter(n => n.at).sort((a, b) => b.at.away - a.at.away)
             .forEach(n => drawCard(n, age, eye, busy, lit.has(n.id), bloom * n.clear));
 
@@ -1519,7 +1630,7 @@
     }
 
     /** The line between a linked archetype and the cards that link it. */
-    function drawGate({ near, button, x, y }, now, only, eye, busy, fade) {
+    function drawGate({ near, button, x, y }, now, only, eye, busy, fade, sparks) {
         const strong = only ? near === only : !chain && eye >= 0 && (near.from.includes(eye) || near.to.includes(eye));
         button.classList.toggle('is-dim', busy && !strong);
         button.classList.toggle('is-on', stacked.matches && near.id === nearOpen);
@@ -1532,27 +1643,22 @@
             ends = (seen(near.theirs).length ? seen(near.theirs) : seen([...near.from, ...near.to])).slice(0, strong ? 8 : 1);
         }
         const { ink } = map.stars[near.star];
-        cx.strokeStyle = ink;
-        cx.lineWidth = strong ? 2 : 1.2;
         ends.forEach((i, n) => {
             const { at, clear } = nodes[i];
             if (!at) return;
             const c = gateStrip() ? { x, y: y + (at.y - y) * 0.6 } : { x: x + (at.x - x) * 0.6, y };
-            cx.globalAlpha = fade * clear * (strong ? 0.85 : busy ? 0.05 : 0.35);
-            cx.beginPath();
-            cx.moveTo(x, y);
-            cx.quadraticCurveTo(c.x, c.y, at.x, at.y);
-            cx.stroke();
+            pen.line(strong ? STRONG_GATE_LINE : GATE_LINE, ink, fade * clear * (strong ? 0.85 : busy ? 0.05 : 0.35), { x, y }, c, at);
             if (!strong || still.matches) return;
             const t = (now / 1500 + n * 0.618) % 1;
             const p = onCurve({ x, y }, c, at, near.outward ? 1 - t : t);
-            spark(p.x, p.y, 9, ink, fade * clear * Math.sin(Math.PI * t));
+            sparks.push([p.x, p.y, 9, ink, fade * clear * Math.sin(Math.PI * t)]);
         });
     }
 
     const SPARKS = 80;          // about so many run at once when nothing's pointed at
-    /** Faint lines go to the groups; the few strong ones, and all sparks, are drawn after those. */
-    function drawLink(l, now, age, near, eye, busy, bloom, normal, later, apart) {
+    const LEAN_LINKS = 300;     // and so many faint lines are left on the slowest computers
+    /** Draws a faint line; a strong one and the spark are kept for later. normal: 0 for a line that's only drawn when it's strong. */
+    function drawLink(l, now, age, near, eye, busy, bloom, normal, crowded, later, sparks, apart) {
         const from = world.nodes[l.from], to = world.nodes[l.to];
         const a = from.at, b = to.at;
         if (!a || !b || !shown[l.kind]) return;
@@ -1572,25 +1678,9 @@
         } else if (near) strong = near.from.includes(l.from) && near.to.includes(l.to);
         else if (eye >= 0) strong = l.from === eye || l.to === eye;
         const { ink } = KINDS[l.kind];
-        const curve = path => {
-            path.moveTo(a.x, a.y);
-            if (grown === 1) path.quadraticCurveTo(c.x, c.y, b.x, b.y);
-            else {
-                const end = onCurve(a, c, b, grown);
-                path.quadraticCurveTo(a.x + (c.x - a.x) * grown, a.y + (c.y - a.y) * grown, end.x, end.y);
-            }
-        };
-        if (!strong) curve(thinLine(ink, bloom * (busy ? 0.05 : foreign ? 0.3 : normal) * thin(), foreign));
-        else later.push(() => {
-            cx.strokeStyle = ink;
-            cx.globalAlpha = bloom * 0.95;
-            cx.lineWidth = 2.4;
-            if (foreign) cx.setLineDash([6, 6]);
-            cx.beginPath();
-            curve(cx);
-            cx.stroke();
-            cx.setLineDash([]);
-        });
+        if (strong) later.push([STRONG_LINK[foreign ? 1 : 0], ink, bloom * 0.95, a, c, b, grown]);
+        else if (normal) pen.line(LINK[foreign && !crowded ? 1 : 0], ink, bloom * (busy ? 0.05 : !foreign ? normal : crowded ? 0.17 : 0.3), a, c, b); // hundreds of dashed lines flicker when they move
+        else return;
         if (still.matches) return;
 
         // The spark runs from the card that searches to the card it finds
@@ -1600,7 +1690,7 @@
         else if (!busy) t = (now / (1500 * apart) + l.phase) % 1 * apart;
         if (t < 0 || t > 1) return;
         const p = onCurve(a, c, b, t);
-        later.push(() => spark(p.x, p.y, strong ? 11 : 8, ink, bloom * (grown < 1 ? 1 : Math.sin(Math.PI * t))));
+        sparks.push([p.x, p.y, strong ? 11 : 8, ink, bloom * (grown < 1 ? 1 : Math.sin(Math.PI * t))]);
     }
 
     function drawCard(n, age, eye, busy, isLit, bloom) {
@@ -1609,35 +1699,14 @@
         let w = n.wide * n.at.scale;
         if (n.id === eye) w *= 1.14;
         if (flare >= 0 && flare < 0.5) w *= 1 + Math.sin(flare * 2 * Math.PI) * 0.12;
-        const h = w * FACE_H / FACE_W, x = n.at.x - w / 2, y = n.at.y - h / 2, r = w * 0.03;
+        const h = w * FACE_H / FACE_W, x = n.at.x - w / 2, y = n.at.y - h / 2;
         n.box = { x, y, w, h };
         const dim = busy && !isLit;
         const depth = clamp(1.45 - n.at.away / cam.d * 0.45, 0.55, 1);
-        const outline = by => {
-            cx.beginPath();
-            cx.roundRect(x - by, y - by, w + 2 * by, h + 2 * by, r + by);
-        };
-
-        const bright = dim ? 0.22 : n.out.length || n.into.length ? depth : 0.5, { full, half } = face(n.card);
-        if (bright < 1) {
-            cx.globalAlpha = bloom;
-            cx.drawImage(DARK, x, y, w, h);
+        if (bloom > 0.004 && x < W && y < H && x + w > 0 && y + h > 0) {
+            pen.card(n.card.id, face(n.card), x, y, w, h, bloom, dim ? 0.22 : n.out.length || n.into.length ? depth : 0.5, busy && !dim ? (main ? 3 : 1.5) : 0);
         }
-        cx.globalAlpha = bloom * bright;
-        cx.drawImage(w * dpr > FACE_W * 0.55 ? full : half, x, y, w, h);
-        cx.strokeStyle = '#fff';
-        if (busy && !dim) {
-            outline(0);
-            cx.globalAlpha = bloom;
-            cx.lineWidth = main ? 3 : 1.5;
-            cx.stroke();
-        }
-        if (flare >= 0 && flare < 0.9) {
-            cx.globalAlpha = bloom * (1 - flare / 0.9);
-            cx.lineWidth = 2;
-            outline(flare * 26);
-            cx.stroke();
-        }
+        if (flare >= 0 && flare < 0.9) pen.frame(x, y, w, h, flare * 26, bloom * (1 - flare / 0.9));
         if (flare >= 0 && w > 26 && n.id !== chain.from) { // the number of the step
             const q = Math.min(13, w * 0.22);
             cx.globalAlpha = 1;
@@ -1650,6 +1719,7 @@
             cx.textAlign = 'center';
             cx.textBaseline = 'middle';
             cx.fillText(chain.step.get(n.id), x + 2, y + 3);
+            written = true;
         }
     }
 
@@ -2493,7 +2563,8 @@
         W = stage.clientWidth;
         H = stage.clientHeight;
         sharp = Math.min(2, window.devicePixelRatio || 1);
-        setRatio(ticking ? ratioAt(levels[open < 0 ? 0 : 1].at) : sharp);
+        if (ticking) setLevel(levels[open < 0 ? 0 : 1].at);
+        else setRatio(sharp);
         focal = Math.min(W, H) * 1.15;
         low = stacked.matches && (H < window.innerHeight * 0.4 || H < 260);
         if (!map) return;
