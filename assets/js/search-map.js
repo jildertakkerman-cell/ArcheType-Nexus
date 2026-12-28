@@ -2588,7 +2588,6 @@
         const button = e.target.closest('button');
         if (button && route) turnWay(Number(button.dataset.way));
     });
-    $('sm-route-open').addEventListener('click', () => { if (map) goToRoute(0, 0, true); });
 
     // Where it all stands
 
@@ -2816,8 +2815,9 @@
 
     /** The buttons that have to do with routes; also those on a card's own page. */
     function routeClick(button) {
-        const { routeTo, routeFrom, routeAgain, clear, take, far, example } = button.dataset;
-        if (routeTo !== undefined) goToRoute(0, Number(routeTo));
+        const { routeOpen, routeTo, routeFrom, routeAgain, clear, take, far, example } = button.dataset;
+        if (routeOpen !== undefined) goToRoute(0, 0, true);
+        else if (routeTo !== undefined) goToRoute(0, Number(routeTo));
         else if (routeFrom !== undefined) goToRoute(Number(routeFrom), 0);
         else if (routeAgain !== undefined) showRoute(route.from, route.to, route.example);
         else if (clear !== undefined) goToRoute(clear === 'from' ? 0 : route.from, clear === 'to' ? 0 : route.to);
@@ -2951,6 +2951,7 @@
         return `<button type="button" data-card="${i}"${n.part === OWN ? '' : ' class="is-out"'}>${esc(n.card.name)}</button>`;
     };
     const cardButtons = list => `<div class="sm-names">${list.map(cardButton).join('')}</div>`;
+    const ROUTE_ICON = '<svg class="cb-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5.5" cy="18.5" r="2.5"></circle><circle cx="18.5" cy="5.5" r="2.5"></circle><path d="M8 18.5h6a3.25 3.25 0 0 0 0-6.5h-4a3.25 3.25 0 0 1 0-6.5h6"></path></svg>';
     const starButton = i => `<button type="button" class="sm-pill" data-star="${i}">${esc(map.stars[i].name)}</button>`;
     const title = (tag, text) => `<${tag} class="sm-title" id="sm-title" tabindex="-1">${esc(text)}</${tag}>`;
 
@@ -2982,7 +2983,8 @@
         const linked = map.stars.map((s, i) => ({ i, n: s.then.near.length })).sort((a, b) => b.n - a.n).slice(0, 6);
         const format = formatNow();
         const inks = [...new Set(map.stars.map(s => s.attribute))].filter(a => a !== 'DIVINE').sort();
-        return `${title('h1', past() ? `${format ? format.name : 'Search map'}, ${monthName(time.goal)}` : 'Search map')}
+        return `${past() ? title('h1', `${format ? format.name : 'Search map'}, ${monthName(time.goal)}`) : `<div class="sm-head">${title('h1', 'Search map')}
+                <button type="button" class="sm-route-open" data-route-open>${ROUTE_ICON}Find a route</button></div>`}
             ${format ? `<p>${format.say}</p>` : ''}
             ${past() ? `<p>The map with the cards released in the TCG by ${monthName(time.goal)}: <b>${count(aliveStars(), 'archetype')}</b> and <b>${count(aliveArcs(), 'link')}</b> between them. It reads today’s card texts and leaves banlists out, so it can differ a little from how the cards worked then.</p>` : ''}
             <p>Every star is an archetype. A line means a card of one can find a card of the other in the Deck. Open a star to see its cards, or search for an archetype or card at the top.</p>
