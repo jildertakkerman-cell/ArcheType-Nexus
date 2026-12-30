@@ -23,14 +23,42 @@
 
 /* The map runs from edge to edge, so the top bar does too */
 .sm-page .cb-topbar-inner {
+    flex-wrap: nowrap;
     max-width: none;
     padding-right: 22px; /* the search ends where the list does */
 }
+.sm-page .cb-crumbs { flex: none; }
+.sm-page .cb-top-actions {
+    flex: none;
+    flex-wrap: nowrap;
+}
+
+/* "Find a route" in the top bar. Up to 760px there's no room for it: then it's beside the list's title */
+.sm-route-open {
+    gap: 8px;
+    padding-left: 11px;
+    border-color: #818cf8;
+    background: #37419a;
+    color: #fff;
+}
+.sm-route-open .cb-icon {
+    width: 18px;
+    height: 18px;
+}
+.sm-route-open:hover,
+.sm-route-open[aria-current] {
+    border-color: #a5b4fc;
+    background: #4350b5;
+}
+.sm-head .sm-route-open { display: none; }
 
 /* The search in the top bar */
 .sm-search,
 .sm-search-box { position: relative; }
-.sm-search { flex: 0 1 336px; }
+.sm-search {
+    flex: 0 1 336px;
+    min-width: 0; /* the one that gives way when the bar gets narrow */
+}
 .sm-search .cb-icon {
     position: absolute;
     left: 12px;
@@ -1434,33 +1462,13 @@
 .sm-fold summary:hover::after { border-color: var(--cb-accent); }
 .sm-fold .sm-say:first-of-type { margin-top: 4px; }
 
-/* Find a route: the button beside the map's title, the two cards, and what's between them */
+/* Find a route: the two cards, and what's between them */
 .sm-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
 }
-.sm-route-open {
-    display: flex;
-    flex: none;
-    align-items: center;
-    gap: 8px;
-    height: 40px;
-    padding: 0 14px 0 11px;
-    border: 1px solid #818cf8;
-    border-radius: 10px;
-    background: #37419a;
-    font-size: 14px;
-    font-weight: 600;
-    white-space: nowrap;
-    color: #fff;
-}
-.sm-route-open .cb-icon {
-    width: 18px;
-    height: 18px;
-}
-.sm-route-open:hover { background: #4350b5; }
 .sm-ends {
     display: grid;
     gap: 8px;
@@ -1762,21 +1770,13 @@
 .sm-panel-row > [aria-expanded="true"] .cb-icon { transform: rotate(180deg); }
 .sm-panel-row > button:hover b,
 .sm-panel-row > button:hover .cb-icon { color: var(--cb-accent); }
-.sm-panel-row .sm-choices { padding: 2px 0 14px; }
+.sm-panel-row .sm-tags { padding-bottom: 12px; }
 .sm-panel-row .sm-filter-find { margin: 2px 0 8px; }
 .sm-panel-row .sm-filter-find input {
     height: 40px;
     border-radius: 10px;
 }
 .sm-panel-row .sm-filter-find .cb-icon { top: 11px; }
-.sm-panel-row .is-long { /* every archetype, A-Z */
-    max-height: 250px;
-    padding: 2px;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    scrollbar-width: thin;
-    scrollbar-color: var(--cb-border-strong) transparent;
-}
 .sm-side .sm-panel-row p { margin: 0; }
 .sm-panel-row i { /* a switch */
     position: relative;
@@ -1833,6 +1833,80 @@
     color: var(--cb-muted);
 }
 .sm-filter-find input::-webkit-search-cancel-button { filter: invert(1) grayscale(1) brightness(1.6); }
+/* The choices of a row: two columns of names with their numbers, without boxes, as there can be hundreds */
+.sm-tags {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 10px;
+    margin: 0 -8px;
+}
+.sm-tags.is-wide { grid-template-columns: minmax(0, 1fr); } /* names of cards */
+.sm-tags.is-long { /* every archetype, A-Z */
+    grid-column: 1 / -1;
+    max-height: 252px;
+    margin: 0;
+    padding-bottom: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--cb-border-strong) transparent;
+}
+.sm-tag-groups { padding-bottom: 12px; }
+.sm-tag-groups .sm-tags { padding-bottom: 0; }
+.sm-tag-groups .sm-tags + .sm-tags { margin-top: 14px; }
+.sm-tags h4 {
+    grid-column: 1 / -1;
+    padding: 0 8px 3px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--cb-faint);
+}
+.sm-tags p {
+    grid-column: 1 / -1;
+    padding: 0 8px;
+}
+.sm-tag {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    min-height: 30px;
+    padding: 4px 8px;
+    border-radius: 7px;
+    font-size: 14px;
+    line-height: 1.25;
+    text-align: left;
+    color: var(--cb-text);
+}
+.sm-tag span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.sm-tag small {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--cb-muted);
+}
+.sm-tag:hover { background: var(--cb-surface-2); }
+.sm-tag[aria-pressed="true"] {
+    background: #37419a;
+    font-weight: 600;
+    color: #fff;
+}
+.sm-tag[aria-pressed="true"] small { color: #c7d2fe; }
+.sm-tags-more {
+    grid-column: 1 / -1;
+    justify-self: start;
+    min-height: 30px;
+    margin-top: 4px;
+    font-size: 13px;
+    font-weight: 600;
+    color: #a5b4fc;
+}
+.sm-tags .sm-tags-more { padding: 0 8px; }
+.sm-tags-more:hover { text-decoration: underline; }
+/* What's chosen, while the panel is closed */
 .sm-choices {
     display: flex;
     flex-wrap: wrap;
@@ -1853,27 +1927,7 @@
     line-height: 1.25;
     color: var(--cb-text);
 }
-.sm-choice small {
-    margin-left: 6px;
-    font-size: 12px;
-    font-weight: 500;
-    font-variant-numeric: tabular-nums;
-    color: var(--cb-muted);
-}
 .sm-choice:hover { border-color: var(--cb-accent); }
-.sm-choice[aria-pressed="true"] {
-    border-color: var(--cb-accent);
-    background: #3d43a8;
-    color: #fff;
-}
-.sm-choice[aria-pressed="true"] small { color: #dfe3ff; }
-.sm-choice:disabled {
-    border-color: var(--cb-line);
-    background: none;
-    color: #7f8ba1;
-    cursor: default;
-}
-.sm-choice:disabled small { color: inherit; }
 .sm-choice.is-chosen {
     display: flex;
     align-items: center;
@@ -1900,12 +1954,6 @@
     transform: rotate(45deg);
 }
 .sm-choice.is-chosen i::after { transform: rotate(-45deg); }
-.sm-choice.is-more {
-    border-style: dashed;
-    border-color: var(--cb-border-strong);
-    background: none;
-    color: var(--cb-muted);
-}
 .sm-filter-clear {
     flex: none;
     min-height: 32px;
@@ -2184,6 +2232,7 @@
     .sm-main[data-size="list"] { --sm-map: max(30vh, 150px); }
     .sm-main[data-size="map"] { --sm-map: calc(100vh - var(--sm-bar) - 100px); } /* the grip and the list's title stay */
     .sm-main.is-choosing { --sm-map: 64px !important; } /* a card for a route: only the buttons stay */
+    .sm-tag,
     .sm-choice,
     .sm-segments button { min-height: 40px; }
     .sm-attrs button { height: 44px; }
@@ -2507,6 +2556,12 @@
 @media (max-width: 760px) {
     .sm-page { --sm-bar: 57px; }
     .sm-page .cb-top-actions .cb-btn { order: 3; } /* right of the search */
+    .sm-page .cb-top-actions .sm-route-open { display: none; }
+    .sm-head .sm-route-open {
+        display: inline-flex;
+        flex: none;
+        height: 40px;
+    }
     .sm-search {
         position: static; /* so the results get as wide as the screen */
         flex: 1 1 0;

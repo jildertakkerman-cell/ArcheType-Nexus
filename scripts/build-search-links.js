@@ -467,9 +467,9 @@ function main() {
     const archetypes = [...new Set(travellers.flatMap(archetypesOf))].sort((a, b) => a.localeCompare(b, 'en')), archetypeNumber = new Map(archetypes.map((name, i) => [name, i]));
     const offered = EXAMPLES.map(names => names.map(name => (name ? travellers.find(c => c.name === name) : null)))
         .filter(([a, b]) => a !== undefined && b !== undefined && (!a ? toCard.has(b) : !b ? fromCard.has(a) : pairsPlayed.has(`${a.id} ${b.id}`)));
-    write('routes.json', `{\n"files": ${ROUTE_FILES},\n"needs": ${JSON.stringify(needs)},\n"after": ${JSON.stringify(after)},\n"examples": ${JSON.stringify(offered.map(ends => ends.map(c => (c ? c.id : 0))))},\n"archetypes": ${JSON.stringify(archetypes)},\n"cards": ${lines(travellers.map(c => {
+    write('routes.json', `{\n"files": ${ROUTE_FILES},\n"needs": ${JSON.stringify(needs)},\n"after": ${JSON.stringify(after)},\n"examples": ${JSON.stringify(offered.map(ends => ends.map(c => (c ? c.id : 0))))},\n"archetypes": ${JSON.stringify(archetypes)},\n"roles": ${JSON.stringify(index.roles)},\n"cards": ${lines(travellers.map(c => {
         const home = starNumber.get(mainStar(c)), labels = c.subtypes.join(' '), mine = archetypesOf(c).map(name => archetypeNumber.get(name)).sort((a, b) => a - b);
-        return [c.id, c.name, c.kind, line(c), home === undefined ? -1 : home, onRoute.get(c) || 0, ...(mine.length ? [labels, mine] : labels ? [labels] : [])];
+        return [c.id, c.name, c.kind, line(c), home === undefined ? -1 : home, onRoute.get(c) || 0, ...(c.roles.length ? [labels, mine, c.roles] : mine.length ? [labels, mine] : labels ? [labels] : [])];
     }))}\n}\n`);
     const routeFiles = Array.from({ length: ROUTE_FILES }, () => []);
     travellers.forEach(c => routeFiles[c.id % ROUTE_FILES].push(c));

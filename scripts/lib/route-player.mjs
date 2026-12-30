@@ -16,7 +16,7 @@
 //     Deck to the GY; add 1 Ritual Monster mentioned on that card". Nothing is done with them but what the step does.
 //   - one or two plain cards, or a way to send one of the route's cards to the GY, in the order of HELP.
 //   - a card of the name that the text of the card it can't get past wants on the field ("if you control a "Regenesis"
-//     monster"): namedFinder() in lib/search-data.js reads which.
+//     monster"), or a Spell that it wants in hand or on the field: namedFinder() in lib/search-data.js reads which.
 // A route can also start in the Extra Deck: then it needs a way to Summon that monster.
 //
 // What the materials of an Extra Deck monster are isn't decided here either. offers() plays the route with the whole
@@ -67,6 +67,10 @@ export const waysIn = text => TO_GY.filter(w => w.needs.test(text)).map(w => w.w
  */
 export const summonsIn = text => (/\b(?:Synchro|Xyz|Link) Summon (?:1|a|an|it|using)\b/.test(text.replace(/^.*?\bmaterials?\b.*?\n/i, '')) ? 'rules'
     : /\bFusion Summon\b|\bSummon\b[^.;●]*\bExtra Deck\b/.test(text) ? 'effect' : '');
+/** Whether a card with this script asks which Type or Attribute to declare. */
+export const declares = script => /\bAnnounce\w*(?:Race|Attribute)\b/.test(script);
+/** Whether an Extra Deck monster with this text wants materials that differ in Type or Attribute, or that aren't of a certain one. */
+export const mixes = text => /\bdifferent [^,;.]*(?:Type|Attribute)|\bnon-(?:LIGHT|DARK|EARTH|WATER|FIRE|WIND|DIVINE)\b/.test(text.split('\n').slice(0, 2).join(' '));
 /** Whether a card with this text may have an effect after it's sent to the GY or banished. */
 export const goesOn = text => /\bthis card\b[^.;●]{0,90}\b(?:GY|Graveyard|banished)\b/i.test(text);
 
@@ -99,6 +103,7 @@ const EXTRA_DECK = 0x40 | 0x2000 | 0x800000 | 0x4000000; // Fusion, Synchro, Xyz
 const SUMMON_IT = 509n;         // the engine asks which card to Special Summon (HINTMSG_SPSUMMON)
 const PATHS = 16;               // duels to see how a route's cards can end up on the field
 const EFFECT_PATHS = 16;        // duels to see what its last card's effects can Summon
+const FEW_ALIKE = 3;            // the same cards with another Type or Attribute, to try each with the whole Extra Deck
 /**
  * Lua that keeps Extra Deck monsters from being Summoned by their own rules until IS_OPEN, and those in the Extra Deck
  * from being Fusion Materials: Heavy Polymerization would try them all with each other, which never ends. With HIDE no
@@ -127,6 +132,16 @@ Card.RegisterEffect=function(c,e,...)
 end
 local material=Card.IsCanBeFusionMaterial
 Card.IsCanBeFusionMaterial=function(c,...) return not (c:IsLocation(LOCATION_EXTRA) and c:IsFacedown()) and material(c,...) end`;
+/**
+ * Lua for cards that declare a Type or Attribute: they still ask, but become all of them at once. What can be Summoned with
+ * such a card is all that could be with one of the Types and Attributes, but for what mixes() finds.
+ */
+const ALL_KINDS = `for name,all in pairs({AnnounceRace=RACE_ALL,AnnounceAttribute=ATTRIBUTE_ALL}) do
+    local ask=Duel[name]
+    Duel[name]=function(...) ask(...) return all end
+end
+Card.IsRaceExcept=aux.TRUE
+Card.IsAttributeExcept=aux.TRUE`;
 /** Which cards that's about: those that were there before all others. */
 const SHUT_END = 'for c in Duel.GetFieldGroup(0,LOCATION_EXTRA,0):Iter() do LAST=math.max(LAST,c:GetCardID()) end';
 const LOOKS = 1 | 2 | 16 | 64 | 128; // of a card on the field: passcode, position, Level, Attribute and Type
@@ -302,13 +317,21 @@ end`);
         const points = [], log = [], partners = help.deck || [], used = new Set();
         const extraFirst = isExtra(route[0]), end = route.length - 1;
         let stage = 0, landed = '', done = false, links = [], working = 0, chosen = 0, actions = 0, refused = false, asked = 0n, arrived = false;
-        const pick = (options, all = false) => {
+        const pick = (options, all = false, apart = false) => {
             if (options.length < 2) return options[0];
             const answer = answers[points.length] || 0;
-            points.push({ n: options.length, stage, all });
+            points.push({ n: options.length, stage, all, apart });
             return options[Math.min(answer, options.length - 1)];
         };
         const say = response => lib.duelSetResponse(duel, response);
+        /** The Types or Attributes to declare: any of them for what comes after the route, and else the first one or that of its next card. */
+        const declare = ({ available, count }, its) => {
+            const all = [];
+            for (let bit = 1n; bit <= BigInt(available); bit <<= 1n) if (BigInt(available) & bit) all.push(bit);
+            const next = stage < end ? BigInt(card(route[stage + 1])[its]) : 0n;
+            const first = pick(stage < end ? [...new Set([all[0], ...all.filter(bit => next & bit)])] : all, true, true);
+            return [first, ...all.filter(bit => bit !== first)].slice(0, Math.max(1, count || 1));
+        };
         const inRoute = code => route.findIndex(c => same(c, code));
         // Which card to choose: the next one of the route from the Deck, then something outside the route, and one of
         // its own cards only when nothing else will do
@@ -420,16 +443,8 @@ end`);
             [M.SORT_CARD]() { say({ type: R.SORT_CARD, order: null }); },
             [M.SORT_CHAIN]() { say({ type: R.SORT_CARD, order: null }); },
             [M.ANNOUNCE_NUMBER](m) { say({ type: R.ANNOUNCE_NUMBER, value: pick(m.options.map((_, i) => i)) }); },
-            [M.ANNOUNCE_RACE](m) {
-                let bit = 1n;
-                while (!(BigInt(m.available) & bit)) bit <<= 1n;
-                say({ type: R.ANNOUNCE_RACE, races: [bit] });
-            },
-            [M.ANNOUNCE_ATTRIB](m) {
-                let bit = 1;
-                while (!(m.available & bit)) bit <<= 1;
-                say({ type: R.ANNOUNCE_ATTRIB, attributes: [bit] });
-            },
+            [M.ANNOUNCE_RACE](m) { say({ type: R.ANNOUNCE_RACE, races: declare(m, 'race') }); },
+            [M.ANNOUNCE_ATTRIB](m) { say({ type: R.ANNOUNCE_ATTRIB, attributes: declare(m, 'attribute').map(Number) }); },
             [M.ANNOUNCE_CARD]() { say({ type: R.ANNOUNCE_CARD, card: route[Math.min(stage + 1, route.length - 1)] }); },
             [M.ROCK_PAPER_SCISSORS]() { say({ type: R.ROCK_PAPER_SCISSORS, value: 1 }); }
         };
@@ -528,20 +543,27 @@ end`);
     };
 
     /**
+     * What an Extra Deck monster that a route starts with may need by its text, together with a way to Summon it: `usual` for
+     * its own, else any other. Only Spells: a monster on the field may have been a material.
+     */
+    const withSummon = (code, named, usual) => SUMMONS.filter(w => (usual ? w.type & rows.get(code).type : !w.type))
+        .flatMap(({ way, say: how, code: sender }) => named.filter(n => n.spell).map(n => ({ ...n, say: `${how}, and ${n.say}`, at: 0, way, sender })));
+
+    /**
      * Whether a route works, and with how little.
-     * @param {{ attributes: string[], ways: string[][], named?: object[][], partners: number[][], needs?: number[], materials?: number[] }} about
+     * @param {{ attributes: string[], ways: string[][], named?: object[][], partners: number[][], needs?: number[], materials?: number[], only?: string }} about
      *   the Attributes its cards' texts name; per card waysIn() its text, and what namedFinder() read there; per step the
      *   cards that it may need in the Deck or Extra Deck as well. When the last card is a Fusion Monster: the places in
-     *   HELP to try, and what materials() said
+     *   HELP to try, and what materials() said. When it's known already: the need that isn't in HELP, by its `say`
      * @returns {{ ok: boolean, need: number, landed: string, partners: number[], stage: number, duels: number, log: string[] }}
      *   need: a place in HELP, or -1 when it's the one that `say` names; landed: per card where it went (h hand, f field, s Spell & Trap Zone, g GY, b banished, e
      *   face-up in the Extra Deck, x the field, Summoned with the route's own cards); partners: those it can't do without
      */
-    function check(route, { attributes, ways, named = [], partners, needs, materials = [] }) {
+    function check(route, { attributes, ways, named = [], partners, needs = null, materials = [], only = '' }) {
         const deck = [], extraFirst = isExtra(route[0]), makes = route.slice(1).some(isExtra); // deck: the partners so far
         let duels = 0, best = null, stuck = 0;
         const attempt = (help, partners) => {
-            const result = solve(route, { ...help, deck: partners }, needs ? MAX_DUELS / 4 : MAX_DUELS);
+            const result = solve(route, { ...help, deck: partners }, needs || only ? MAX_DUELS / 4 : MAX_DUELS);
             duels += result.duels;
             return result;
         };
@@ -567,7 +589,7 @@ end`);
             [...few].reverse().forEach(code => { if (few.length > 1) without(few.filter(c => c !== code)); });
             return last;
         };
-        for (const need of needs || (extraFirst ? helpForExtra(route[0]) : HELP.keys())) {
+        for (const need of only ? [] : needs || (extraFirst ? helpForExtra(route[0]) : HELP.keys())) {
             const { only, at, way, type, sender } = HELP[need];
             if (!needs) {
                 if (HELP[need].materials || (extraFirst ? type === 0 && best.arrived : type !== undefined)) continue;
@@ -584,14 +606,13 @@ end`);
             if (!best) stuck = result.stage;
             if (!best || result.stage > best.stage || (result.stage === best.stage && result.arrived)) best = result;
         }
-        // A card of a certain name on the field, which only its own text can tell
-        if (!needs && !extraFirst) {
-            for (const { say, fields } of named[stuck] || []) {
-                for (const field of fields) {
-                    if (field.some(code => route.some(c => same(c, code)))) continue;
-                    const help = { hand: [], field, unfit: makes }, result = further(help);
-                    if (result.ok) return { ...(result.alone ? { ...result, partners: [] } : fewest(help, result)), need: -1, say, duels };
-                }
+        // A card of a certain name on the field or a Spell, which only its own text can tell
+        const others = needs ? [] : extraFirst ? (only ? [true, false] : [best.arrived]).flatMap(usual => withSummon(route[0], named[0] || [], usual)) : named[stuck] || [];
+        for (const { say, fields, spell, ...summon } of others.filter(o => !only || o.say === only)) {
+            for (const codes of fields) {
+                if (codes.some(code => route.some(c => same(c, code)))) continue;
+                const help = { hand: [], field: [], ...summon, [spell || 'field']: codes, unfit: makes }, result = further(help);
+                if (result.ok) return { ...(result.alone ? { ...result, partners: [] } : fewest(help, result)), need: -1, say, duels };
             }
         }
         return { ...best, need: 0, partners: [], duels };
@@ -599,19 +620,28 @@ end`);
 
     /**
      * The ways a duel can go on after the route's last card, starting with the first one: calls each(answers), which
-     * plays them, for `most` at most. More where every answer to a question counts, such as which card to reveal.
+     * plays them, for `most` at most. More where every answer to a question counts, such as which card to reveal. The other
+     * Types and Attributes to declare come after all that, as there are so many that nothing else would get its turn, and
+     * also those on the way to the last card; not without `declare`. Returns whether there are any.
      */
-    function explore(route, first, most, each) {
-        const open = [first];
-        for (let n = 0; open.length && n < most; n++) {
-            const answers = open.shift(), { points } = each(answers);
-            points.forEach(({ n, stage, all }, k) => {
-                if (k < answers.length || stage !== route.length - 1) return;
-                const tried = Math.min(n, all ? MAX_REVEALS : MAX_ANSWERS / 2);
-                if (all) most += tried;
-                for (let other = 1; other < tried; other++) open.push([...answers, ...Array(k - answers.length).fill(0), other]);
-            });
-        }
+    function explore(route, first, most, each, declare = true) {
+        const later = [];
+        const go = (open, most) => {
+            for (let n = 0; open.length && n < most; n++) {
+                const answers = open.shift(), { points } = each(answers);
+                points.forEach(({ n, stage, all, apart }, k) => {
+                    if (k < answers.length ? !apart || answers !== first : stage !== route.length - 1 && !apart) return;
+                    const tried = Math.min(n, all ? MAX_REVEALS : MAX_ANSWERS / 2), list = apart ? later : open;
+                    if (all && list === open) most += tried;
+                    const now = answers[k] || 0, until = [...answers.slice(0, k), ...Array(Math.max(0, k - answers.length)).fill(0)];
+                    for (let other = 0; other < tried; other++) if (other !== now) list.push([...until, other, ...answers.slice(k + 1)]);
+                });
+            }
+        };
+        go([first], most);
+        const more = later.length > 0;
+        if (declare) go(later, later.length + most);
+        return more;
     }
 
     const extraTables = new Map();
@@ -623,55 +653,86 @@ end`);
     };
     const onField = duel => lib.duelQueryLocation(duel, { flags: LOOKS, controller: 0, location: L.MZONE })
         .filter(c => c && c.position & P.FACEUP && !isUnfit.has(c.code)).map(c => `${c.code}:${c.level}:${c.attribute}:${c.race}`).sort();
+    const codesOf = cards => cards.map(card => card.split(':').slice(0, 2).join(':')).sort().join(' '); // without their Attribute and Type
 
     /**
      * Which of these Extra Deck monsters can be Summoned with the cards a route leaves on the field, or by its last card's
-     * effect. { need, partners } is how the route itself works, and summons what summonsIn() its last card's text.
+     * effect. { need, partners } is how the route itself works, summons what summonsIn() its last card's text, and `mixed`
+     * those of the monsters that mixes() is about.
      * @returns {[number, string, number][]}  passcode, x or f as in check(), and what else it needs: a place in HELP
      */
-    function offers(route, { attributes, summons }, { need, partners }, codes) {
-        const last = route.length - 1, found = new Map();
+    function offers(route, { attributes, summons }, { need, partners }, codes, mixed = []) {
+        const last = route.length - 1, found = new Map(), odd = mixed.filter(code => codes.includes(code));
         const helped = need => ({ ...helpOf(HELP[need], attributes, true), deck: partners });
         const help = helped(need), start = last ? solve(route, help) : { ok: true, answers: [] };
         if (!start.ok) return [];
 
         const positions = new Map(); // what's on the field and which cards did something -> how to get there
-        explore(route, start.answers, PATHS, answers => play(route, { ...help, idle: (m, { duel, stage, actions, log }) => {
+        explore(route, start.answers, PATHS, answers => play(route, { ...help, idle: (m, { duel, stage, actions, points, log }) => {
             if (stage !== last) return false;
             const cards = onField(duel), used = [...new Set(log.filter(line => line.startsWith('Uses')))].sort(), key = [...cards, ...used].join('|');
             // The last card has to do something for it: be there, or have had an effect
             const helps = cards.some(card => same(Number(card.split(':')[0]), route[last])) || used.includes(`Uses ${nameOf(route[last])}`);
-            if (cards.length && helps && !positions.has(key)) positions.set(key, { cards, used, answers, time: actions });
+            const choices = points.map(({ apart }, i) => (apart ? '' : answers[i] || 0)).join(); // all but what it declared
+            if (cards.length && helps && !positions.has(key)) positions.set(key, { cards, used, choices, answers, time: actions });
             return false;
         } }, answers));
         // Another one has the same cards and more, without doing more for it
         const lesser = (a, b) => b.cards.length > a.cards.length && a.cards.every(c => b.cards.includes(c)) && b.used.every(u => a.used.includes(u));
-        const all = [...positions.values()], table = allOf(codes);
-        all.filter(a => !all.some(b => lesser(a, b))).forEach(({ cards, answers, time }) => at(table, () => play(route, { ...help, open: time, before: 'HIDE=true', idle: (m, { duel, actions }) => {
-            if (actions < time) return false;
-            if (`${onField(duel)}` === `${cards}`) m.special_summons.filter(c => c.location === L.EXTRA).forEach(c => found.set(c.code, [c.code, 'x', need]));
-            return true;
-        } }, answers)));
+        const all = [...positions.values()], best = all.filter(a => !all.some(b => lesser(a, b)));
+        const whole = allOf(codes);
+        /** What the engine lets a player Summon there, with that table to start `from`. */
+        const summonsAt = ({ cards, answers, time }, from, before = '') => {
+            const got = [], isIt = duel => (before ? codesOf(onField(duel)) === codesOf(cards) : `${onField(duel)}` === `${cards}`);
+            at(from, () => play(route, { ...help, open: time, before: `HIDE=true\n${before}`, idle: (m, { duel, actions }) => {
+                if (actions < time) return false;
+                if (isIt(duel)) got.push(...m.special_summons.filter(c => c.location === L.EXTRA).map(c => c.code));
+                return true;
+            } }, answers));
+            return got;
+        };
+        // The same cards with another Type or Attribute, by the one that they declare: that can be some 180 of them, too many
+        // to try each with the whole Extra Deck. So first with all Types and Attributes at once, and then only what that gives and
+        // what it can't tell about
+        const alike = new Map();
+        best.forEach(a => { const key = [codesOf(a.cards), ...a.used, a.choices].join('|'); alike.set(key, [...(alike.get(key) || []), a]); });
+        const add = list => list.forEach(code => found.set(code, [code, 'x', need]));
+        alike.forEach(([first, ...others]) => {
+            add(summonsAt(first, whole));
+            if (others.length <= FEW_ALIKE) { others.forEach(a => add(summonsAt(a, whole))); return; }
+            const maybe = [...new Set([...summonsAt(first, whole, ALL_KINDS), ...odd])].filter(code => !found.has(code));
+            if (!maybe.length) return;
+            const few = setTable(L.EXTRA, maybe, SHUT, SHUT_END);
+            others.forEach(a => add(summonsAt(a, few)));
+        });
 
         if (summons) {
+            /** What its effect can Summon, with that table to start `from`, and whether there's more to declare. */
+            const madeAt = (other, from, declare, before = '') => {
+                const got = new Set(), help = { ...helped(other), before, summons: got, ...(summons === 'rules' && { open: 0 }) };
+                const more = at(from, () => explore(route, last ? solve(route, { ...help, summons: null, idle: () => false }, EFFECT_PATHS).answers : [], EFFECT_PATHS, answers => play(route, help, answers), declare));
+                return { got, more };
+            };
             for (const other of last || need ? [need] : [0, 1, 2, 3]) {
-                const got = new Set(), help = { ...helped(other), summons: got, ...(summons === 'rules' && { open: 0 }) };
-                at(table, () => explore(route, last ? solve(route, { ...help, summons: null, idle: () => false }, EFFECT_PATHS).answers : [], EFFECT_PATHS, answers => play(route, help, answers)));
+                const { got, more } = madeAt(other, whole, false);
+                const maybe = more ? [...new Set([...madeAt(other, whole, false, ALL_KINDS).got, ...odd])].filter(code => !got.has(code)) : []; // as above
+                if (maybe.length) madeAt(other, setTable(L.EXTRA, maybe, SHUT, SHUT_END), true).got.forEach(code => got.add(code));
                 got.forEach(code => { if (!found.has(code)) found.set(code, [code, 'f', other]); });
                 if (got.size) break;
             }
         }
         // Some can only be Summoned in their own way, which isn't what their first line says
-        if (!positions.size && isExtra(route[0]) && HELP[need].type) return offers(route, { attributes, summons }, { need: HELP.findIndex(h => h.type === 0), partners }, codes);
+        if (!positions.size && isExtra(route[0]) && HELP[need].type) return offers(route, { attributes, summons }, { need: HELP.findIndex(h => h.type === 0), partners }, codes, mixed);
         return [...found.values()].filter(([code]) => !route.includes(code));
     }
 
     const crowds = new Map(); // the last few tables with a monster's goals in the Deck
     /**
      * After a route that ends with an Extra Deck monster: which of these cards doesn't it get? `goals` are those it gets
-     * when it's Summoned some other way, all with the same thing next to it in hand or on the field, `need`.
+     * when it's Summoned some other way, all with the same thing next to it in hand or on the field, `need`, or one of the
+     * Spells that namedFinder() read in its text, `spells`.
      */
-    function lacking(route, { attributes, materials }, { need, partners }, goals, beside) {
+    function lacking(route, { attributes, materials }, { need, partners }, goals, beside, { fields, spell } = { fields: [[]], spell: 'hand' }) {
         const help = { ...helpOf(HELP[need], attributes, true), deck: partners }, got = new Set(), key = `${goals} ${beside}`;
         if (HELP[need].materials) materials.forEach(code => help[isExtra(code) ? 'field' : 'hand'].push(code));
         if (!crowds.has(key)) {
@@ -686,9 +747,22 @@ end`);
                 else if (!misses--) return;
             }
         };
-        at(crowds.get(key), () => tryAll({ ...help, gets: got }, 1));
-        // The others in the Deck can be in the way
-        tryAll({ ...help, deck: [...new Set([...partners, ...beside])] }, 2);
+        for (const codes of fields) {
+            const more = { ...help, [spell]: [...help[spell], ...codes] };
+            const had = [...got];
+            at(crowds.get(key), () => tryAll({ ...more, gets: got }, 1));
+            const own = { ...more, deck: [...new Set([...partners, ...beside])] };
+            // The others in the Deck can have done a part of it, such as being a Tribute: a few without them tell
+            const some = goals.filter(code => got.has(code) && !had.includes(code)).filter((_, i, { length }) => [0, length >> 1, length - 1].includes(i));
+            const helped = !some.every(code => solve([...route, code], own, MAX_DUELS / 2).ok);
+            if (helped) {
+                got.clear();
+                had.forEach(code => got.add(code));
+            }
+            // And they can be in the way
+            tryAll(own, helped ? goals.length : 2);
+            if (goals.every(code => got.has(code))) break;
+        }
         return goals.filter(code => !got.has(code));
     }
 

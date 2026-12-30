@@ -1,5 +1,5 @@
 /**
- * search-map-inside.js — the five steps of the Search map (pages/Search-Map.html) in an opened archetype.
+ * search-map-inside.js — the six steps of the Search map (pages/Search-Map.html) in an opened archetype.
  *
  * The step is that of the big map: see search-map-paths.js. The first one, the strict searchers, is the archetype as
  * search-map.js draws it. From the second one on, the other archetypes stand at the sides per step: those this one reaches
@@ -27,13 +27,14 @@ window.SearchMapInside = function (host) {
     const STEPS = host.steps.map(s => ({ text: s.ink, ...s })); // text: the same colour where it's written with
     const TITLES = ['It reaches', 'Reached by'], WAYS = ['reaches', 'reached-by']; // out of this archetype, and to it
     const TO = { h: 'to the hand', f: 'to the field', s: 'Set or placed on the field', g: 'to the GY', b: 'banished', e: 'to the Extra Deck', x: 'made from the Extra Deck' };
-    const SAYS = ['The strict lines: cards that name what they search, or find 40 cards or fewer.', 'Adds cards with a wide choice.', 'Adds paths with one card in between.', 'Adds paths with two cards in between.', 'Adds paths that one card can’t start alone.'];
+    const SAYS = ['The strict lines: cards that name what they search, or find 40 cards or fewer.', 'Adds cards with a wide choice.', 'Adds paths with one card in between.', 'Adds paths with two cards in between.', 'Adds paths with three cards in between.', 'Adds paths that one card can’t start alone.'];
     const OWN = 0;              // as in search-map.js: a card of the archetype itself
-    const SETUP = 4;
+    const SETUP = 5;
     const ROW = 24, HEAD = 1.35; // the height of a name at the side, as in the CSS, and that of a step's name in such rows
     const SLIM = 860;           // on a map less wide than this only the side on show has names
     const CLOSER = 0.12;        // how much closer than the constellation the cards in between are, of its distance
-    const COLUMN = 142, COLUMNS = 262, FIRST = 96, SECOND = 212; // room for one or two columns, and where they are, from the names
+    // Room for one, two or three columns of cards in between; where they are, from the names; and how wide a card's name can be
+    const COLUMNS = [null, { room: 142, at: [96], most: 112 }, { room: 262, at: [96, 212], most: 112 }, { room: 334, at: [80, 184, 288], most: 98 }];
     const NAMES = 8, CARRIERS = 4; // names and cards listed before "more"
     const STRIP = 30;           // names in the row of a small map
 
@@ -286,7 +287,7 @@ window.SearchMapInside = function (host) {
         }
         return Object.assign(item, { rows: its, step: Math.min(...its.map(r => r.step)), fresh: step === SETUP || its.some(r => r.step === step) });
     }
-    const deep = list => list.some(r => r.mids.length > 1);
+    const deep = list => Math.max(0, ...list.map(r => r.mids.length)); // how many columns there are
     const scale = () => { const { W, H } = host.view(); return clamp(Math.min(W / 1060, H / 840), 0.9, 1.3); };
 
     /** Gives the cards in between their places beside the names, and works out the lines. */
@@ -306,12 +307,12 @@ window.SearchMapInside = function (host) {
         host.wake();
     }
     function seats() {
-        const { H } = host.view(), list = upTo(way), all = between(list), k = scale(), two = deep(list);
+        const { H } = host.view(), list = upTo(way), all = between(list), k = scale(), { at: columns, most: wide } = COLUMNS[deep(list) || 1];
         const top = 74, floor = H - foot - 8, columnX = dotX(way);
         const hot = b => !!sel && (sel.type === 'card' ? sel.id === b.c : list.some(r => r.star === sel.id && r.side === sel.side && r.via.includes(b.c)));
         const own = host.picked(), mine = b => own >= 0 && b.rows.some(r => uses(r, own));
         const fresh = b => b.rows.filter(r => r.step === step).length;
-        [0, 1].forEach(i => {
+        columns.forEach((_, i) => {
             const here = all.filter(b => b.i === i).sort((a, b) => hot(b) - hot(a) || mine(b) - mine(a) || fresh(b) - fresh(a) || b.rows.length - a.rows.length || a.c - b.c);
             if (!here.length) return;
             const most = Math.max(2, Math.floor((floor - top - 40) / (128 * k))), keep = here.length > most ? here.slice(0, most - 1) : here, left = here.slice(keep.length);
@@ -338,11 +339,11 @@ window.SearchMapInside = function (host) {
             const sign = `${host.star()} ${step} ${way} ${host.view().W} ${H} ${foot}`, was = kept[i];
             if (!sel && own < 0) kept[i] = { sign, at: new Map(cells.map(c => [c.id, c.y])) };
             else if (was && was.sign === sign && cells.every(c => was.at.has(c.id))) cells.forEach(c => { c.y = was.at.get(c.id); });
-            const x = columnX + (way ? 1 : -1) * (two && !i ? SECOND : FIRST) * k;
+            const x = columnX + (way ? 1 : -1) * columns[columns.length - 1 - i] * k;
             cells.forEach(c => {
-                const seat = { x, y: c.y, w: c.w, most: 112 * k };
+                const seat = { x, y: c.y, w: c.w, most: wide * k };
                 if (c.item) c.item.seat = seat;
-                else rest[i] = { ...(rest[i] || { now: null }), key: `r${i}`, i, cards: c.left.map(b => b.c), rows: [...new Set(c.left.flatMap(b => b.rows))], seat };
+                else rest[i] = { ...(rest[i] || { now: null }), key: `r${i}`, i, cards: c.left.map(b => b.c), rows: [...new Set(c.left.flatMap(b => b.rows))], short: columns.length > 2, seat };
             });
         });
     }
@@ -357,7 +358,7 @@ window.SearchMapInside = function (host) {
         if (!shows()) return null;
         const top = 0, small = host.stacked();
         if (small) return host.chain() ? { left: 0, right: 0, top, bottom: foot } : { left: 0, right: 0, top: way ? host.rowHeight : 0, bottom: foot + (way ? 0 : host.rowHeight) };
-        const list = upTo(way), k = scale(), names = sideWidth() + 3, beside = names + (list.some(r => r.mids.length) ? (deep(list) ? COLUMNS : COLUMN) * k : 24);
+        const list = upTo(way), k = scale(), names = sideWidth() + 3, columns = COLUMNS[deep(list)], beside = names + (columns ? columns.room * k : 24);
         const other = slim() ? 14 : upTo(1 - way).length ? names + 24 : 40;
         return { left: way ? beside : other, right: way ? other : beside, top, bottom: foot };
     }
@@ -498,7 +499,7 @@ window.SearchMapInside = function (host) {
             if (!item.seat && !item.slot && (!item.now || item.now.show < 0.02)) items.delete(item.key);
         });
         rest.forEach(r => go(r, r.seat));
-        [...items.values(), ...rest].forEach(x => {
+        [...items.values(), ...rest.filter(Boolean)].forEach(x => {
             x.at = home && x.now && x.now.show > 0.02 && bloom > 0 ? spot(x.now, o) : null;
             if (x.at && (x.at.x < -200 || x.at.x > W + 200 || x.at.y < -200 || x.at.y > H + 200)) x.at = null;
             if (!x.at) x.box = null;
@@ -644,7 +645,7 @@ window.SearchMapInside = function (host) {
             if (!r.at) return;
             cx.globalAlpha = r.now.show * r.at.clear * (quiet ? 0.4 : 1);
             cx.font = `600 13px ${FONT}`;
-            write(`+${count(r.cards.length, 'more card')}`, r.at.x, r.at.y + r.at.w * ratio / 2 + 6, '#dbe2ec');
+            write(r.short ? `+${number(r.cards.length)} more` : `+${count(r.cards.length, 'more card')}`, r.at.x, r.at.y + r.at.w * ratio / 2 + 6, '#dbe2ec');
         });
     }
 
@@ -694,7 +695,7 @@ window.SearchMapInside = function (host) {
         stage.classList.toggle('has-steps', there);
         if (there) {
             stepBox.innerHTML = STEPS.map((s, i) => `<button type="button" data-paths-step="${i}" aria-pressed="${i === step}"${ready() ? '' : ' disabled'}${i <= step ? ' class="is-in"' : ''} style="--ink: ${s.ink}">
-                <span>${s.name}</span><b>${ready() ? number(upTo(0, i).length + upTo(1, i).length) : '…'}</b></button>`).join('');
+                <span>${s.label}</span><b>${ready() ? number(upTo(0, i).length + upTo(1, i).length) : '…'}</b></button>`).join('');
             const text = sentence();
             if (say.textContent !== text) say.textContent = text;
         }
@@ -847,7 +848,7 @@ window.SearchMapInside = function (host) {
     /** What's at this point of the map: one of the cards in between, or the ones there was no room for. */
     function at({ x, y }) {
         if (!shows() || host.chain()) return null;
-        const hit = [...items.values(), ...rest].reverse().find(i => i.at && i.box && i.now.show > 0.4 && x >= i.box.x - 3 && x <= i.box.x + i.box.w + 3 && y >= i.box.y - 3 && y <= i.box.y + i.box.h + 3);
+        const hit = [...items.values(), ...rest.filter(Boolean)].reverse().find(i => i.at && i.box && i.now.show > 0.4 && x >= i.box.x - 3 && x <= i.box.x + i.box.w + 3 && y >= i.box.y - 3 && y <= i.box.y + i.box.h + 3);
         return !hit ? null : hit.cards ? { type: 'rest', id: hit.i } : { type: 'card', id: hit.c };
     }
 

@@ -1,5 +1,5 @@
 // scripts/build-search-paths.js
-// The lines of the big Search map in five steps, for assets/js/search-map-paths.js, and the paths of every archetype
+// The lines of the big Search map in six steps, for assets/js/search-map-paths.js, and the paths of every archetype
 // with their cards, for assets/js/search-map-inside.js. Run it after scripts/build-search-links.js: it reads that map, and the
 // routes that scripts/probe-search-routes.mjs played in the duel engine. The weekly data workflow runs it.
 //
@@ -12,7 +12,8 @@
 //   1  broad searchers: any other search that gets a card of the other archetype
 //   2  one bridge: a route over one card in between
 //   3  two bridges: over two
-//   4  needs setup: a route that one card can't start alone
+//   4  three bridges: over three, the last of them an Extra Deck monster
+//   5  needs setup: a route that one card can't start alone
 // A line's step is that of its best route: one that needs nothing else, then the shortest, then the most played. Routes that
 // end in the GY or banishment add no lines.
 //
@@ -45,11 +46,11 @@ const { readCards, readJson, eachRoute, readVerdict, readLacks, needsAfter, push
 
 const CHECK_ONLY = process.argv.includes('--check');
 const LINKS_DIR = path.join(DATA_DIR, 'search-links'), OUT_DIR = path.join(LINKS_DIR, 'paths');
-const STEPS = 5;
+const STEPS = 6, SETUP = 5;
 const BRIDGES = 24;         // cards listed
 const MOST_HOMES = 3;       // a card in more archetypes than this links none of them, as in build-search-links.js
 const isExtra = card => card.kind >= 3 && card.kind <= 6, FUSION = 3;
-const MOST_STEPS = 3;       // of a route, as in probe-search-routes.mjs
+const MOST_STEPS = 4;       // of a route over an Extra Deck monster; others have 3 at most, as in probe-search-routes.mjs
 const AWAY = 'gb';          // in the GY or banished
 
 /**
@@ -120,7 +121,7 @@ function findLines(map, cards, { routes, needs, lacks }) {
         });
     });
     if (total < 20000) throw new Error(`only ${total} routes: scripts/data/search-routes.json is incomplete`);
-    return [...lines.values()].map(line => ({ ...line, step: line.strict ? 0 : line.best.need ? 4 : line.best.length }))
+    return [...lines.values()].map(line => ({ ...line, step: line.strict ? 0 : line.best.need ? SETUP : line.best.length }))
         .sort((x, y) => x.step - y.step || x.a - y.a || x.b - y.b);
 }
 
@@ -145,29 +146,30 @@ function pathsOf(star, side, lines, file, map, byId, degree) {
     const between = r => order(r.way).slice(1, -1), mine = r => order(r.way)[0], tops = c => c.tops;
     const strict = new Map(file.near.filter(([, finds]) => finds === (side ? 0 : 1)).map(([name, , rows]) => [name, rows]));
     const all = lines.map(l => ({ l, other: side ? l.a : l.b, step: l.step })).map(p => {
-        let routes = p.l.all.get(p.step === 4 ? 'setup' : p.step || 1) || [];
+        let routes = p.l.all.get(p.step === SETUP ? 'setup' : p.step || 1) || [];
         const least = Math.min(...routes.map(r => r.length)); // a longer one that needs setup has no business here
         routes = routes.filter(r => r.length === least).sort((x, y) => x.rank.map((v, i) => v - y.rank[i]).find(Boolean) || 0);
         return { ...p, routes, via: [] };
     });
-    // The cards in between: per step the fewest, and rather one that's there already
+    // The cards in between: per step the fewest, and rather one that's there already. Over more than one: first the few that
+    // are next to the other archetypes, then those that get them
     const had = new Set();
-    [2, 3, 4].forEach(step => {
-        const here = all.filter(p => p.step === step), over = n => here.filter(p => p.routes[0].length === n + 1);
-        const one = over(1), two = over(2);
-        fewest(one, cover(one.flatMap(p => p.routes.map(r => [between(r)[0], p]))), had, tops).forEach(([card, ps]) => {
+    const choose = (paths, at, after) => {
+        const its = p => p.routes.map(between).filter(cards => after.every((c, i) => cards[at + 1 + i] === c)).map(cards => cards[at]);
+        fewest(paths, cover(paths.flatMap(p => its(p).map(card => [card, p]))), at ? new Set() : had, tops).forEach(([card, ps]) => {
+            const via = [card, ...after];
+            if (at) {
+                choose(ps, at - 1, via);
+                return;
+            }
             had.add(card);
-            ps.forEach(p => { p.via = [card]; });
+            ps.forEach(p => { p.via = via; });
         });
-        // Over two: first the few that are next to the other archetypes, then those that get them
-        fewest(two, cover(two.flatMap(p => p.routes.map(r => [between(r)[1], p]))), new Set(), tops).forEach(([far, ps]) => {
-            const near = cover(ps.flatMap(p => p.routes.filter(r => between(r)[1] === far).map(r => [between(r)[0], p])));
-            fewest(ps, near, had, tops).forEach(([card, own]) => {
-                had.add(card);
-                own.forEach(p => { p.via = [card, far]; });
-            });
-        });
-    });
+    };
+    for (let step = 2; step <= SETUP; step++) {
+        const here = all.filter(p => p.step === step);
+        for (let n = 1; n < MOST_STEPS; n++) choose(here.filter(p => p.routes[0].length === n + 1), n - 1, []);
+    }
     return all.map(({ other, step, routes, via }) => {
         if (via.length) routes = routes.filter(r => between(r).every((c, i) => c === via[i]));
         let [route] = routes, owns = [...new Set(routes.map(mine))];
@@ -204,7 +206,7 @@ function main() {
     const rows = lines.map(l => [l.a, l.b, l.step]);
     // The cards in between, of routes as short as the line's step: a line that's already there has no bridge
     const carried = new Map();
-    lines.forEach((l, i) => { if (l.step === 2 || l.step === 3) new Set(l.over.get(l.step)).forEach(c => push(carried, c, i)); });
+    lines.forEach((l, i) => { if (l.step >= 2 && l.step < SETUP) new Set(l.over.get(l.step)).forEach(c => push(carried, c, i)); });
     const bridges = [...carried].sort((x, y) => y[1].length - x[1].length || x[0].id - y[0].id).slice(0, BRIDGES).map(([c, at]) => [place(big.cardAt, c), at]);
 
     const list = items => `[\n${items.map(item => JSON.stringify(item)).join(',\n')}\n]`;
@@ -214,7 +216,7 @@ function main() {
     // Every archetype's own paths
     const byId = new Map(cards.map(c => [c.id, c])), degree = new Array(map.stars.length).fill(0), linesOf = [new Map(), new Map()];
     lines.forEach(l => {
-        [l.a, l.b].forEach((star, side) => { push(linesOf[side], star, l); if (l.step < 4) degree[star]++; });
+        [l.a, l.b].forEach((star, side) => { push(linesOf[side], star, l); if (l.step < SETUP) degree[star]++; });
     });
     map.stars.forEach(([, slug], star) => {
         const file = readJson(path.join(LINKS_DIR, 'archetypes', `${slug}.json`)), names = lists(), at = c => place(names.cardAt, c);

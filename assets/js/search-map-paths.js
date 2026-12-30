@@ -1,9 +1,9 @@
 /**
- * search-map-paths.js — the lines of the big map on the Search map (pages/Search-Map.html), in five steps.
+ * search-map-paths.js — the lines of the big map on the Search map (pages/Search-Map.html), in six steps.
  *
  * The strict searchers are the lines of map.json: cards that name what they find, or find 40 cards or fewer. Each step adds
- * lines: broad searches, then the routes over one and two cards in between, then those that need more than one card. The map
- * opens on the second one. Lines between the same groups of stars run together, and the stars stay where they are.
+ * lines: broad searches, then the routes over one, two and three cards in between, then those that need more than one card. The
+ * map opens on the second one. Lines between the same groups of stars run together, and the stars stay where they are.
  *
  * The data comes from scripts/build-search-paths.js, which describes it: assets/data/search-links/paths/steps.json, loaded
  * with the big map. Until it's there, and while the time slider is open, the map has its own lines.
@@ -21,8 +21,9 @@ window.SearchMapPaths = function (host) {
         { slug: 'broad-searchers', name: 'Broad searchers', ink: '#37c8b4', say: 'Adds cards with a wide choice, such as “1 Level 4 or lower Fiend monster”.' },
         { slug: 'one-bridge', name: 'One bridge', ink: '#f2b84b', say: 'Adds paths with one card in between: you get or make a card that gets you the one you want.' },
         { slug: 'two-bridges', name: 'Two bridges', ink: '#f4738f', say: 'Adds paths with two cards in between. You still start with one card in hand.' },
+        { slug: 'three-bridges', name: 'Three bridges', ink: '#c77dff', say: 'Adds paths with three cards in between. The last of them is an Extra Deck monster, made with the cards before it.' },
         { slug: 'needs-setup', name: 'Needs setup', ink: '#8d9ab3', text: '#a3b0c8', say: 'Adds paths that one card can’t do alone: you also need another card in hand or on the field, or a way to send one to the GY.' }
-    ];
+    ].map(s => ({ ...s, label: s.name.replace(' searchers', '<i> searchers</i>') })); // on a phone there's no room for that word
     const FIRST = 1;            // the step it opens with
     const GROUPS = 26;          // lines between two groups of stars run together through the middles of both
     const BUNDLED = 0.82;       // how much, of 1
@@ -47,7 +48,8 @@ window.SearchMapPaths = function (host) {
     // What's drawn is always on its way to what's meant
     let at = null, sizes = null; // per star where it is and how big
     let moving = false;
-    const now = { show: [1, 0, 0, 0, 0], bundle: 0, focus: 0, alpha: 0.2 };
+    const STRICT = STEPS.map((_, s) => (s ? 0 : 1)); // how much of each step's lines is there on the map's own
+    const now = { show: STRICT, bundle: 0, focus: 0, alpha: 0.2 };
 
     // ---------- The data ----------
 
@@ -226,7 +228,7 @@ window.SearchMapPaths = function (host) {
         if (!shows) {
             at = stars.map(s => [...s.at]);
             sizes = stars.map(s => s.size);
-            Object.assign(now, { show: [1, 0, 0, 0, 0], bundle: 0, focus: 0, alpha: 0.2 });
+            Object.assign(now, { show: STRICT, bundle: 0, focus: 0, alpha: 0.2 });
             shows = true;
         }
         renderSteps();
@@ -298,7 +300,7 @@ window.SearchMapPaths = function (host) {
     function renderSteps() {
         if (!host.isMap()) return; // an opened archetype has the box now
         stepBox.innerHTML = STEPS.map((s, i) => `<button type="button" data-paths-step="${i}" aria-pressed="${i === step}"${data ? '' : ' disabled'}${i <= step ? ' class="is-in"' : ''} style="--ink: ${s.ink}">
-            <span>${s.name}</span><b>${data ? number(sums[i].lines) : '…'}</b></button>`).join('');
+            <span>${s.label}</span><b>${data ? number(sums[i].lines) : '…'}</b></button>`).join('');
         const text = data ? STEPS[step].say : failed ? 'The other lines could not be loaded. Reload the page to try again.' : 'Loading the paths…';
         if (say.textContent !== text) say.textContent = text;
         measure();

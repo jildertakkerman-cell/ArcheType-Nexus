@@ -13,8 +13,9 @@
  *                    route starts with, as a place in needs; -1 when it isn't about that
  *                    cards: [passcode, name, kind, "FIRE Level 1 Pyro", place of its archetype in map.json's stars or
  *                    -1, 1 when a route leads to it, 2 when one starts with it or 3 for both, and when it has them its
- *                    labels: "Pendulum Tuner", and its places in "archetypes"], most played first
+ *                    labels: "Pendulum Tuner", its places in "archetypes", and those in "roles"], most played first
  *                    archetypes: names, A-Z: the map's, and those without a star that the game has too ("HERO")
+ *                    roles: what a card does, the gameplay tags of the All cards page: "Negate", "Bounce"
  *                    examples: [from passcode, to passcode], 0 for any card
  *                    files: how many of these there are:
  *   routes/<n>.json  the cards whose passcode divided by "files" leaves n
@@ -34,7 +35,7 @@ window.SearchMapRoutes = (function () {
     const RATIO = 292 / 200;            // of a card's height to its width
     const MOST = 15;                    // cards of one number of steps that stand on the map; the list has them all
     const MOST_BESIDE = 4;              // other cards for the same step
-    const MOST_STEPS = 3;
+    const MOST_STEPS = 4;               // over an Extra Deck monster; other routes have 3 at most
     const MOST_OVER = 40;               // ways from one card to another over an Extra Deck monster
     const EXTRA_FILE = 'extra';
     const SMALL = 0.3, GAP = 0.07;      // sizes are in the units of a constellation, as in search-map.js
@@ -51,15 +52,25 @@ window.SearchMapRoutes = (function () {
     }
 
     // A filter is { find: the words that were typed, alone: without needing other cards } and lists of which one has to
-    // fit, or none for any. About the card: kinds (one at most), archetypes by their slug, attrs, levels, types, traits,
-    // and props for a Spell or Trap. About the way to it: ends, where the card ends up, and through, passcodes of cards it goes through.
+    // fit, or none for any. About the card: kinds (one at most), archetypes and roles by their slug, attrs, levels, types,
+    // traits, and props for a Spell or Trap. About the way to it: ends, where the card ends up, and through, passcodes of cards it goes through.
     const ENDS = [['h', 'Hand'], ['f', 'Field'], ['g', 'GY'], ['b', 'Banished'], ['s', 'Spell & Trap Zone'], ['e', 'Extra Deck']];
     const SORTS = [['monsters', 'Monsters'], ['spells', 'Spells'], ['traps', 'Traps'], ['extra', 'Extra Deck']];
     const ATTRIBUTES = ['LIGHT', 'DARK', 'EARTH', 'WATER', 'FIRE', 'WIND', 'DIVINE'];
     const TRAITS = ['Normal', 'Effect', 'Ritual', 'Fusion', 'Synchro', 'Xyz', 'Link', 'Tuner', 'Pendulum', 'Flip', 'Gemini', 'Spirit', 'Toon', 'Union'];
     const PROPS = ['Normal', 'Quick-Play', 'Field', 'Continuous', 'Equip', 'Ritual', 'Counter'];
-    const LISTS = { kinds: 'is', archetypes: 'arch', attrs: 'attr', levels: 'lv', types: 'type', traits: 'trait', props: 'prop', ends: 'in', through: 'via' }; // in the address
-    const OF_MONSTERS = ['attrs', 'levels', 'types', 'traits'], OF_CARDS = ['kinds', 'archetypes', ...OF_MONSTERS, 'props'];
+    /** What a card does, by what someone may be looking for: [group, { tag: what it's called there }]. A tag that isn't here comes at the end. */
+    const same = (...names) => Object.fromEntries(names.map(name => [name, name]));
+    const ROLES = [
+        ['Stops or removes', same('Negate', 'Banishment', 'Bounce', 'Spin', 'Send to GY', 'Control Change', 'Discard', 'Floodgate', 'Hand Trap')],
+        ['Destroys', { 'Monster Destruction': 'Monsters', 'Spell Destruction': 'Spells', 'Trap Destruction': 'Traps' }],
+        ['Gets you cards', same('Starter', 'Searcher', 'Extender', 'Draw Power', 'Recur', 'Foolish', 'Miller')],
+        ['Supports', { 'Fusion Support': 'Fusion', 'Synchro Support': 'Synchro', 'Xyz Support': 'Xyz', 'Link Support': 'Link', 'Pendulum Support': 'Pendulum' }],
+        ['Protects from', { 'Destruction Protection': 'Destruction', 'Targeting Protection': 'Targeting', 'Effect Protection': 'Effects', 'Battle Protection': 'Battle' }],
+        ['Attacks and LP', same('Burn', 'Direct Attack', 'Multiple Attacks', 'LP Gain')]
+    ];
+    const LISTS = { kinds: 'is', archetypes: 'arch', roles: 'does', attrs: 'attr', levels: 'lv', types: 'type', traits: 'trait', props: 'prop', ends: 'in', through: 'via' }; // in the address
+    const OF_MONSTERS = ['attrs', 'levels', 'types', 'traits'], OF_CARDS = ['kinds', 'archetypes', 'roles', ...OF_MONSTERS, 'props'];
     const sortOf = card => (card.kind === 7 ? 'spells' : card.kind === 8 ? 'traps' : isExtra(card) ? 'extra' : 'monsters');
     const isOpen = sift => !sift.find && !sift.alone && Object.keys(LISTS).every(key => !sift[key].length);
 
@@ -79,9 +90,9 @@ window.SearchMapRoutes = (function () {
     }
     const slugOf = name => plain(name).replace(/ /g, '-'); // "D/D/D" is d-d-d, as in map.json
     /** What a card has to offer each of the lists about cards. */
-    function marksOf({ kind, line, labels, archetypes }) {
+    function marksOf({ kind, line, labels, archetypes, roles }) {
         const [, attribute, level, type] = /^(\w+) (?:Level |Rank |Link-)(\d+) (.+)$/.exec(line) || [];
-        const marks = { kinds: [sortOf({ kind })], archetypes: archetypes.map(slugOf), attrs: [], levels: [], types: [], traits: [], props: [] };
+        const marks = { kinds: [sortOf({ kind })], archetypes: archetypes.map(slugOf), roles: roles.map(slugOf), attrs: [], levels: [], types: [], traits: [], props: [] };
         if (kind >= 7) marks.props.push(line.replace(/ \S+$/, ''));
         else if (attribute) Object.assign(marks, { attrs: [attribute], levels: [Number(level)], types: [type], traits: [TRAITS[kind], ...labels.split(' ')].filter(Boolean) });
         return marks;
@@ -89,7 +100,7 @@ window.SearchMapRoutes = (function () {
 
     /** `data` is routes.json, stars the archetypes' names. Cards are places in "cards" from here on. */
     function read(data, stars) {
-        const cards = data.cards.map(([id, name, kind, line, star, , labels = '', mine = []], i) => ({ i, id, name, kind, line, labels, home: star < 0 ? '' : stars[star], archetypes: mine.map(n => data.archetypes[n]) }));
+        const cards = data.cards.map(([id, name, kind, line, star, , labels = '', mine = [], does = []], i) => ({ i, id, name, kind, line, labels, home: star < 0 ? '' : stars[star], archetypes: mine.map(n => data.archetypes[n]), roles: does.map(n => data.roles[n]) }));
         const byId = new Map(cards.map(c => [c.id, c.i])), into = new Map(), outOf = new Map(), found = new Map(), none = new Map();
         const fileOf = id => id % data.files, has = id => into.has(byId.get(id));
         /** The content of routes/<file>.json. */
@@ -190,7 +201,7 @@ window.SearchMapRoutes = (function () {
                 const marks = cards[card].marks || (cards[card].marks = marksOf(cards[card])), good = passing(ways);
                 const misses = OF_CARDS.filter(key => sift[key].length && !marks[key].some(mark => sift[key].includes(mark)));
                 if (good.length) {
-                    if (!misses.includes('archetypes')) add('kinds', marks.kinds); // choosing another kind drops the choices that only go with this one
+                    if (!misses.includes('archetypes') && !misses.includes('roles')) add('kinds', marks.kinds); // choosing another kind drops the choices that only go with this one
                     OF_CARDS.slice(1).forEach(key => { if (misses.every(miss => miss === key)) add(key, marks[key]); });
                 }
                 if (misses.length) return;
@@ -209,6 +220,8 @@ window.SearchMapRoutes = (function () {
         return {
             cards, byId, add, starts: ends(2), ends: ends(1),
             archetypes: new Map((data.archetypes || []).map(name => [slugOf(name), name])),
+            /** [group, [[slug, name, what it's called in that group], ...]] */
+            roles: [...ROLES, ['Other', same(...(data.roles || []).filter(name => !ROLES.some(([, names]) => names[name])))]].map(([group, names]) => [group, Object.entries(names).map(([name, short]) => [slugOf(name), name, short])]),
             examples: data.examples.map(ids => ids.map(id => (id ? byId.get(id) : -1))),
             /** The files with the routes from one card to another that aren't here yet; 0 for any card. Ask again when they are. */
             missing(from, to) {
@@ -229,7 +242,7 @@ window.SearchMapRoutes = (function () {
      */
     function planRoute(ways, at) {
         const { cards, need, needAt } = ways[at], n = cards.length;
-        const size = n > 3 ? 0.6 : 0.68, pitch = [0, 0, 1.9, 1.5, 1.2][n], deeper = (n - 1) * 0.07, small = SMALL * RATIO;
+        const size = n > 4 ? 0.54 : n > 3 ? 0.6 : 0.68, pitch = [0, 0, 1.9, 1.5, 1.2, 1.02][n], deeper = (n - 1) * 0.07, small = SMALL * RATIO;
         const peers = ways.filter(way => way.cards.length === n);
         const beside = cards.map((card, i) => [...new Set(peers.map(way => way.cards[i]))].filter(c => c !== card).slice(0, MOST_BESIDE));
         const deep = Math.max(need ? 1.5 : 0, ...beside.map(list => list.length));

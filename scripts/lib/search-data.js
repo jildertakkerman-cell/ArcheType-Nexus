@@ -25,7 +25,7 @@ function readCards() {
         id: r[0], name: r[1], plain: plain(r[1]), kind: r[2], attribute: index.attributes[r[3]] || '', type: index.types[r[4]] || '',
         level: r[5], atk: r[6], def: r[7], property: index.properties[r[8]] || '',
         subtypes: r[9].map(i => index.subtypes[i]).concat(r[17] >= 0 && !r[9].some(i => index.subtypes[i] === 'Pendulum') ? 'Pendulum' : []),
-        forbidden: !!r[11] && r[11][0] === FORBIDDEN, archetypes: r[15], decks: r[16], tops: r[18], tcg: r[13], text: texts[r[0]] || ''
+        forbidden: !!r[11] && r[11][0] === FORBIDDEN, roles: r[10], archetypes: r[15], decks: r[16], tops: r[18], tcg: r[13], text: texts[r[0]] || ''
     }));
     return { index, cards };
 }
@@ -163,6 +163,9 @@ function materialFinder(cards, engine) {
  * fields: [passcodes to put there, the same for a second try] }]. Whether that helps is for the duel engine to say (check()
  * in route-player.mjs), so the ones chosen are those with the least text: they get in the way the least. `engine` is the
  * content of search-links-engine.json.
+ *
+ * A Spell that it wants without a name is here too, with `spell`, where it has to be: 'hand' ("send 1 Spell from your hand to
+ * the GY") or 'field' ("destroy as many cards in the Field Zones as possible"). Unlike the others it's never a material.
  */
 function namedFinder(cards, engine) {
     const MOST = 3, TRIES = 2;
@@ -177,8 +180,14 @@ function namedFinder(cards, engine) {
         new RegExp(`()(${Q}) (?:is|are) (?:on the field|(?:face-up )?in (?:your|the|a) [Ff]ield(?: Zone)?)`, 'g')
     ];
     const has = (text, word) => new RegExp(`(?:^|[^\\w-])${word}(?![\\w-])`).test(text), least = (a, b) => a.text.length - b.text.length || a.id - b.id;
+    const SPELL = '(?:1|an?) (?:other )?(?:(Normal|Quick-Play|Continuous|Equip|Field|Ritual) )?Spell(?: Card)?\\b(?!\\/| (?:or|and) )';
+    const IN_HAND = new RegExp(`\\bdiscard(?:ing)? ${SPELL}|\\b(?:send|reveal|banish|place|return|shuffle)(?:ing)? ${SPELL}[^.;:●]{0,40}\\bhand\\b`, 'g');
+    const IN_ZONE = '(?: (?:is|are))?(?: face-up)? in (?:the|your|an?|any|either) Field Zones?\\b';
+    const ON_FIELD = new RegExp(`(?<!\\bthis (?:face-up )?)\\bcards?${IN_ZONE}|\\bField Spells?(?: Cards?)?(?:${IN_ZONE}|(?: is| are)?(?: face-up)? on the field\\b| you control\\b)|\\bcontrol a (?:[^.;●"]{0,40} )?Field Spell\\b`);
+    const spells = property => cards.filter(c => c.kind === 7 && !c.forbidden && c.property === property).sort(least).slice(0, TRIES + 1);
     return card => {
         const found = new Map();
+        const addSpell = (say, spell, property) => found.set(say, { say, fields: spells(property).filter(c => c !== card).slice(0, TRIES).map(c => [c.id]), spell });
         FORMS.forEach(form => [...card.text.replace(/\s+/g, ' ').matchAll(form)].forEach(([, count, noun]) => {
             const rest = noun.replace(new RegExp(Q, 'g'), ' '), names = [...noun.matchAll(new RegExp(Q, 'g'))].map(m => plain(m[0]));
             const n = Math.max(1, Number.parseInt(count, 10) || 1), exact = !/\b(?:monsters?|cards?|Spells?|Traps?)\b/i.test(rest);
@@ -198,6 +207,9 @@ function namedFinder(cards, engine) {
             const say = `${exact ? '' : n > 1 ? `${n} ` : other ? 'another ' : /^[AEIOU]/.test(what.replace(/^"/, '')) ? 'an ' : 'a '}${what} on your field`;
             if (!found.has(say)) found.set(say, { say, fields });
         }));
+        const unnamed = card.text.replace(/\s+/g, ' ').replace(new RegExp(Q, 'g'), '""');
+        [...unnamed.matchAll(IN_HAND)].map(m => m[1] || m[2] || '').forEach(property => addSpell(`1 other ${property && `${property} `}Spell in hand`, 'hand', property || 'Normal'));
+        if (ON_FIELD.test(unnamed)) addSpell('a Field Spell on your field', 'field', 'Field');
         return [...found.values()];
     };
 }

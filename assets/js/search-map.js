@@ -38,7 +38,7 @@
  *                            [passcode, name, kind, place of its archetype in stars]
  *   routes.json, routes/<n>.json  how one card gets you to another in one turn, loaded by "Find a route": see
  *                            search-map-routes.js
- *   paths/steps.json         the lines of the big map in five steps: see search-map-paths.js
+ *   paths/steps.json         the lines of the big map in six steps: see search-map-paths.js
  *   paths/archetypes/<slug>.json   the same for one archetype, with the cards: see search-map-inside.js
  * On a touch screen one finger moves the map, two fingers move and zoom, and a double tap zooms in. A tap on a star
  * first says what it is, in a bar with a button to open it.
@@ -117,7 +117,7 @@
     const ROUTE_SLUG = 'route', ANY = 'any', PATHS_SLUG = 'paths'; // in the address
 
     const $ = id => document.getElementById(id);
-    const pad = $('sm-move'), stage = $('sm-stage'), canvas = $('sm-sky'), side = $('sm-side'), tip = $('sm-tip'), gateBox = $('sm-gates'), caption = $('sm-caption'), seekBox = $('sm-seek'), trailBox = $('sm-trail'), trailList = $('sm-trail-list'), peekBox = $('sm-peek'), grip = $('sm-grip');
+    const pad = $('sm-move'), stage = $('sm-stage'), canvas = $('sm-sky'), side = $('sm-side'), tip = $('sm-tip'), gateBox = $('sm-gates'), caption = $('sm-caption'), seekBox = $('sm-seek'), trailBox = $('sm-trail'), trailList = $('sm-trail-list'), peekBox = $('sm-peek'), grip = $('sm-grip'), routeButton = $('sm-route-open');
     const cx = canvas.getContext('2d');
     const still = window.matchMedia('(prefers-reduced-motion: reduce)');
     const stacked = window.matchMedia('(max-width: 900px)');
@@ -1974,6 +1974,8 @@
     function renderGates() {
         stage.classList.toggle('is-open', open >= 0);
         stage.classList.toggle('is-route', !!route);
+        if (route) routeButton.setAttribute('aria-current', 'true');
+        else routeButton.removeAttribute('aria-current');
         hoverNear = -1;
         caption.hidden = true;
         const strip = gateStrip(), rows = stacked.matches;
@@ -2541,6 +2543,7 @@
     const SIFT_FROM = 20;       // a list with more cards than this gets filters
     const PANEL_FROM = 60;      // and with more than this they're open to begin with, on a wide screen
     const CHOICES_FIRST = 8;    // archetypes, and cards a route can go through, listed before "more"
+    const GROUPS_FIRST = 2;     // and of the groups of what a card does
     const FIND_FROM = 16;       // more archetypes than this have a field to find one
     const FOUND_MOST = 24;      // that many are listed for what's typed in it
     const FEW_NEED = 0.05;      // when fewer cards of a list than this need another card, there's no filter for it
@@ -2565,6 +2568,10 @@
         history.pushState({ ...trailState(), ...(how.chosen && { listed: true }) }, '', how.example ? `#${ROUTE_SLUG}` : routeAddress(from, to));
         showRoute(from, to, how);
     }
+    routeButton.addEventListener('click', () => {
+        const isThere = route && routes && routes.examples.length && `${routes.examples[0].map(codeOf)}` === `${[route.from, route.to]}`;
+        if (map && !isThere) goToRoute(0, 0, { example: true });
+    });
     /** From the list to one of its cards, by the way that got it through the filters. */
     function goToListed(passcode) {
         const { card, way } = route.levels.flatMap(l => l.list).find(x => codeOf(x.card) === passcode);
@@ -2949,7 +2956,7 @@
     function noWayHtml() {
         const { a, b } = route;
         return `<div class="sm-way"><h2>No route in one turn</h2></div>
-            <p>The duel engine found no way from ${esc(nameAt(a))} to ${esc(nameAt(b))} in 3 steps or fewer.</p>
+            <p>The duel engine found no way from ${esc(nameAt(a))} to ${esc(nameAt(b))} in 3 steps or fewer, or in 4 over an Extra Deck monster.</p>
             <div class="sm-routes"><button type="button" data-route-to="${codeOf(b)}">What gets you to ${esc(nameAt(b))}?</button><button type="button" data-route-from="${codeOf(a)}">What does ${esc(nameAt(a))} get you to?</button></div>`;
     }
     // Everything that leads to the card, or that it leads to. A long list has filters: a field for names, and a panel with
@@ -2967,7 +2974,7 @@
         return `<div class="sm-way"><h2 id="sm-total" tabindex="-1" aria-live="polite">${totalSay()}</h2>
                 <button type="button" class="sm-filter-clear" data-sift-clear${isOpen(route.sift) ? ' hidden' : ''}>Clear filters</button></div>
             ${first ? `<p>Once you have ${esc(first.need.replace(/, and .*/, ''))}.</p>` : ''}
-            ${route.reach.length > SIFT_FROM || !isOpen(route.sift) ? siftHtml() : '<p>In 3 steps or fewer. Pick one to see the route.</p>'}
+            ${route.reach.length > SIFT_FROM || !isOpen(route.sift) ? siftHtml() : '<p>In 3 steps or fewer, or 4 over an Extra Deck monster. Pick one to see the route.</p>'}
             <div id="sm-found">${foundHtml()}</div>`;
     }
     function totalSay() {
@@ -2977,7 +2984,7 @@
 
     /** What a choice is called on its own. */
     const levelWord = () => (route.sift.kinds[0] === 'monsters' || !route.choices.kinds.has('extra') ? 'Level' : 'Level, Rank or Link');
-    const choiceSay = (key, value) => (key === 'levels' ? `${levelWord()} ${value}` : key === 'archetypes' ? routes.archetypes.get(value) : key === 'through' ? nameAt(routes.byId.get(value))
+    const choiceSay = (key, value) => (key === 'levels' ? `${levelWord()} ${value}` : key === 'archetypes' ? routes.archetypes.get(value) : key === 'roles' ? routes.roles.flatMap(([, list]) => list).find(([slug]) => slug === value)[1] : key === 'through' ? nameAt(routes.byId.get(value))
         : key === 'ends' || key === 'kinds' ? (key === 'ends' ? ENDS : SORTS).find(([other]) => other === value)[1] : value);
 
     function siftHtml() {
@@ -3016,11 +3023,12 @@
         const on = route.sift[key].includes(value), n = route.tally[key].get(value) || 0;
         return { n, on, attrs: `data-sift="${key}" data-value="${esc(value)}" aria-pressed="${on}"${n || on ? '' : ' disabled'}` };
     }
-    function choice(key, value, say = value) {
+    /** In a list of them; full: its whole name, when a heading says the rest. */
+    function choice(key, value, say = value, full = say) {
         const { n, attrs } = stateOf(key, value);
-        return `<button type="button" class="sm-choice" ${attrs}>${esc(say)}<small>${n.toLocaleString('en-US')}</small></button>`;
+        return `<button type="button" class="sm-tag" ${attrs}${full === say ? '' : ` aria-label="${esc(full)}, ${count(n, 'card')}"`}><span>${esc(say)}</span><small>${n.toLocaleString('en-US')}</small></button>`;
     }
-    const moreChoice = (key, n) => `<button type="button" class="sm-choice is-more" data-sift-more="${key}">${n.toLocaleString('en-US')} more</button>`;
+    const moreChoice = (key, n) => `<button type="button" class="sm-tags-more" data-sift-more="${key}">Show ${n.toLocaleString('en-US')} more</button>`;
 
     /** The archetypes in the list: what fits the typed words, all of them A-Z, or the chosen ones and those with the most cards. */
     function archetypesHtml() {
@@ -3033,7 +3041,7 @@
             const found = bestNames(most(all).map(slug => ({ slug, keys: keysOf(routes.archetypes.get(slug)) })), ranker(sought), FOUND_MOST);
             return html(found.filter(({ fit }) => fit < 4 || found[0].fit === 4).map(({ item }) => item.slug)) || '<p>None of these cards are in an archetype with that name.</p>';
         }
-        if (route.every.has('archetypes')) return `<div class="sm-choices is-long">${html(all)}</div>`;
+        if (route.every.has('archetypes')) return `<div class="sm-tags is-long">${html(all)}</div>`;
         const rest = most(all.filter(slug => !chosen.includes(slug))), folded = rest.length > CHOICES_FIRST + 1 ? rest.length - CHOICES_FIRST : 0;
         return html([...chosen, ...(folded ? rest.slice(0, CHOICES_FIRST) : rest)]) + (folded ? moreChoice('archetypes', folded) : '');
     }
@@ -3056,22 +3064,31 @@
         /** With the choices that would leave something. */
         const row = (key, label, all, more = '') => rowOf(key, label, () => {
             const list = all.filter(([value]) => tally[key].get(value) || sift[key].includes(value));
-            return `<div class="sm-choices" role="group" aria-label="${label}">${list.map(([value, say]) => choice(key, value, say)).join('') || '<p>Nothing to choose from here.</p>'}${more}</div>`;
+            return `<div class="sm-tags${key === 'through' ? ' is-wide' : ''}" role="group" aria-label="${label}">${list.map(([value, say]) => choice(key, value, say)).join('') || '<p>Nothing to choose from here.</p>'}${more}</div>`;
         });
         const archetypes = () => `${choices.archetypes.size <= FIND_FROM ? '' : `<label class="sm-filter-find">${FIND_ICON}<span class="cb-visually-hidden">Find an archetype</span>
                 <input id="sm-archetype-words" type="search" data-find="archetypes" value="${esc(route.sought)}" placeholder="Find an archetype" autocomplete="off" spellcheck="false" enterkeyhint="done"></label>`}
-                <div class="sm-choices" id="sm-archetypes" role="group" aria-label="Archetype">${archetypesHtml()}</div>`;
+                <div class="sm-tags" id="sm-archetypes" role="group" aria-label="Archetype">${archetypesHtml()}</div>`;
+        /** What the cards do, in groups: the first ones, those with something chosen, and the others when they're asked for. */
+        const roles = () => {
+            const groups = routes.roles.map(([group, list]) => [group, list.filter(([slug]) => tally.roles.get(slug) || sift.roles.includes(slug))]).filter(([, list]) => list.length);
+            const shown = groups.filter(([, list], i) => i < GROUPS_FIRST || route.every.has('roles') || list.some(([slug]) => sift.roles.includes(slug)));
+            const folded = groups.filter(group => !shown.includes(group)).reduce((sum, [, list]) => sum + list.length, 0);
+            return `<div class="sm-tag-groups">${shown.map(([group, list]) => `<div class="sm-tags" role="group" aria-label="${group}"><h4 aria-hidden="true">${group}</h4>${list.map(([slug, name, short]) => choice('roles', slug, short, name)).join('')}</div>`).join('') || '<p>Nothing to choose from here.</p>'}
+                ${folded ? moreChoice('roles', folded) : ''}</div>`;
+        };
         const kinds = [['', 'All'], ...SORTS.filter(([value]) => choices.kinds.has(value))];
         const props = PROPS.filter(value => tally.props.get(value) || sift.props.includes(value));
         const through = [...tally.through].filter(([id]) => !sift.through.includes(id)).sort((a, b) => b[1] - a[1] || routes.byId.get(a[0]) - routes.byId.get(b[0])).map(([id]) => id);
         const folded = route.every.has('through') || through.length <= CHOICES_FIRST + 1 ? 0 : through.length - CHOICES_FIRST;
         const names = list => list.map(value => [value, value]);
         return `${kinds.length < 3 ? '' : `<div class="sm-segments" role="group" aria-label="Kind of card">${kinds.map(([value, say]) => `<button type="button" data-kind-of="${value}" aria-pressed="${sort === value}"${!value || tally.kinds.get(value) || sort === value ? '' : ' disabled'}>${say}</button>`).join('')}</div>`}
-            ${sort === 'spells' || sort === 'traps' ? part(sort === 'spells' ? 'Kind of Spell' : 'Kind of Trap', 'sm-choices', props.map(value => choice('props', value)).join('')) : !choices.kinds.has('monsters') && !choices.kinds.has('extra') ? '' : `
+            ${sort === 'spells' || sort === 'traps' ? part(sort === 'spells' ? 'Kind of Spell' : 'Kind of Trap', 'sm-tags', props.map(value => choice('props', value)).join('')) : !choices.kinds.has('monsters') && !choices.kinds.has('extra') ? '' : `
             ${part('Attribute', 'sm-attrs', ATTRIBUTES.map(name => sign('attrs', name, name, lineIcon(window.AttributeIcons[name][1]), ` style="--ink: ${window.AttributeIcons[name][0]}"`)).join(''))}
             ${part(levelWord(), 'sm-levels', Array.from({ length: 12 }, (_, i) => sign('levels', i + 1, `${levelWord()} ${i + 1}`, i + 1)).join(''))}`}
             <div class="sm-panel-rows">
             ${rowOf('archetypes', 'Archetype', archetypes)}
+            ${rowOf('roles', 'What it does', roles)}
             ${sort === 'spells' || sort === 'traps' ? '' : row('types', 'Type', names([...choices.types.keys()].sort())) + row('traits', 'Monster kind', names(TRAITS))}
             ${row('ends', 'Ends up', ENDS)}
             ${row('through', 'Goes through', [...sift.through, ...(folded ? through.slice(0, CHOICES_FIRST) : through)].map(id => [id, nameAt(routes.byId.get(id))]), folded ? moreChoice('through', folded) : '')}
@@ -3170,7 +3187,7 @@
             const choice = key === 'through' || key === 'levels' ? Number(value) : value, on = route.sift[key];
             siftBy({ [key]: on.includes(choice) ? on.filter(x => x !== choice) : [...on, choice] });
         } else if (siftMore !== undefined) {
-            const n = siftMore === 'archetypes' ? 0 : button.parentElement.children.length - 1; // the archetypes start over, A-Z
+            const n = siftMore === 'archetypes' ? 0 : button.parentElement.querySelectorAll('.sm-tag').length; // the archetypes start over, A-Z
             route.every.add(siftMore);
             renderPanel();
             $('sm-panel').querySelectorAll(`[data-sift="${siftMore}"]`)[n].focus({ preventScroll: true });
@@ -3376,8 +3393,9 @@
         return !past() ? known : [...new Set([...known, ...labelOrder])].filter(i => map.stars[i].born <= time.goal).slice(0, 8);
     }
 
+    /** The button for a route is in the top bar; this one is for phones, which have no room for it there. */
     const headHtml = () => `<div class="sm-head">${title('h1', 'Search map')}
-                <button type="button" class="sm-route-open" data-route-open>${ROUTE_ICON}Find a route</button></div>`;
+                <button type="button" class="cb-btn sm-route-open" data-route-open>${ROUTE_ICON}Find a route</button></div>`;
     /** What the colours of the stars mean. */
     const inksHtml = () => `<div class="sm-inks">${[...new Set(map.stars.map(s => s.attribute))].filter(a => a !== 'DIVINE').sort().map(a => `<span><i style="--ink: ${ATTRIBUTE_INK[a]}"></i>${a}</span>`).join('')}</div>`;
 
