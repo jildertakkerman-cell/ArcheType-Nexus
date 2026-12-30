@@ -235,7 +235,7 @@ function materialFinder(cards, engine) {
  *
  * With `more`, as those take a lot of duels to try for every card a search finds: a card of a certain name or kind in one of
  * the other PLACES, and what has to happen to the card itself, "If this card is Tributed": EVENTS in search-needs.js. Those
- * have `act`, and in their `say` "{}" is the card.
+ * have `act`, and in their `say` "{}" is the card. "If a "Mathmech" monster is Special Summoned" has both: OTHERS.
  */
 const TRAP = 'trap', ANY = 'any'; // any: a monster that has nothing to do with it
 function namedFinder(cards, engine) {
@@ -252,7 +252,7 @@ function namedFinder(cards, engine) {
     ];
     const has = (text, word) => new RegExp(`(?:^|[^\\w-])${word}(?![\\w-])`).test(text), least = (a, b) => a.text.length - b.text.length || a.id - b.id;
     const SPELL = '(?:1|an?) (?:other )?(?:(Normal|Quick-Play|Continuous|Equip|Field|Ritual) )?Spell(?: Card)?\\b(?!\\/| (?:or|and) )';
-    const IN_HAND = new RegExp(`\\bdiscard(?:ing)? ${SPELL}|\\b(?:send|reveal|banish|place|return|shuffle)(?:ing)? ${SPELL}[^.;:●]{0,40}\\bhand\\b`, 'g');
+    const IN_HAND = new RegExp(`\\bdiscard(?:ing)? ${SPELL}|\\b(?:send|reveal|banish|place|return|shuffle)(?:ing)? ${SPELL}[^.;:●]{0,40}\\bhand\\b|\\b[Aa]dd ${SPELL} from your hand\\b`, 'g');
     const IN_ZONE = '(?: (?:is|are))?(?: face-up)? in (?:the|your|an?|any|either) Field Zones?\\b';
     const ON_FIELD = new RegExp(`(?<!\\bthis (?:face-up )?)\\bcards?${IN_ZONE}|\\bField Spells?(?: Cards?)?(?:${IN_ZONE}|(?: is| are)?(?: face-up)? on the field\\b| you control\\b)|\\bcontrol a (?:[^.;●"]{0,40} )?Field Spell\\b`);
     const IS_ACTIVATED = /\b(?:[Ww]hen|[Ii]f)(?: you activate)? (?:an? )?(?:Set )?(Normal |[\w\/]*)Trap(?: Cards?)?(?: or effect)?(?: (?:is|was) activated\b|(?=[ ,(:]))/g;
@@ -266,6 +266,14 @@ function namedFinder(cards, engine) {
         { spell: 'banished', say: 'that is banished', forms: [new RegExp(`\\b[Tt]arget ${N}(?:of your )?(?:banished )(${A_CARD})`, 'g'), new RegExp(`\\b[Tt]arget ${N}(?:of your )(${A_CARD})(?:,? that (?:is|are) banished)`, 'g')] },
         { spell: 'faceup', say: 'face-up in your Extra Deck', forms: [new RegExp(`\\b${N}face-up (${A_CARD})(?: in| from) your Extra Deck`, 'g')] }
     ];
+    // What has to happen to another card of a certain kind. `spell` is where that is before it
+    const DECK = '(?=(?:["\u201c][^"\u201d]*["\u201d]|[^."\u201c])*\\bDeck\\b)', WHEN = `\\b(?:[Ii]f|[Ww]hen) (?:an?|another) (?:face-up )?(${A_CARD}|monster ${Q})(?:\\(s\\))?`;
+    const OTHERS = [
+        { act: 'summonNamed', spell: 'banished', say: what => `a card effect that Special Summons ${what}`, form: new RegExp(`${WHEN} (?:is|are) (?:Normal(?:,| or) |Flip(?:,| or) )*Special Summoned\\b(?! (?:to a zone|from|by|at the))${DECK}`, 'g') },
+        { act: 'normalNamed', spell: 'hand', say: what => `${what} to Normal Summon`, form: new RegExp(`${WHEN} (?:is|are) Normal Summoned\\b${DECK}`, 'g') },
+        { act: 'destroyNamed', spell: 'banished', say: what => `a card effect that destroys ${what}`, form: new RegExp(`${WHEN} (?:you control |on the field )?(?:is|are) destroyed by (?:battle or )?(?:by )?(?:an? )?(?:card )?effect\\b${DECK}`, 'g') }
+    ];
+    const BY_ONE = new RegExp(`\\b[Tt]his card (?:is|was) (?:Normal Summoned,? or )?Special Summoned by the effect of an? (${A_CARD})${DECK}`, 'g');
     const spells = property => cards.filter(c => c.kind === 7 && !c.forbidden && c.property === property).sort(least).slice(0, TRIES + 1);
     return card => {
         const found = new Map();
@@ -290,14 +298,15 @@ function namedFinder(cards, engine) {
             if (!found.has(say)) found.set(say, { say, fields });
         }));
         const unnamed = card.text.replace(/\s+/g, ' ').replace(new RegExp(Q, 'g'), '""');
-        [...unnamed.matchAll(IN_HAND)].map(m => m[1] || m[2] || '').forEach(property => addSpell(`1 other ${property && `${property} `}Spell in hand`, 'hand', property || 'Normal'));
+        [...unnamed.matchAll(IN_HAND)].map(m => m[1] || m[2] || m[3] || '').forEach(property => addSpell(`1 other ${property && `${property} `}Spell in hand`, 'hand', property || 'Normal'));
         if (ON_FIELD.test(unnamed)) addSpell('a Field Spell on your field', 'field', 'Field');
         const traps = card.kind <= 6 ? [...unnamed.matchAll(IS_ACTIVATED)].filter(m => /activate/.test(m[0])) : [];
         if (traps.length) {
             const what = traps.every(m => m[1] === 'Normal ') ? 'Normal Trap' : 'Trap';
             [[`a ${what} you can activate`, [TRAP]], [`2 ${what}s you can activate`, [TRAP, TRAP]]].forEach(([say, list]) => found.set(say, { say, fields: [list], spell: 'set' }));
         }
-        eventsIn(card).forEach(({ way, say }) => found.set(say, { say, fields: [[]], act: way, more: true }));
+        const events = eventsIn(card), addEvent = ({ way, say }) => found.set(say, { say, fields: [[]], act: way, more: true });
+        events.filter(e => !e.isLast).forEach(addEvent);
         if (card.kind <= 2 && card.level > 6 && /\bTribute Summon/.test(card.text)) found.set(TWO, { say: TWO, fields: [[ANY, ANY]], spell: 'field', more: true });
         const text = card.text.replace(/\s+/g, ' ');
         PLACES.forEach(({ spell, say: where, forms }) => forms.forEach(form => [...text.matchAll(form)].forEach(([all, number, words]) => {
@@ -314,6 +323,17 @@ function namedFinder(cards, engine) {
             const say = `${n > 1 ? `${n} ` : exact ? '' : /^[AEIOU]/.test(one.replace(/^"/, '')) ? 'an ' : 'a '}${one} ${n > 1 ? where.replace('that is', 'that are') : where}`;
             if (!found.has(say)) found.set(say, { say, fields, spell, more: true });
         })));
+        OTHERS.forEach(({ act, spell, say: about, form }) => [...text.matchAll(form)].forEach(([, noun]) => {
+            const { some, fits } = readNoun(noun), what = noun.replace(/["\u201c]([^"\u201d]+)["\u201d]/g, '"$1"').replace(/-Type\b/g, '').trim();
+            const list = !some ? [] : cards.filter(c => c !== card && c.kind < 2 && !c.forbidden && fits(c) && (spell !== 'hand' || c.level < 5)).sort((a, b) => a.kind - b.kind || least(a, b));
+            const say = about(`${/^[AEIOU]/.test(what.replace(/^"/, '')) ? 'an' : 'a'} ${what}`);
+            if (list.length && !found.has(say)) found.set(say, { say, fields: list.slice(0, TRIES).map(c => [c.id]), spell, act, more: true });
+        }));
+        [...text.matchAll(BY_ONE)].forEach(([, noun]) => {
+            const what = noun.replace(/["\u201c]([^"\u201d]+)["\u201d]/g, '"$1"').replace(/-Type\b/g, '').trim(), say = `the effect of ${/^[AEIOU]/.test(what.replace(/^"/, '')) ? 'an' : 'a'} ${what} that Special Summons {}`;
+            if (card.kind === 1 && !found.has(say)) found.set(say, { say, fields: [[]], act: 'specialNamed', more: true });
+        });
+        events.filter(e => e.isLast).forEach(addEvent);
         return [...found.values()];
     };
 }

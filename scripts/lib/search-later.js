@@ -31,9 +31,11 @@ function sentenceOf(card, say) {
 }
 
 const BATTLE = /\bBattle (?:Phase|Step)\b|\bby battle\b|\bbattle(?:s|d| damage)\b|\bdamage (?:calculation|step)\b(?!\))|\b(?:declares?|declared) an attack\b|\battack is declared\b|\battacked\b|\bthis card attacks?\b/i;
-const BY_EFFECT = /\bby battle\b[^:]*\beffect\b|\beffect\b[^:]*\bby battle\b/i; // "destroyed by battle or card effect" can be done without a battle
+const BY_EFFECT = /\bby battle\b[^:]*\beffect\b|(?<!Summoned by the )\beffect\b[^:]*\bby battle\b/i; // "destroyed by battle or card effect" can be done without a battle
 const OPPONENT = /\b(?:when|if|while|during|after|each time)\b[^.;]*\b(?:your )?opponent(?:'s)?\b/i;
 const THEIRS = /\btarget\b[^.;:]*\byour opponent (?:controls|has)\b/i; // there's nothing of theirs to target yet
+// "... up to the number of monsters your opponent controls", but not "then, if your opponent controls a monster, you can ..."
+const OF_THEIRS = /\byour opponent (?:controls|has)\b|(?<!\b(?:to|on) )\byour opponent's (?:banished|GY|Graveyard|hand|field)\b/i, MAYBE = /[,;]\s+(?:(?:and|but|then|also),? )*(?:you can|if(?! you do\b)|when)\b.*$/i;
 const LATER = /\bStandby Phase\b|\bDraw Phase\b|\b(?:in|during|of) (?:the|your) next turn\b|\bfollowing turn\b|\bprevious turn\b|\bexcept (?:the|during the) turn (?:this card|it) (?:was|is)\b|\bnormal draw\b|\bturn after\b|\blast turn\b/i;
 const CHANCE = /\btoss a coin\b|\bcoin toss\b|\broll a (?:six-sided )?die\b|\byour opponent (?:randomly |then )?(?:chooses|picks|selects|adds)\b/i;
 
@@ -48,6 +50,7 @@ function whyLater(card, say) {
     const own = reasonIn(card, waitsFor(before), before, quote);
     if (own !== 'unknown' && own !== 'trap') return { reason: REASONS.indexOf(own), quote };
     const both = lead ? reasonIn(card, `${waitsFor(lead)} ${waitsFor(before)}`, before, quote) : own;
+    if (both === 'unknown' && OF_THEIRS.test(waitsFor(before).replace(/^[^]*?:(?=\s|$)/, '') + quote.slice(before.length).replace(MAYBE, ''))) return { reason: REASONS.indexOf('opponent'), quote };
     return { reason: REASONS.indexOf(both), quote: both === own ? quote : `${lead.replace(/\.$/, '')} \u2026 ${quote}` };
 }
 function reasonIn(card, early, before, quote) {

@@ -16,7 +16,8 @@ const WAYS = [
 /**
  * What can happen to a card that its text waits for: "If this card is Tributed: You can add ...". `needs` is what the text
  * has to say, `{}` in `say` is the card; route-player.mjs has a made-up Spell for each `way` that does it. extra: also to one
- * that's still in the Extra Deck; only: the kinds of card it's for, as in cards/index.json.
+ * that's still in the Extra Deck; only: the kinds of card it's for, as in cards/index.json; first: only for the card that a
+ * route starts with; also: for a card like this too, whatever its text waits for.
  */
 const IT = '\\b[Tt]his (?:[\\w/-]+ ){0,4}(?:card|monster)\\b(?: on the field)?', UP_TO = '[^.;\u25cf:]{0,60}?';
 const EVENTS = [
@@ -26,7 +27,16 @@ const EVENTS = [
     { way: 'banish', say: 'a way to banish {}', needs: new RegExp(`${IT}(?: in your possession)? (?:is|was) banished\\b`) },
     { way: 'return', say: 'a way to return {} to the hand', needs: new RegExp(`${IT}${UP_TO} (?:returned|returns) (?:from the field )?to (?:the|your) hand|${IT} leaves the field`) },
     { way: 'flip', say: 'a card effect that flips {} face-up', needs: /\bFLIP:|\bflipped face-up/, only: [0, 1, 2] },
-    { way: 'special', say: 'a card effect that Special Summons {}', needs: new RegExp(`${IT} is (?:Normal or |Normal, Flip,? or |Flip or |Tribute or )?(?:Special )?Summoned`), only: [1] },
+    { way: 'special', say: 'a card effect that Special Summons {}', needs: new RegExp(`${IT} is (?:Normal or |Normal, Flip,? or |Flip or |Tribute or )?(?:Special )?Summoned`), only: [1],
+        also: card => card.level > 6 || /\bCannot be Normal Summoned/i.test(card.text) }, // it has to get to the field somehow
+    { way: 'specialDeck', say: 'a card effect that Special Summons {} from the Deck', needs: new RegExp(`${IT} is Special Summoned from (?:the|your) (?:Main )?Deck`), only: [1], first: true },
+    { way: 'specialGrave', say: 'a card effect that Special Summons {} from the GY', needs: new RegExp(`${IT} is Special Summoned from (?:the|your) (?:GY|Graveyard)`), only: [1] },
+    { way: 'specialMonster', say: 'a monster effect that Special Summons {}', needs: new RegExp(`${IT} is (?:Normal or )?Special Summoned by (?:a|the effect of a) monster(?:'s)?(?: effect)?\\b`), only: [1] },
+    { way: 'faceup', say: 'a way to put {} face-up in your Extra Deck', needs: new RegExp(`${IT} is added to your Extra Deck face-up`), only: [0, 1, 2] },
+    ...['WATER', 'Dragon'].map(what => ({
+        way: `cost${what}`, say: `a ${what} monster’s effect that sends {} to the GY as its cost`, only: [0, 1, 2],
+        needs: new RegExp(`${IT} is sent to (?:the|your) (?:GY|Graveyard) to activate (?:a|the effect of a) ${what} monster\\b`)
+    })),
     { way: 'ritual', say: 'a way to Ritual Summon {}', needs: /./, only: [2] },
     ...['Fusion', 'Synchro', 'Xyz', 'Link'].map(how => ({
         way: how.toLowerCase(), say: `${how === 'Xyz' ? 'an' : 'a'} ${how} Summon with {} as material`, only: [0, 1, 2, 3, 4, 5, 6],
@@ -38,13 +48,20 @@ const EVENTS = [
     })),
     { way: 'destroyOther', say: 'a card effect that destroys another card', needs: /\b[Ii]f (?:another card|a card|a monster)(?:\(s\))? (?:on the field )?(?:is|are) destroyed by (?:a )?card effect/ },
     { way: 'tributeOther', say: 'a way to Tribute another monster', needs: /\b[Ii]f a monster(?:\(s\))? is Tributed\b/ },
+    { way: 'detach', say: 'an Xyz Monster’s effect that detaches {}', needs: new RegExp(`${IT} is detached from an Xyz Monster`), only: [0, 1, 2] },
+    { way: 'counters', say: 'a way to put counters on {}', needs: /\b[Cc]ounters?\b(?! Traps?\b)/ },
+    { way: 'banishOther', say: 'a way to banish another monster', needs: /\b[Ii]f (?:another|a) (?:monster|card)(?:\(s\))? (?:on the field )?(?:is|are) banished\b/ },
     { way: 'place', say: 'a way to place {} in your Spell & Trap Zone', needs: new RegExp(`${IT} is placed in (?:the|your) Spell & Trap Zone`), extra: true },
     { way: 'equip', say: 'a way to equip {} to a monster', needs: new RegExp(`${IT} is equipped to a monster`), extra: true, only: [0, 1, 2, 3, 4, 5, 6] }
 ];
-/** What a card waits for before it gets something out of the Deck: only the sentences about that count, with the list that goes with them. */
+/**
+ * What a card waits for before it gets something out of the Deck: only the sentences about that count, with the list that
+ * goes with them. isLast: its text doesn't ask for it, so it's there for when nothing else works.
+ */
 function eventsIn(card) {
     const parts = card.text.replace(/\s+/g, ' ').replace(/["\u201c][^"\u201d]+["\u201d]/g, name => name.replace(/\./g, '')).split(/(?<=\.)\s+(?!\u25cf)/).filter(part => /\bDeck\b/.test(part));
-    return EVENTS.filter(e => (!e.only || e.only.includes(card.kind)) && parts.some(part => e.needs.test(part)));
+    const waits = e => parts.some(part => e.needs.test(part)), all = EVENTS.filter(e => !e.only || e.only.includes(card.kind));
+    return [...all.filter(waits), ...all.filter(e => !!e.also && parts.length > 0 && !waits(e) && e.also(card)).map(e => ({ ...e, isLast: true }))];
 }
 
 /** What a need says of the ways to the GY: { at: which card of the route has to go there, way }; null when it's not about that. */

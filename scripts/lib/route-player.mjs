@@ -41,6 +41,7 @@ const MAX_ACTIONS = 14;         // plays in one Main Phase
 const MAX_DUELS = 80;           // per route and per kind of help
 const MAX_PAIR_DUELS = 24;       // when it takes two things
 const MAX_PAIRS = 24;           // of two things
+const NORMAL_SPELL = 0x2, NORMAL_TRAP = 0x4, EFFECT_MONSTER = 0x21, SYNCHRO = 0x2000, XYZ = 0x800000;
 const MAX_ANSWERS = 8;          // tried per choice point
 const MAX_REVEALS = 48;         // tried of the cards to reveal or send away first
 const ASKS = 3;                 // the kind of hint that says what the next choice is for (HINT_SELECTMSG)
@@ -59,6 +60,8 @@ const ATTRIBUTES = Object.keys(MONSTERS);
 const UNFIT = new Map([FILLER, ...Object.values(MONSTERS)].map((code, i) => [code, 999999980 + i]));
 /** Any monster, for "2 other monsters on your field". */
 export const PLAIN = UNFIT.get(FILLER);
+/** What the rest of the Deck is: the one or the other, for Lua that takes a card of it. */
+const FILLERS = `${FILLER},${PLAIN}`;
 /** The Attributes that a card text names. */
 export const attributesIn = text => ATTRIBUTES.filter(a => new RegExp(`\\b${a}\\b`).test(text));
 
@@ -96,7 +99,7 @@ const HAPPENS = {
             e2:SetReset(RESET_EVENT|(RESETS_STANDARD&~RESET_TURN_SET))
             tc:RegisterEffect(e2)
         end` },
-    equip: { from: 'LOCATION_HAND|LOCATION_GRAVE|LOCATION_MZONE|LOCATION_EXTRA', at: 'hgfe', act: `local mc=Duel.GetMatchingGroup(Card.IsCode,tp,LOCATION_DECK,0,nil,PLAIN):GetFirst()
+    equip: { from: 'LOCATION_HAND|LOCATION_GRAVE|LOCATION_MZONE|LOCATION_EXTRA', at: 'hgfe', act: `local mc=Duel.GetMatchingGroup(Card.IsCode,tp,LOCATION_DECK,0,nil,FILLERS):GetFirst()
         Duel.SpecialSummon(mc,0,tp,tp,true,true,POS_FACEUP)
         if Duel.Equip(tp,tc,mc) then
             local e2=Effect.CreateEffect(e:GetHandler())
@@ -107,13 +110,37 @@ const HAPPENS = {
             tc:RegisterEffect(e2)
         end` }
 };
-Object.values(HAPPENS).forEach((h, i) => { h.code = 999999950 + i; });
-for (const [way, act] of [['destroyOther', 'Duel.Destroy(tc,REASON_EFFECT)'], ['tributeOther', 'Duel.Release(tc,REASON_EFFECT)']]) {
-    HAPPENS[way] = { code: 999999970 + Object.keys(HAPPENS).length, act: `local tc=Duel.GetMatchingGroup(Card.IsCode,tp,LOCATION_DECK,0,nil,PLAIN):GetFirst()
+Object.assign(HAPPENS, {
+    specialDeck: { from: 'LOCATION_HAND', at: 'h', act: 'Duel.SendtoDeck(tc,nil,0,REASON_RULE) Duel.SpecialSummon(tc,0,tp,tp,false,false,POS_FACEUP)' },
+    specialGrave: { from: 'LOCATION_HAND|LOCATION_GRAVE', at: 'hg', act: 'if not tc:IsLocation(LOCATION_GRAVE) then Duel.SendtoGrave(tc,REASON_RULE) end Duel.SpecialSummon(tc,0,tp,tp,false,false,POS_FACEUP)' },
+    specialMonster: { from: 'LOCATION_HAND|LOCATION_GRAVE', at: 'hg', act: 'Duel.SpecialSummon(tc,0,tp,tp,false,false,POS_FACEUP)', monster: {} },
+    faceup: { from: 'LOCATION_HAND|LOCATION_ONFIELD', at: 'hfs', act: 'Duel.SendtoExtraP(tc,tp,REASON_EFFECT)' },
+    costWATER: { from: 'LOCATION_HAND|LOCATION_MZONE', at: 'hf', act: 'Duel.SendtoGrave(tc,REASON_COST)', monster: { attribute: 0x2 }, cost: true },
+    costDragon: { from: 'LOCATION_HAND|LOCATION_MZONE', at: 'hf', act: 'Duel.SendtoGrave(tc,REASON_COST)', monster: { race: 0x2000n }, cost: true },
+    detach: { from: 'LOCATION_HAND|LOCATION_MZONE', at: 'hf', monster: { type: EFFECT_MONSTER | XYZ }, cost: true,
+        act: `local mc=Duel.GetMatchingGroup(Card.IsCode,tp,LOCATION_DECK,0,nil,FILLERS):GetFirst()
+        Duel.SpecialSummon(mc,0,tp,tp,true,true,POS_FACEUP)
+        Duel.Overlay(mc,Group.FromCards(tc))
+        Duel.SendtoGrave(tc,REASON_COST)` },
+    // As many of every kind as it can have
+    counters: { from: 'LOCATION_ONFIELD', at: 'fs', act: `for kind=1,0xfff do
+            local n=0
+            while n<12 and tc:IsCanAddCounter(kind,1) do tc:AddCounter(kind,1) n=n+1 end
+        end` },
+    // "Special Summoned by the effect of a "Gladiator Beast" monster": one that is a card of every archetype, and of every Type
+    specialNamed: { from: 'LOCATION_HAND|LOCATION_GRAVE', at: 'hg', act: 'Duel.SpecialSummon(tc,GLADIATOR,tp,tp,false,false,POS_FACEUP)', monster: { type: EFFECT_MONSTER | SYNCHRO, race: 0x3ffffffn, attribute: 0x7f, isAll: true } },
+    // To a card of a certain kind, which namedFinder() put among the banished ones or in hand
+    summonNamed: { act: 'Duel.SpecialSummon(Duel.GetFieldGroup(tp,LOCATION_REMOVED,0):GetFirst(),0,tp,tp,true,true,POS_FACEUP)' },
+    destroyNamed: { act: 'local tc=Duel.GetFieldGroup(tp,LOCATION_REMOVED,0):GetFirst() Duel.SpecialSummon(tc,0,tp,tp,true,true,POS_FACEUP) Duel.Destroy(tc,REASON_EFFECT)' },
+    normalNamed: { act: 'Duel.Summon(tp,Duel.GetMatchingGroup(Card.IsSummonable,tp,LOCATION_HAND,0,nil,true,nil):GetFirst(),true,nil)' }
+});
+for (const [way, act] of [['destroyOther', 'Duel.Destroy(tc,REASON_EFFECT)'], ['tributeOther', 'Duel.Release(tc,REASON_EFFECT)'], ['banishOther', 'Duel.Remove(tc,POS_FACEUP,REASON_EFFECT)']]) {
+    HAPPENS[way] = { act: `local tc=Duel.GetMatchingGroup(Card.IsCode,tp,LOCATION_DECK,0,nil,FILLERS):GetFirst()
         Duel.SpecialSummon(tc,0,tp,tp,true,true,POS_FACEUP)
         ${act}` };
 }
-const FLIP = 'flip', eventOf = way => EVENTS.find(e => e.way === way);
+Object.values(HAPPENS).forEach((h, i) => { h.code = 999999940 + i; }); // READY_TRAP, FUSE and UNFIT have the numbers from 999999978 on
+const FLIP = 'flip', eventOf = way => EVENTS.find(e => e.way === way) || {};
 /** The same for an Extra Deck monster that a route starts with: a Spell that Summons it the way it says, or any way. */
 const SUMMONS = [['Fusion', 0x40, 'SUMMON_TYPE_FUSION'], ['Synchro', 0x2000, 'SUMMON_TYPE_SYNCHRO'], ['Xyz', 0x800000, 'SUMMON_TYPE_XYZ'], ['Link', 0x4000000, 'SUMMON_TYPE_LINK'], ['Special', 0, '0']]
     .map(([how, type, reason], i) => ({ way: how, type, reason, code: 999999994 + i, say: `a way to ${how} Summon {0}` }));
@@ -158,7 +185,6 @@ export const HELP = [
 ];
 
 const CORE_SCRIPTS = ['constant.lua', 'utility.lua'];
-const NORMAL_SPELL = 0x2, NORMAL_TRAP = 0x4;
 const EXTRA_DECK = 0x40 | 0x2000 | 0x800000 | 0x4000000; // Fusion, Synchro, Xyz and Link Monsters
 const SUMMON_IT = 509n;         // the engine asks which card to Special Summon (HINTMSG_SPSUMMON)
 const PATHS = 16;               // duels to see how a route's cards can end up on the field
@@ -265,7 +291,7 @@ function s.initial_effect(c)
         local tc=Duel.SelectMatchingCard(tp,aux.TRUE,tp,LOCATION_EXTRA,0,1,1,nil):GetFirst()
         if not tc:IsCanBeSpecialSummoned(e,${reason},tp,${!type},${!type}) then return end
         if tc:IsType(TYPE_XYZ) then
-            local all=Duel.GetMatchingGroup(Card.IsCode,tp,LOCATION_DECK,0,nil,${FILLER})
+            local all=Duel.GetMatchingGroup(Card.IsCode,tp,LOCATION_DECK,0,nil,${FILLERS})
             local two=Group.CreateGroup()
             for m in aux.Next(all) do if #two<math.max(2,tc.minxyzct or 2) then two:AddCard(m) end end
             Duel.Overlay(tc,two)
@@ -275,14 +301,15 @@ function s.initial_effect(c)
     end)
     c:RegisterEffect(e1)
 end`));
-    Object.values(HAPPENS).forEach(({ code, from, act }) => scripts.set(`c${code}.lua`, `local s,id=GetID()
+    // The engine puts a made-up Xyz or Synchro Monster in the Extra Deck instead of the hand
+    Object.values(HAPPENS).forEach(({ code, from, act, monster, cost }) => scripts.set(`c${code}.lua`, `local s,id=GetID()
 function s.initial_effect(c)
     local e1=Effect.CreateEffect(c)
-    e1:SetType(EFFECT_TYPE_ACTIVATE)
-    e1:SetCode(EVENT_FREE_CHAIN)
-    e1:SetOperation(function(e,tp)
+    ${monster ? 'e1:SetType(EFFECT_TYPE_IGNITION) e1:SetRange(LOCATION_HAND|LOCATION_EXTRA) e1:SetCountLimit(1)' : 'e1:SetType(EFFECT_TYPE_ACTIVATE) e1:SetCode(EVENT_FREE_CHAIN)'}
+    e1:${cost ? 'SetCost' : 'SetOperation'}(function(e,tp,eg,ep,ev,re,r,rp,chk)
+        ${cost ? `if chk==0 then return Duel.IsExistingMatchingCard(aux.TRUE,tp,${from},0,1,e:GetHandler()) end` : ''}
         ${from ? `local tc=Duel.SelectMatchingCard(tp,aux.TRUE,tp,${from},0,1,1,e:GetHandler()):GetFirst()` : ''}
-        ${act.replace('PLAIN', PLAIN)}
+        ${act.replace('FILLERS', FILLERS).replace('GLADIATOR', '101')}
     end)
     c:RegisterEffect(e1)
 end`));
@@ -323,7 +350,9 @@ end`);
         }
         return scripts.get(name);
     };
-    const data = new Map([...TO_GY, ...SUMMONS, ...Object.values(HAPPENS), { code: FUSE }].map(({ code }) => [code, { ...TOKEN, code, type: NORMAL_SPELL, level: 0, attribute: 0, race: 0n }]));
+    const allSets = [...new Set([...rows.values()].flatMap(row => cardData(row).setcodes))];
+    const data = new Map([...TO_GY, ...SUMMONS, ...Object.values(HAPPENS), { code: FUSE }].map(({ code, monster }) => [code, { ...TOKEN, code, ...(monster ? { type: EFFECT_MONSTER, level: 12, ...monster, ...(monster.isAll && { setcodes: allSets }) } : { type: NORMAL_SPELL, level: 0, attribute: 0, race: 0n }) }]));
+    if (new Set([...data.keys(), READY_TRAP, ...UNFIT.values()]).size < data.size + 1 + UNFIT.size) throw new Error('two made-up cards have the same number');
     data.set(READY_TRAP, { ...TOKEN, code: READY_TRAP, type: NORMAL_TRAP, level: 0, attribute: 0, race: 0n });
     UNFIT.forEach((code, real) => data.set(code, { ...cardData(rows.get(real)), code, alias: 0 }));
     const isUnfit = new Set(UNFIT.values());
@@ -746,7 +775,7 @@ end`);
         const inOne = more => more.say && more.type === undefined && !more.materials;
         // A card of a certain name on the field, a Spell or something that happens to it, which only its own text can tell
         const inHelp = o => HELP.some(h => inOne(h) && h.say === sayAt(o.say, stuck) && mayHelp(h, stuck)); // tried already
-        const others = needs ? [] : extraFirst ? (only ? [true, false] : [best.arrived]).flatMap(usual => withSummon(route[0], named[0] || [], usual)) : (named[stuck] || []).filter(o => !inHelp(o));
+        const others = needs ? [] : extraFirst ? (only ? [true, false] : [best.arrived]).flatMap(usual => withSummon(route[0], named[0] || [], usual)) : (named[stuck] || []).filter(o => !inHelp(o) && !(stuck && eventOf(o.act).first));
         for (const one of others.filter(o => !only || sayAt(o.say, 0) === only)) {
             const say = sayAt(one.say, extraFirst ? 0 : stuck);
             for (const codes of one.fields.filter(apart)) {

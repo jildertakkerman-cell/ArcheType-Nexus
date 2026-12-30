@@ -82,6 +82,7 @@ const CHUNK = 30;               // routes a process gets at a time
 const STUCK = 90000;            // milliseconds for one of them; there are cards that have the engine try things without end
 const PART = 100;               // Extra Deck monsters at a time for a route that takes too long with all of them
 const MIN_KEPT = 0.6;           // when fewer of last week's routes still work, something is wrong with the check
+const MANY_LOST = 0.01;         // ... and when fewer than that are gone, this many get a warning in the weekly log
 const EXTRA_TYPES = 0x40 | 0x2000 | 0x800000 | 0x4000000; // the same in cards.cdb
 const EXTRA_DECK = kind => kind >= 3 && kind <= 6, FUSION = 3, TRAP_CARD = 8;
 /** Whether a card with this text Fusion Summons something: "Fusion Summon 1 Fusion Monster from your Extra Deck". */
@@ -321,20 +322,22 @@ async function main() {
         /** The same for what's long to try; not for a way to the GY that's in HELP for this card too. */
         const takesMore = (id, need, at) => namedOf(id).some(n => n.more && takes(n.say, need, at) && !(need < kinds && waysIn(textOf(id)).includes(n.act)));
         /** Whether a route only works with that. Routes of three steps aren't made with those: there are a great many, and so much has to be there for them. */
-        const isSetUp = route => {
-            const { need } = verdictOf(...route), users = route.slice(0, -1);
-            return users.some((id, i) => takesMore(id, need, i)) && !users.some((id, i) => namedOf(id).some(n => !n.more && takes(n.say, need, i)));
+        const isSetUp = (route, need = verdictOf(...route).need) => {
+            const users = route.slice(0, -1), whole = [says[need], restOf(says[need])];
+            return users.some((id, i) => takesMore(id, need, i)) && !users.some((id, i) => namedOf(id).some(n => !n.more && whole.includes(n.say.replace('{}', `{${i}}`))));
         };
         /**
          * What a route of more steps may need. When one of its two steps takes something that's long to try, that's only what the
-         * first one needs, or else what the second one does; a route that takes both isn't looked for.
+         * first one needs, or else what the second one does; a route that takes both isn't looked for. One that worked last
+         * week gets what it needed then, also when it has three steps.
          */
         const helpFor = route => {
             const all = { ...about(route, partnersFor(route), () => false), pairs: [] }, [a, b, to] = route;
-            // Or it worked last week. A step that takes such a thing by itself may do with a partner here
-            if (route.length > 3 || old.get(route.join(' '))) return { ...all, ...about(route, partnersFor(route).map((list, i) => (isSetUp(stepsOf(route)[i]) ? partners(...stepsOf(route)[i]) : list)), () => false) };
-            if (!(isSetUp([a, b]) || isSetUp([b, to]))) return all;
-            const first = verdictOf(a, b).need, say = first ? says[first] : shiftSay(says[verdictOf(b, to).need], 1), need = placeFor(say);
+            const last = old.get(route.join(' ')), lastNeed = last ? readVerdict(last).need : 0, isSame = lastNeed > 0 && isSetUp(route, lastNeed);
+            // A step that takes such a thing by itself may do with a partner here
+            if (!isSame && (route.length > 3 || last)) return { ...all, ...about(route, partnersFor(route).map((list, i) => (isSetUp(stepsOf(route)[i]) ? partners(...stepsOf(route)[i]) : list)), () => false) };
+            if (!isSame && !(isSetUp([a, b]) || isSetUp([b, to]))) return all;
+            const first = isSame ? lastNeed : verdictOf(a, b).need, say = first ? says[first] : shiftSay(says[verdictOf(b, to).need], 1), need = placeFor(say);
             const named = about(route, [], (say, i) => takes(say, need, i)).named.map((list, i) => list.filter(n => takes(n.say, need, i)));
             return { ...all, just: need < kinds && need ? (first ? [need] : [0, need]) : [0], named, pairs: / and /.test(say) ? [say] : [] };
         };
@@ -395,11 +398,12 @@ async function main() {
         const two = await round(pairs.filter(([a, b, to]) => !inExtra.has(a) || (works(b, to) && needsOf([a, b, to]).length)), route => (inExtra.has(route[0]) ? fromExtra(route) : {}));
         const three = new Map(two.filter(route => !isSetUp(route)).flatMap(([b, c, to]) => (through.get(b) || []).filter(a => a !== c && a !== to && !inExtra.has(a) && works(a, b, c) && !isSetUp([a, b, c])).map(a => [a, b, c, to])).map(route => [route.join(' '), route]));
         // "If this card is sent from the Deck to the GY", or Summoned from there: from the hand its second card can't do it, or
-        // not without something that does the same to it
+        // not without something that does the same to it. Or the first card is one of the two things that the second one needs
+        const isHeavy = route => isSetUp(route) || / and /.test(says[verdictOf(...route).need]);
         const next = new Map(); // card -> what it gets
         [...from].forEach(([to, list]) => { if (known(to)) list.filter(c => works(c, to)).forEach(c => push(next, c, to)); });
-        two.filter(([a, b, c]) => !inExtra.has(a) && 'gbf'.includes(verdictOf(a, b, c).landed[0]) && (!works(b, c) || isSetUp([b, c])) && !isSetUp([a, b, c])).forEach(([a, b, c]) => (next.get(c) || [])
-            .filter(to => to !== a && to !== b && !isSetUp([c, to]) && (through.get(c) || []).includes(b)).forEach(to => three.set([a, b, c, to].join(' '), [a, b, c, to])));
+        two.filter(([a, b, c]) => !inExtra.has(a) && (works(b, c) ? isHeavy([b, c]) : 'gbf'.includes(verdictOf(a, b, c).landed[0])) && !isSetUp([a, b, c])).forEach(([a, b, c]) => (next.get(c) || [])
+            .filter(to => to !== a && to !== b && (!isSetUp([c, to]) || (works(b, c, to) && verdictOf(b, c, to).need === verdictOf(b, c).need)) && (through.get(c) || []).includes(b)).forEach(to => three.set([a, b, c, to].join(' '), [a, b, c, to])));
         await round([...three.values()]);
 
         // What can be Summoned from the Extra Deck after each of them, for three steps in all
@@ -566,6 +570,9 @@ async function main() {
         const inDeck = good;
         made.forEach((found, key) => found.forEach((verdict, id) => keep([...key.split(' ').map(Number), id], verdict, false)));
         console.log(`${good} routes work, to ${reached.size} cards, ${good - inDeck} of them to the Extra Deck. Played ${played} in ${duels} duels; ${changed} had a card that changed${undone ? `; ${undone} are left for the next time` : ''}.`);
+        // Of the routes that were played again. Those to the Extra Deck aren't in here
+        const lost = [...old].filter(([key, verdict]) => verdict && !verdicts.get(key)).map(([key]) => key.split(' ').map(id => (byId.get(Number(id)) || { name: id }).name).join(' > '));
+        if (lost.length) console.log(`${process.env.GITHUB_ACTIONS && lost.length > was * MANY_LOST ? '::warning::' : ''}${lost.length} routes that worked last time don't now, such as ${[0, lost.length >> 1, lost.length - 1].filter((n, i, all) => all.indexOf(n) === i).map(n => lost[n]).join('; ')}.`);
         if (was > 100 && !flag('all') && good < was * MIN_KEPT) throw new Error(`only ${good} routes work and it was ${was}, so the verdicts stay as they are`);
 
         // Not an object: that would put the ways over a single card first, by number
