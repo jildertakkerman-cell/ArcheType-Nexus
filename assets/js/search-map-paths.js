@@ -70,7 +70,9 @@ window.SearchMapPaths = function (host) {
             return { lines, degree, loose: degree.filter(d => !d).length, top: degree.indexOf(Math.max(...degree)) };
         });
         const home = stars.map(s => s.home);
-        return { ...raw, home, middles: groupsOf(home) };
+        // The ends and the step of every line by themselves: they're read for every picture
+        const [from, to, of] = [0, 1, 2].map(k => Uint16Array.from(raw.lines, l => l[k]));
+        return { ...raw, home, middles: groupsOf(home), from, to, of };
     }
     const sum = () => sums[step];
 
@@ -126,19 +128,22 @@ window.SearchMapPaths = function (host) {
         const seen = at.map(p => host.project(p[0], p[1], p[2], o)), mids = data.middles.map(p => host.project(p[0], p[1], p[2], o));
         const clear = seen.map(p => (p ? clamp((p.away - 40) / 120, 0, 1) : 0)), pull = mids.map(p => (p ? now.bundle * clamp((p.away - 60) / 240, 0, 1) : 0));
         const each = host.lean() ? 2 : 1, faint = now.alpha * Math.sqrt(each) * (1 - 0.86 * now.focus) * fade;
-        data.lines.forEach((line, i) => {
-            const [from, to] = line, a = seen[from], b = seen[to], isLit = chosen.has(i);
-            const show = now.show[stepOf(line)] * Math.min(clear[from], clear[to]);
-            if (show < 0.02 || (i % each && !isLit)) return;
+        // Thousands of lines per picture, so this makes nothing new for a line that isn't lit
+        const { from, to, of } = data, { W, H } = host.view(), bent = { x: 0, y: 0 };
+        for (let i = 0; i < from.length; i++) {
+            const f = from[i], t = to[i], show = now.show[of[i]] * Math.min(clear[f], clear[t]);
+            if (show < 0.02) continue;
+            const isLit = chosen.has(i);
+            if (i % each && !isLit) continue;
+            const a = seen[f], b = seen[t], u = pull[f], v = pull[t], ma = mids[f] || a, mb = mids[t] || b, isBent = u + v > 0.02;
             // The curve through the middles of both groups, as one with a single bend
-            const u = pull[from], v = pull[to], ma = mids[from] || a, mb = mids[to] || b;
-            const bend = axis => 0.75 * (a[axis] + (ma[axis] - a[axis]) * u + b[axis] + (mb[axis] - b[axis]) * v) - 0.25 * (a[axis] + b[axis]);
-            const c = u + v > 0.02 ? { x: bend('x'), y: bend('y') } : null;
-            if (host.outside(a, b, c || a)) return;
-            const { ink } = STEPS[stepOf(line)];
-            if (isLit) strong.push([LIT_LINE, ink, 0.62 * fade * show, a, c, b, i]);
-            else pen.line(LINE, ink, faint * show, a, c, b);
-        });
+            bent.x = isBent ? 0.75 * (a.x + (ma.x - a.x) * u + b.x + (mb.x - b.x) * v) - 0.25 * (a.x + b.x) : a.x;
+            bent.y = isBent ? 0.75 * (a.y + (ma.y - a.y) * u + b.y + (mb.y - b.y) * v) - 0.25 * (a.y + b.y) : a.y;
+            if ((a.x < 0 && b.x < 0 && bent.x < 0) || (a.y < 0 && b.y < 0 && bent.y < 0) || (a.x > W && b.x > W && bent.x > W) || (a.y > H && b.y > H && bent.y > H)) continue;
+            const { ink } = STEPS[of[i]];
+            if (isLit) strong.push([LIT_LINE, ink, 0.62 * fade * show, a, isBent ? { ...bent } : null, b, i]);
+            else pen.line(LINE, ink, faint * show, a, isBent ? bent : null, b);
+        }
         pen.flush();
         strong.forEach(([style, ink, alpha, a, c, b]) => pen.line(style, ink, alpha, a, c, b));
         // Sparks go from the card that starts a path to the one it gets

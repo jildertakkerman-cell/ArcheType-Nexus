@@ -81,7 +81,7 @@
             vec2 way = 2. * u * (c - a) + 2. * t * (b - c);
             if (dot(way, way) < 1e-6) way = b - a;
             way = normalize(way + vec2(1e-6, 0.));
-            float reach = to.z * .5 + 1. / ratio, side = float(gl_VertexID & 1) * 2. - 1.;
+            float reach = (to.z + 1. / ratio) * .5, side = float(gl_VertexID & 1) * 2. - 1.;
             float span = (2. * distance(a, b) + distance(a, c) + distance(c, b)) / 3.;
             at = vec2(t * span, side * reach * ratio);
             vInk = ink;
@@ -212,9 +212,12 @@
         }
 
         const inks = new Map();
+        let lastInk = '', lastRgb = null; // most of the time it's the one before
         function rgb(ink) {
+            if (ink === lastInk) return lastRgb;
             if (!inks.has(ink)) inks.set(ink, [1, 3, 5].map(i => parseInt(ink.slice(i, i + 2), 16) / 255));
-            return inks.get(ink);
+            lastInk = ink;
+            return lastRgb = inks.get(ink);
         }
         function sprite(ink, x, y, r, kind, alpha) {
             const i = more(sprites), d = sprites.data, c = rgb(ink);

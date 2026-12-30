@@ -54,11 +54,17 @@ window.SearchMapInside = function (host) {
     let foot = 0;               // the room the steps take at the bottom of the map
     let whole = new Set();      // the parts of the list that are unfolded all the way
     let flips = new Map();      // per step of the list whether someone opened or closed it
+    let shut = new Set();       // the cards of the list whose names are folded away
     let scrolled = null;        // where the list was before something in it was picked
 
     // ---------- The paths ----------
 
-    const upTo = (on, last = step) => rows[on].filter(r => r.step <= last);
+    const counted = new WeakMap(); // per side its paths up to each step: they're asked for in every picture
+    function upTo(on, last = step) {
+        const all = rows[on], had = counted.get(all) || [];
+        if (!had.length) counted.set(all, had);
+        return had[last] || (had[last] = all.filter(r => r.step <= last));
+    }
     const card = c => file.cards[c];
     const nameOf = c => card(c)[1];
     const starName = i => host.map().stars[i].name;
@@ -114,7 +120,7 @@ window.SearchMapInside = function (host) {
     }
 
     const uses = (r, i) => r.owns.includes(i) || r.through.includes(i); // of an own card
-    const matches = (r, what) => (what.type === 'own' ? uses(r, what.id) : what.type === 'card' ? r.side === way && r.via.includes(what.id) : r.star === what.id && r.side === what.side);
+    const matches = (r, what) => (what.type === 'path' ? what.rows.includes(r) : what.type === 'own' ? uses(r, what.id) : what.type === 'card' ? r.side === way && r.via.includes(what.id) : r.star === what.id && r.side === what.side);
     /** What the names at the sides are limited to: the paths of the picked card. */
     function filterFor(list) {
         const own = host.picked(), what = sel && sel.type === 'card' ? sel : own >= 0 ? { type: 'own', id: own } : null;
@@ -125,8 +131,10 @@ window.SearchMapInside = function (host) {
     // ---------- What's pointed at or picked ----------
 
     let quietly = false;        // the focus only comes back to where it was
-    let hover = null;           // one of the cards in between or an archetype that's pointed at, as in sel
-    /** What's lit now: { type: 'own', id } for a card of its own, or as in sel. */
+    let hover = null;           // one of the cards in between or an archetype that's pointed at, as in sel, or an entry of the list
+    let pointed = null;         // the same when it's in the list, a moment later: the map has its cards and names then
+    let soon = 0;
+    /** What's lit now: { type: 'own', id } for a card of its own, { type: 'path', id, rows } for an entry of the list, or as in sel. */
     function focus() {
         if (host.chain()) return null;
         if (hover) return hover;
@@ -174,6 +182,11 @@ window.SearchMapInside = function (host) {
             }
             const wanted = sel && sel.type === 'star' && sel.side === d && sorted.find(r => r.star === sel.id);
             if (wanted && !shown.includes(wanted) && shown.length) shown = [...shown.slice(0, -1), wanted];
+            if (pointed) { // the others stay where they are
+                const free = shown.map((_, i) => i).filter(i => !matches(shown[i], pointed));
+                shown = [...shown];
+                sorted.filter(r => matches(r, pointed) && !shown.includes(r)).slice(0, free.length).forEach(r => { shown[free.pop()] = r; });
+            }
             return { step: s, count: all.length, shown, rest: sorted.filter(r => !shown.includes(r)) };
         });
     }
@@ -236,6 +249,19 @@ window.SearchMapInside = function (host) {
         place();
         arrange();
     }
+    /** Only the names that are other ones now, for what's pointed at in the list. */
+    function swapNames() {
+        const next = document.createElement('div');
+        next.innerHTML = gatesHtml();
+        const names = [gateBox, next].map(x => [...x.querySelectorAll('[data-in-star]')]);
+        if (names[0].length !== names[1].length) {
+            renderGates();
+            return;
+        }
+        names[0].forEach((button, i) => { if (button.dataset.inStar !== names[1][i].dataset.inStar) button.replaceWith(names[1][i]); });
+        place();
+        arrange();
+    }
     /** Looks up where the stars of the names are, for the lines. */
     function place() {
         dots = new Map();
@@ -259,6 +285,7 @@ window.SearchMapInside = function (host) {
     let items = new Map();      // { c: its place in file.cards, i: which one from here, rows, seat: { x, y, w, most }, now, slot, at, box, show }
     let rest = [];              // per column the ones there's no room for: { cards, seat, now, ... }
     let kept = [];              // where they stood before something was picked: they don't jump about then
+    let laid = [];              // and before something in the list was pointed at
     let home = null;            // the camera's place that the seats are for
 
     /** The paths that are drawn over cards in between: on a small map only those of the row. */
@@ -287,7 +314,12 @@ window.SearchMapInside = function (host) {
         }
         return Object.assign(item, { rows: its, step: Math.min(...its.map(r => r.step)), fresh: step === SETUP || its.some(r => r.step === step) });
     }
-    const deep = list => Math.max(0, ...list.map(r => r.mids.length)); // how many columns there are
+    const depths = new WeakMap();
+    /** How many columns there are. */
+    function deep(list) {
+        if (!depths.has(list)) depths.set(list, Math.max(0, ...list.map(r => r.mids.length)));
+        return depths.get(list);
+    }
     const scale = () => { const { W, H } = host.view(); return clamp(Math.min(W / 1060, H / 840), 0.9, 1.3); };
 
     /** Gives the cards in between their places beside the names, and works out the lines. */
@@ -309,11 +341,12 @@ window.SearchMapInside = function (host) {
     function seats() {
         const { H } = host.view(), list = upTo(way), all = between(list), k = scale(), { at: columns, most: wide } = COLUMNS[deep(list) || 1];
         const top = 74, floor = H - foot - 8, columnX = dotX(way);
-        const hot = b => !!sel && (sel.type === 'card' ? sel.id === b.c : list.some(r => r.star === sel.id && r.side === sel.side && r.via.includes(b.c)));
-        const own = host.picked(), mine = b => own >= 0 && b.rows.some(r => uses(r, own));
+        const picked = sel || (host.picked() >= 0 ? { type: 'own', id: host.picked() } : null);
+        /** On how many of its paths a card is; the most for the card itself. */
+        const pathsOf = (b, what) => (!what ? 0 : what.type === 'card' && what.id === b.c ? 1e4 : b.rows.filter(r => matches(r, what)).length);
         const fresh = b => b.rows.filter(r => r.step === step).length;
         columns.forEach((_, i) => {
-            const here = all.filter(b => b.i === i).sort((a, b) => hot(b) - hot(a) || mine(b) - mine(a) || fresh(b) - fresh(a) || b.rows.length - a.rows.length || a.c - b.c);
+            const here = all.filter(b => b.i === i).map(b => ({ ...b, hot: pathsOf(b, pointed) * 1e5 + pathsOf(b, picked) })).sort((a, b) => b.hot - a.hot || fresh(b) - fresh(a) || b.rows.length - a.rows.length || a.c - b.c);
             if (!here.length) return;
             const most = Math.max(2, Math.floor((floor - top - 40) / (128 * k))), keep = here.length > most ? here.slice(0, most - 1) : here, left = here.slice(keep.length);
             const beside = b => { // the height of the names it leads to
@@ -335,10 +368,18 @@ window.SearchMapInside = function (host) {
                 end = c.top - 4;
             });
             cells.forEach(c => { c.y = c.top + c.w * 0.73; });
-            // Picking something moves none of them
-            const sign = `${host.star()} ${step} ${way} ${host.view().W} ${H} ${foot}`, was = kept[i];
-            if (!sel && own < 0) kept[i] = { sign, at: new Map(cells.map(c => [c.id, c.y])) };
-            else if (was && was.sign === sign && cells.every(c => was.at.has(c.id))) cells.forEach(c => { c.y = was.at.get(c.id); });
+            // Picking or pointing moves none of them: those that come out of the pile for it take the places of the ones that go in
+            const sign = `${host.star()} ${step} ${way} ${host.view().W} ${H}`, was = pointed ? laid[i] : picked ? kept[i] : null;
+            if (was && was.sign === sign && Math.abs(was.foot - foot) < 8 && was.at.size === cells.length) { // the steps can get a bit less high once their font is there
+                const free = [...was.at].filter(([id]) => !cells.some(c => c.id === id)).map(([, place]) => place).sort((a, b) => a.y - b.y);
+                cells.forEach(c => {
+                    const old = was.at.get(c.id), place = old || free.shift();
+                    c.y = place.y;
+                    c.w = old ? old.w : Math.min(c.w, place.w);
+                });
+            }
+            if (!pointed) laid[i] = { sign, foot, at: new Map(cells.map(({ id, y, w }) => [id, { y, w }])) };
+            if (!pointed && !picked) kept[i] = laid[i];
             const x = columnX + (way ? 1 : -1) * columns[columns.length - 1 - i] * k;
             cells.forEach(c => {
                 const seat = { x, y: c.y, w: c.w, most: wide * k };
@@ -431,7 +472,7 @@ window.SearchMapInside = function (host) {
             let i = 0;
             const stops = here ? r.via.map(c => stopKey(c, isOwn(c) ? 0 : i++)) : [];
             if (stops.some(s => !s)) return;
-            const owns = what && what.type === 'own' && r.owns.includes(what.id) ? [what.id] : r.owns.slice(0, isLit && what.type === 'star' ? 10 : stops.length ? 6 : 2);
+            const owns = what && what.type === 'own' && r.owns.includes(what.id) ? [what.id] : r.owns.slice(0, isLit && (what.type === 'star' || what.type === 'path') ? 10 : stops.length ? 6 : 2);
             const path = [...stops, end], share = 1 / dot.rows.length;
             const mark = o => { if (isLit || (!what && r.step === step && here)) starts.set(o, { n: (starts.has(o) ? starts.get(o).n : 0) + 1, step: r.step }); };
             r.through.forEach(mark);
@@ -576,10 +617,10 @@ window.SearchMapInside = function (host) {
     const FONT = 'Inter, sans-serif';
     /** A name in two lines at most. */
     function wrap(text, room) {
-        const { cx } = host, out = [''];
+        const out = [''];
         text.split(' ').forEach(word => {
             const next = out.at(-1) ? `${out.at(-1)} ${word}` : word;
-            if (cx.measureText(next).width <= room || !out.at(-1)) out[out.length - 1] = next;
+            if (host.widthOf(next) <= room || !out.at(-1)) out[out.length - 1] = next;
             else out.push(word);
         });
         return out.length > 2 ? [out[0], host.shorten(out.slice(1).join(' '), room)] : out.map(line => host.shorten(line, room));
@@ -624,7 +665,7 @@ window.SearchMapInside = function (host) {
             const { x, y, w, h } = item.box, mid = x + w / 2;
             cx.globalAlpha = item.now.show * item.at.clear * Math.max(0.4, item.bright);
             if (small) {
-                cx.font = `600 12px ${FONT}`;
+                host.setFont(`600 12px ${FONT}`);
                 const space = item.slot ? item.slot.space * item.at.w / item.slot.w : 0;
                 if (item.slot && item.slot.more) {
                     cx.textAlign = 'left';
@@ -634,17 +675,17 @@ window.SearchMapInside = function (host) {
                 if (space >= 68) write(host.shorten(item.card.name, space - 6), mid, y + h + 3, '#eef2fb');
                 return;
             }
-            cx.font = `600 13px ${FONT}`;
+            host.setFont(`600 13px ${FONT}`);
             const names = wrap(item.card.name, item.seat ? item.seat.most : 112), n = item.rows.length;
             names.forEach((line, i) => write(line, mid, y + h + 6 + i * 16, '#ffffff'));
-            cx.font = `500 13px ${FONT}`;
+            host.setFont(`500 13px ${FONT}`);
             write(way ? `carries ${n}` : `leads to ${n}`, mid, y + h + 6 + names.length * 16, '#c3cddc');
             item.box = { x: mid - Math.max(w, 104) / 2, y, w: Math.max(w, 104), h: h + 10 + names.length * 16 + 16 };
         });
         rest.forEach(r => {
             if (!r.at) return;
             cx.globalAlpha = r.now.show * r.at.clear * (quiet ? 0.4 : 1);
-            cx.font = `600 13px ${FONT}`;
+            host.setFont(`600 13px ${FONT}`);
             write(r.short ? `+${number(r.cards.length)} more` : `+${count(r.cards.length, 'more card')}`, r.at.x, r.at.y + r.at.w * ratio / 2 + 6, '#dbe2ec');
         });
     }
@@ -728,6 +769,7 @@ window.SearchMapInside = function (host) {
         const had = !!sel || host.picked() >= 0, was = host.scrolled();
         whole = new Set();
         flips = new Map();
+        shut = new Set();
         scrolled = null;
         host.unpick();
         if (!had) host.scrollTo(was);
@@ -744,7 +786,7 @@ window.SearchMapInside = function (host) {
         host.drop();
         if (what.type === 'star') way = what.side;
         sel = what;
-        hover = null;
+        unpoint();
         host.tip('');
         host.changed();
     }
@@ -755,6 +797,7 @@ window.SearchMapInside = function (host) {
             chosen = true;
         }
         flips = new Map([[s, true]]);
+        shut = new Set();
         whole = new Set([`${d} ${s}`, ...carriers(d, s).map((_, n) => `${d} ${s} ${n}`)]);
         scrolled = null;
         host.unpick();
@@ -776,9 +819,16 @@ window.SearchMapInside = function (host) {
         const edge = host.stacked() ? $('sm-grip').getBoundingClientRect().bottom : side.getBoundingClientRect().top, over = edge + 12 - next.previousElementSibling.getBoundingClientRect().top;
         if (over > 0) (host.stacked() ? window : side).scrollBy(0, -over);
     }
+    /** The names under a card of the list go away, or come back as they were. */
+    function foldCard(button, key) {
+        const open = shut.delete(key);
+        if (!open) shut.add(key);
+        button.setAttribute('aria-expanded', open);
+        button.closest('.sm-inside-carrier').classList.toggle('is-shut', !open);
+    }
     /** A button at the sides or in the list; false when it isn't one of these. */
     function press(button) {
-        const { inStar, inSide, inCard, inWay, inMore, inAll, inNames } = button.dataset, listed = side.contains(button);
+        const { inStar, inSide, inCard, inWay, inMore, inAll, inNames, inShut } = button.dataset, listed = side.contains(button);
         if (inStar !== undefined) select({ type: 'star', id: Number(inStar), side: Number(inSide) });
         else if (inCard !== undefined) select({ type: 'card', id: Number(inCard) });
         else if (inWay !== undefined) {
@@ -792,6 +842,7 @@ window.SearchMapInside = function (host) {
             button.remove();
             more[0].querySelector('button').focus({ preventScroll: true });
         } else if (inNames !== undefined) foldNames(button, inNames);
+        else if (inShut !== undefined) foldCard(button, inShut);
         else return false;
         return true;
     }
@@ -804,18 +855,31 @@ window.SearchMapInside = function (host) {
         if (fold && fold === e.target) flips.set(Number(fold.dataset.inFold), fold.open);
     }, true);
 
-    // Pointing at a name or a card in between, on the map or in the list, lights up its paths
+    // Pointing at a name, on the map or in the list, or at an entry of the list lights up its paths
     const under = target => {
-        const button = on() && target.closest('[data-in-star], [data-in-card]');
+        const button = on() && target.closest('[data-in-star], [data-in-path]');
         if (!button) return null;
-        const { inStar, inSide, inCard } = button.dataset;
-        return inCard === undefined ? { type: 'star', id: Number(inStar), side: Number(inSide), button } : { type: 'card', id: Number(inCard) };
+        const { inStar, inSide, inPath } = button.dataset;
+        return inPath === undefined ? { type: 'star', id: Number(inStar), side: Number(inSide), button } : { type: 'path', id: inPath, rows: namesOf.get(inPath) };
     };
-    const point = what => {
+    const PAUSE = 90;           // the map doesn't follow a mouse that only passes over the list
+    /** What's pointed at on a wide map; inList: its cards that have no place there get one, and so do its names. */
+    const point = (what, inList) => {
         if (keyOf(what) === keyOf(hover)) return;
         hover = what;
         host.wake();
+        clearTimeout(soon);
+        soon = setTimeout(() => {
+            const next = inList && !host.stacked() ? what : null;
+            if (keyOf(next) === keyOf(pointed)) return;
+            pointed = next;
+            if (shows()) swapNames();
+        }, PAUSE);
     };
+    function unpoint() {
+        clearTimeout(soon);
+        hover = pointed = null;
+    }
     [gateBox, side].forEach(place => {
         const tell = what => { // beside the name
             if (place !== gateBox) return;
@@ -830,13 +894,13 @@ window.SearchMapInside = function (host) {
             if (e.pointerType !== 'mouse' || !on()) return;
             const what = under(e.target);
             if (keyOf(what) !== keyOf(hover)) tell(what);
-            point(what);
+            point(what, place === side);
         });
         place.addEventListener('focusin', e => {
             if (quietly || !on() || !e.target.matches(':focus-visible')) return;
             const what = under(e.target);
             tell(what);
-            point(what);
+            point(what, place === side);
         });
         ['pointerleave', 'focusout'].forEach(type => place.addEventListener(type, () => {
             if (!hover) return;
@@ -898,7 +962,9 @@ window.SearchMapInside = function (host) {
             c.need ? `Also needs ${c.need}` : ''
         ].filter(Boolean).join('. ');
         const button = c.via.length ? (isOwn(c.via[0]) ? `data-card="${nodeOf.get(card(c.via[0])[0])}"` : `data-in-card="${c.via[0]}"`) : `data-card="${c.own}"`;
-        return `<div class="sm-inside-carrier"${hidden ? ' hidden' : ''}><button type="button" class="sm-inside-card" ${button}>${c.via.length ? over.map(artHtml).join('') : ownArt(c.own)}<span><b>${esc(c.via.length ? over.map(nameOf).join(' → ') : world.nodes[c.own].card.name)}</b><span>${esc(about)}</span></span></button>${namesHtml(c.rows, key)}</div>`;
+        const title = esc(c.via.length ? over.map(nameOf).join(' → ') : world.nodes[c.own].card.name), isShut = shut.has(key);
+        return `<div class="sm-inside-carrier${isShut ? ' is-shut' : ''}" data-in-path="${key}"${hidden ? ' hidden' : ''}><div class="sm-inside-top"><button type="button" class="sm-inside-card" ${button}>${c.via.length ? over.map(artHtml).join('') : ownArt(c.own)}<span><b>${title}</b><span>${esc(about)}</span></span></button>
+            <button type="button" class="sm-inside-shut" data-in-shut="${key}" aria-expanded="${!isShut}" aria-label="${title}: ${count(c.rows.length, 'archetype')}"><span>${number(c.rows.length)}</span></button></div>${namesHtml(c.rows, key)}</div>`;
     }
     const waysHtml = () => `<div class="sm-ways-of" role="group" aria-label="Direction">${TITLES.map((title, d) => `<button type="button" data-in-way="${d}" aria-pressed="${way === d}">${title} ${number(upTo(d).length)}</button>`).join('')}</div>`;
 
@@ -975,7 +1041,7 @@ window.SearchMapInside = function (host) {
         dots = new Map();
         starts = new Map();
         litNodes = litFor = null;
-        hover = null;
+        unpoint();
         warmAt = new Set();
         linkLight = 1;
         if (star < 0) return;
@@ -1039,11 +1105,12 @@ window.SearchMapInside = function (host) {
             sel = null;
             whole = new Set();
             flips = new Map();
+            shut = new Set();
             scrolled = null;
         },
         clear() {
             if (sel) sel = null;
-            hover = null;
+            unpoint();
         },
         /** Where the list goes back to, now that nothing's picked any more; null for its top. */
         scroll() {

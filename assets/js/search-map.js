@@ -55,8 +55,9 @@
  * Addresses: #snake-eye opens an archetype, #snake-eye/9674034 also picks a card, #snake-eye/found-by browses what finds
  * its cards from elsewhere, and #snake-eye/found-by/<passcode> has one of those chosen. #route/<passcode>/<passcode> is the
  * way from one card to another, with "any" for a card that's left open; what comes after those is the filter of a list:
- * see siftText in search-map-routes.js. #paths/one-bridge is a step of the big map and #snake-eye/one-bridge of an archetype;
- * without one it's the step the page opens with. The trail of visited archetypes is
+ * see siftText in search-map-routes.js. The browser keeps the filter that someone leaves on a card's list, for when they
+ * choose that card again; an address only ever shows its own. #paths/one-bridge is a step of the big map and
+ * #snake-eye/one-bridge of an archetype; without one it's the step the page opens with. The trail of visited archetypes is
  * kept with each step in the browser's history (history.state.trail), so Back and a reload bring it back as it was.
  */
 (function () {
@@ -620,10 +621,10 @@
     }
 
     /** A card's place in the big map. Finders are at the left of a wide stage and at the top of a tall one. */
-    function placeOf(n, wide) {
+    function placeOf(n, wide, room = gateRoom()) {
         const [x, y, z] = map.stars[open].at;
         if (tall()) return [x + n.y * 0.84 * wide * LOCAL, y + n.x * 0.92 * LOCAL, z + n.z * LOCAL];
-        const { left, right } = gateRoom();
+        const { left, right } = room;
         const across = n.part !== OWN && left + right ? n.x * 0.87 : n.x; // closer in, next to the gates
         return [x + across * LOCAL, y + n.y * wide * LOCAL, z + n.z * LOCAL];
     }
@@ -705,10 +706,10 @@
     }
 
     /** Where a card is now: on a small map it glides to its place, or fades. */
-    function glide(n, wide, part, now) {
+    function glide(n, wide, part, now, room) {
         if (n.part === SEEKER && !stacked.matches) return float(n, part, now);
         if (route) return glideRoute(n, part);
-        const [x, y, z] = placeOf(n, wide), size = n.size * Math.sqrt(wide) * LOCAL * (narrow() ? 1.3 : 1);
+        const [x, y, z] = placeOf(n, wide, room), size = n.size * Math.sqrt(wide) * LOCAL * (narrow() ? 1.3 : 1);
         const extra = n.part === EXTRA;
         if (!stacked.matches) {
             // While browsing, the other cards from elsewhere make room; one that's a card in between now is with those
@@ -881,19 +882,19 @@
             wantImages(best);
             if (browsing) browse({ passcode });
             else {
-                pickPasscode(passcode);
-                renderGates();
+                if (!pickPasscode(passcode)) renderGates();
             }
         }).catch(() => {
             if (open === i) side.insertAdjacentHTML('beforeend', '<p>These cards could not be loaded. Check your connection and open the archetype again.</p>');
         });
     }
 
+    /** Says whether the names at the sides were drawn with it. */
     function pickPasscode(passcode) {
         const node = inside.takePasscode(passcode) ? undefined : world.nodes.find(n => n.card.id === passcode && n.part !== SEEKER);
         if (!node && past() && worldData.cards.some(([id]) => id === passcode)) { // it came later
             toNow(passcode);
-            return;
+            return true;
         }
         picked = -1;
         nearOpen = -1;
@@ -904,16 +905,15 @@
         }
         picked = node ? node.id : -1;
         if (node) litImages(node.id);
-        renderSide();
+        return renderSide();
     }
 
     let stoodFor = '';          // the place the camera last got for the steps of an opened archetype
     const standing = () => JSON.stringify({ ...overview(), ...middle() });
     /** Draws an opened archetype anew after a choice in search-map-inside.js; it slides over when there's other room for it. */
     function refit() {
-        inside.box();
-        renderSide();
-        renderGates();
+        if (stacked.matches) inside.box(); // settle() has to know the room; elsewhere it comes with the names
+        if (!renderSide()) renderGates();
         if (stacked.matches) return; // settle() has seen to it
         const now = standing();
         if (now === stoodFor) return;
@@ -939,8 +939,7 @@
         world = buildWorld(open, worldData);
         inside.arrive();
         wantImages([...world.cast].sort(byDegree).map(n => n.card));
-        pickPasscode(passcode);
-        renderGates();
+        if (!pickPasscode(passcode)) renderGates();
         if (!stacked.matches) flyTo({ ...overview(), ...middle(), yaw: 0, pitch: 0.06 }, 450);
     }
 
@@ -1692,9 +1691,19 @@
         if (alpha * drift > 0.01) pen.glow(ink, x, y, r, alpha * drift); // they're gone when it comes to rest
     }
 
+    // The names on the canvas are written again for every picture, but they're as wide as the last time
+    const widths = new Map();
+    let font = '';
+    function setFont(next) { cx.font = font = next; }
+    function widthOf(text) {
+        const key = `${font}${text}`;
+        if (!widths.has(key)) widths.set(key, cx.measureText(text).width);
+        return widths.get(key);
+    }
+    if (document.fonts) document.fonts.addEventListener('loadingdone', () => widths.clear());
     /** White text with a dark edge, when it doesn't touch a name that's already there. */
     function writeName(name, x, y, taken, edge) {
-        const half = cx.measureText(name).width / 2 + 5;
+        const half = widthOf(name) / 2 + 5;
         if (taken.some(t => Math.abs(t.x - x) < t.half + half && Math.abs(t.y - y) < 18)) return false;
         taken.push({ x, y, half });
         cx.strokeStyle = '#070b17';
@@ -1706,7 +1715,7 @@
         return true;
     }
     function nameFont() {
-        cx.font = '600 13px Inter, sans-serif';
+        setFont('600 13px Inter, sans-serif');
         cx.textAlign = 'center';
         cx.textBaseline = 'top';
         cx.lineJoin = 'round';
@@ -1747,9 +1756,9 @@
         const turned = world.turned = towards(world.turned, seek ? 1 : 0);
         const age = chain ? (now - chain.began) / chain.ms : 0;
         const [sx, sy, sz] = opened().at;
-        const spread = 0.1 + 0.9 * bloom;
+        const spread = 0.1 + 0.9 * bloom, room = gateRoom();
         nodes.forEach(n => {
-            const { x, y, z, w, show } = glide(n, wide, part, now);
+            const { x, y, z, w, show } = glide(n, wide, part, now, room);
             n.wide = w;
             n.at = project(sx + (x - sx) * spread, sy + (y - sy) * spread, sz + (z - sz) * spread, o);
             n.clear = n.at && show > 0.03 ? clamp((n.at.away - 0.45) / 0.6, 0, 1) * show : 0; // the camera flies through the ones right in front of it
@@ -1808,7 +1817,7 @@
                 const n = nodes[i];
                 if (!n.box || n.part === SEEKER) return; // a wall of cards has no room for names: the bar and the list have them
                 const name = n.card.name.length > 27 ? `${n.card.name.slice(0, 25).trim()}…` : n.card.name;
-                const half = cx.measureText(name).width / 2 + 8;
+                const half = widthOf(name) / 2 + 8;
                 cx.globalAlpha = n.clear;
                 writeName(name, clamp(n.box.x + n.box.w / 2, free(left) + half, W - free(right) - half), n.box.y + n.box.h + 5, taken, 5);
             });
@@ -1829,14 +1838,14 @@
 
     let drawn = 0;              // when the cards were last drawn
     function shorten(name, room) {
-        if (cx.measureText(name).width <= room) return name;
-        while (name && cx.measureText(`${name}…`).width > room) name = name.slice(0, -1);
+        if (widthOf(name) <= room) return name;
+        while (name && widthOf(`${name}…`) > room) name = name.slice(0, -1);
         return `${name.trim()}…`;
     }
     /** In rows a name stands under its card and never gets wider than its place, so it's left out until there's room. */
     function rowNames(eye, lit, busy) {
         nameFont();
-        cx.font = '600 12px Inter, sans-serif';
+        setFont('600 12px Inter, sans-serif');
         world.nodes.forEach(n => {
             if (!n.box || !n.slot) return;
             const main = n.id === (chain ? chain.from : eye), room = main ? Math.max(170, n.slot.space * n.at.scale) : n.slot.space * n.at.scale - 6;
@@ -1849,7 +1858,7 @@
             }
             if (room < 62) return;
             const name = shorten(n.card.name, room);
-            const half = cx.measureText(name).width / 2 + 4;
+            const half = widthOf(name) / 2 + 4;
             writeName(name, main ? clamp(x + w / 2, half, W - half) : x + w / 2, y + h + 3, [], 4);
         });
     }
@@ -1942,7 +1951,7 @@
             cx.arc(x + 2, y + 2, q, 0, 7);
             cx.fill();
             cx.fillStyle = '#0b1120';
-            cx.font = `800 ${q * 1.3}px Inter, sans-serif`;
+            setFont(`800 ${q * 1.3}px Inter, sans-serif`);
             cx.textAlign = 'center';
             cx.textBaseline = 'middle';
             cx.fillText(chain.step.get(n.id), x + 2, y + 3);
@@ -2548,6 +2557,7 @@
     const FOUND_MOST = 24;      // that many are listed for what's typed in it
     const FEW_NEED = 0.05;      // when fewer cards of a list than this need another card, there's no filter for it
     const TYPING_MS = 140;
+    const KEPT = 'sm-sifts', KEPT_MOST = 200; // the filters of that many lists are remembered
     let routesAsked = null;     // the loading of the cards
     let nextRoute = null;       // what was asked for last, until its routes are here
 
@@ -2557,16 +2567,33 @@
     const needSay = way => (needOf(way) ? `needs ${esc(needOf(way))}` : 'on its own');
     const upper = text => text[0].toUpperCase() + text.slice(1);
     const routeAddress = (from, to, sift) => `#${ROUTE_SLUG}/${from || ANY}/${to || ANY}${sift && siftText(sift) ? `/${siftText(sift)}` : ''}`;
+    // What someone chose in the filters of a list, by the card it's about: "to 9674034" or "from 9674034", the latest at
+    // the end. Without the words they typed, which were for that one time.
+    let kept = new Map();
+    function keptSifts() {
+        try { kept = new Map(JSON.parse(localStorage.getItem(KEPT)) || []); } catch (_) { /* until the page is left */ }
+        return kept;
+    }
+    /** The filter for the list of a card that's chosen; '' for none, and between two cards there's no list. */
+    const keptFor = (from, to) => (!from === !to ? '' : keptSifts().get(to ? `to ${to}` : `from ${from}`) || '');
+    function keepSift() {
+        const list = route.b >= 0 ? `to ${route.to}` : `from ${route.from}`, text = siftText({ ...route.sift, find: '' });
+        keptSifts().delete(list);
+        if (text) kept.set(list, text);
+        kept = new Map([...kept].slice(-KEPT_MOST));
+        try { localStorage.setItem(KEPT, JSON.stringify([...kept])); } catch (_) { /* until the page is left */ }
+    }
     let listLeft = null;        // the list that a card was chosen from: { address, card, unfolded }, to come back to
 
     /**
      * 0 for a card that's left open. how: example: the first of the examples, for someone who has nothing in mind yet;
-     * chosen: the way to show, of a card in the list; sift: the list's filter, as in the address.
+     * chosen: the way to show, of a card in the list; sift: the list's filter, as in the address. Without one it's the
+     * filter that was left there the last time.
      */
     function goToRoute(from, to, how = {}) {
         if (seek) remember();
         history.pushState({ ...trailState(), ...(how.chosen && { listed: true }) }, '', how.example ? `#${ROUTE_SLUG}` : routeAddress(from, to));
-        showRoute(from, to, how);
+        showRoute(from, to, { sift: keptFor(from, to), ...how });
     }
     routeButton.addEventListener('click', () => {
         const isThere = route && routes && routes.examples.length && `${routes.examples[0].map(codeOf)}` === `${[route.from, route.to]}`;
@@ -2791,7 +2818,7 @@
         const rows = [];
         text.split(' ').forEach(word => {
             const longer = rows.length ? `${rows[rows.length - 1]} ${word}` : word;
-            if (rows.length && cx.measureText(longer).width <= width) rows[rows.length - 1] = longer;
+            if (rows.length && widthOf(longer) <= width) rows[rows.length - 1] = longer;
             else rows.push(word);
         });
         return rows;
@@ -2830,7 +2857,7 @@
         };
         const font = () => {
             nameFont();
-            if (small) cx.font = '600 12.5px Inter, sans-serif';
+            if (small) setFont('600 12.5px Inter, sans-serif');
         };
         font();
         const main = cast.filter(n => n.seat.main && n.box), chosen = ways[way];
@@ -3124,6 +3151,7 @@
         Object.assign(route.sift, change);
         route.unfolded = new Set();
         layRoute(true);
+        keepSift();
     }
     let typing = 0;
     side.addEventListener('input', ({ target }) => {
@@ -3360,6 +3388,7 @@
     const starButton = i => `<button type="button" class="sm-pill" data-star="${i}">${esc(map.stars[i].name)}</button>`;
     const title = (tag, text) => `<${tag} class="sm-title" id="sm-title" tabindex="-1">${esc(text)}</${tag}>`;
 
+    /** The list. Says whether the names at the sides were drawn along with it: they needn't be again. */
     function renderSide() {
         const hadFocus = side.contains(document.activeElement) || (!world && [gateBox, trailBox].some(box => box.contains(document.activeElement)));
         $('sm-back').hidden = open < 0;
@@ -3376,7 +3405,9 @@
         scrollList(open >= 0 && inside.scroll());
         settle();
         if (hadFocus) $('sm-title').focus({ preventScroll: true });
-        if (inside.stale()) renderGates(); // other names stand at the sides with this
+        if (!inside.stale()) return false;
+        renderGates(); // other names stand at the sides with this
+        return true;
     }
 
     /** Where the list is, and back to there; without a place to its top. */
@@ -4147,7 +4178,7 @@
     });
     // The same in an opened archetype, with its cards
     const inside = window.SearchMapInside({
-        ...shared, steps: paths.steps, first: paths.first, step: paths.step, setStep: paths.take, cx, look, shorten,
+        ...shared, steps: paths.steps, first: paths.first, step: paths.step, setStep: paths.take, cx, look, shorten, setFont, widthOf,
         ratio: FACE_H / FACE_W, rowHeight: GATES_H, rowsHalf: ROWS_HALF,
         view: () => ({ W, H, focal, cam }), low: () => low, stacked: () => stacked.matches, star: () => (open === ROUTE ? -1 : open),
         world: () => world, route: () => route, seek: () => seek, chain: () => chain, picked: () => picked, hovered: () => hoverCard, gateFade: () => gateFade,
@@ -4250,6 +4281,14 @@
         if (!followAddress()) side.querySelector('p').insertAdjacentHTML('beforebegin', '<p><b>That archetype isn’t on the map.</b> It has fewer than three cards or no deck guide yet.</p>');
         wake();
         if (document.activeElement === findBox) search(); // typed before the map was there
+        // The plain cards for an opened archetype, one at a time while there's nothing to do: then it opens without a hitch
+        const idle = window.requestIdleCallback || (f => setTimeout(f, 200));
+        const ahead = kind => {
+            if (kind === PLAIN_INK.length) return;
+            plainCard(kind);
+            idle(() => ahead(kind + 1));
+        };
+        idle(() => ahead(0));
     }).catch(err => {
         console.error('Search map:', err);
         $('sm-load').textContent = 'The map could not be loaded. Reload the page to try again.';
