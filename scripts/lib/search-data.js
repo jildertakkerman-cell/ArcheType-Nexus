@@ -95,4 +95,147 @@ function readLinks(cards, engine) {
     return { out, into, total, treatedAs, lookingFor };
 }
 
-module.exports = { readCards, readSets, readLinks, readJson, push, DATA_DIR };
+/**
+ * The cards that a step from one card to another may need in the Deck (or Extra Deck) besides the one it gets, the likely
+ * ones first. `links` is what readLinks() returned for the cards.
+ *   - "send 1 Ritual Spell from your Deck to the GY; add 1 Ritual Monster mentioned on that card": what the first card also
+ *     finds and that mentions the second one, or the other way round
+ *   - "reveal 1 Fusion Monster, then send 1 of the Fusion Materials listed on that card": the Fusion Monsters that list it
+ *   - "add 1 "Polymerization" and 1 "Edge Imp" monster": the most played card of each other search, and of the same one
+ *     when it takes more than one card
+ */
+function partnerFinder(cards, { out }) {
+    const MOST = 5;
+    const quotes = new Map(cards.map(c => [c, new Set([...c.text.matchAll(/["“]([^"”]+)["”]/g)].map(m => plain(m[1])))]));
+    const listing = new Map(); // a card's name -> the Extra Deck monsters that name it
+    cards.filter(c => c.kind >= 3 && c.kind <= 6).forEach(c => quotes.get(c).forEach(name => push(listing, name, c)));
+    const best = list => list.sort((a, b) => b.tops - a.tops || a.id - b.id);
+    const ON_EXTRA = /\bExtra Deck\b[^.]*\b(?:mentioned|listed|written) on (?:that|it|the)\b/i;
+    return (from, to) => {
+        const links = (out.get(from) || []).filter(l => !l.to.forbidden && l.to !== from && l.to !== to), searchOf = l => `${l.kind}|${l.want || l.say}`;
+        const own = (out.get(from) || []).filter(l => l.to === to), found = [...new Set(links.map(l => l.to))];
+        const kin = best(found.filter(c => quotes.get(c).has(to.plain) || quotes.get(to).has(c.plain))).slice(0, MOST);
+        const extra = ON_EXTRA.test(from.text) ? best((listing.get(to.plain) || []).filter(c => !c.forbidden)).slice(0, MOST) : [];
+        const searches = new Map(), mine = new Set(own.map(searchOf));
+        links.forEach(l => push(searches, searchOf(l), l));
+        const others = [...searches].filter(([search, list]) => !mine.has(search) || /\b(?:[2-9]|both)\b(?! or (?:less|lower|more|higher))/.test(list[0].say.replace(/\bLevel \d+|\d+ (?:ATK|DEF)/g, '')))
+            .map(([, list]) => best(list.map(l => l.to).filter(c => c !== to))[0]);
+        return [...new Set([...kin, ...extra, ...others])].slice(0, 2 * MOST);
+    };
+}
+
+/**
+ * Monsters that a Fusion Monster's materials may be, the most played ones: a few for each of those that its text asks
+ * for ("1 "Shaddoll" monster + 1 LIGHT monster"). Whether it can be made of them is for the duel engine to say
+ * (materials() in route-player.mjs). `engine` is the content of search-links-engine.json.
+ */
+function materialFinder(cards, engine) {
+    const KINDS = ['Normal', 'Effect', 'Ritual', 'Fusion', 'Synchro', 'Xyz', 'Link'];
+    const short = name => plain(name).replace(/ /g, ''), sets = new Map([...readSets(engine).names].map(([name, ids]) => [short(name), ids])); // "D/D" is "dd" there
+    const monsters = cards.filter(c => c.kind <= 6 && !c.forbidden).sort((a, b) => (a.kind > 2) - (b.kind > 2) || b.tops - a.tops || a.id - b.id);
+    const byName = new Map(monsters.map(c => [c.plain, c])), types = [...new Set(monsters.map(c => c.type))].filter(Boolean);
+    const has = (text, word) => new RegExp(`(?:^|[^\\w-])${word}(?![\\w-])`).test(text);
+    return card => {
+        const line = card.text.replace(/^[^]*\[ ?Monster Effect ?\]\s*/, '').split('\n')[0];
+        return line.split(/ \+ |, or | or (?=1 )/).flatMap(part => {
+            const quotes = [...part.matchAll(/["“]([^"”]+)["”]/g)].map(m => plain(m[1])), rest = part.replace(/["“][^"”]+["”]/g, '""').replace(/-Type\b/g, '');
+            const named = quotes.map(name => byName.get(name)).filter(c => c && c !== card);
+            if (named.length && !/\bmonsters?\b/.test(rest)) return named.flatMap(c => [c, c, c]);
+            const attributes = ['EARTH', 'WATER', 'FIRE', 'WIND', 'LIGHT', 'DARK', 'DIVINE'].filter(a => has(rest, a)), ofType = types.filter(t => has(rest, t));
+            const kinds = KINDS.filter(k => has(rest, `${k}(?: Pendulum| Tuner)? [Mm]onsters?`)).map(k => KINDS.indexOf(k)), traits = ['Pendulum', 'Tuner', 'Gemini', 'Toon', 'Spirit', 'Union', 'Flip'].filter(t => has(rest, t));
+            const [, level, more] = /\bLevel (\d+)(?: or \d+)?(?: or (higher|lower))?/.exec(rest) || [], [, atk, less] = /\b(\d{3,4}) or (more|less) ATK/.exec(rest) || [];
+            const fits = c => (!attributes.length || attributes.includes(c.attribute)) && (!ofType.length || ofType.includes(c.type)) && (!kinds.length || kinds.includes(c.kind))
+                && traits.every(t => c.subtypes.includes(t)) && (!level || (c.kind < 5 && (more === 'higher' ? c.level >= level : more === 'lower' ? c.level <= level : c.level === Number(level))))
+                && (!atk || (less === 'more' ? c.atk >= atk : c.atk <= atk)) && (!quotes.length || quotes.some(q => (/\bmentions?\b/.test(rest) ? plain(c.text).includes(q) : sets.has(short(q)) ? sets.get(short(q)).has(c.id) : c.plain.includes(q))));
+            const good = monsters.filter(c => c !== card && fits(c)), most = Number((/^\d/.exec(part.trim()) || [1])[0]) + 1; // more would take the engine forever
+            const different = [];
+            if (/\bdifferent\b/.test(line)) good.forEach(c => { if (!different.some(d => d.attribute === c.attribute)) different.push(c); });
+            if (/\bsame name\b/.test(part)) return good.slice(0, 1).flatMap(c => [c, c]);
+            const same = /\bsame\b/.test(part) ? good.filter(c => c.attribute === good[0].attribute && (/\bdifferent Levels?\b/.test(part) ? c.level !== good[0].level : c.type === good[0].type)) : [];
+            return [...named, ...new Set([...good.slice(0, most), ...different.slice(0, most), ...same.slice(0, most)])];
+        });
+    };
+}
+
+/**
+ * The cards of a certain name that a text wants on the field: "if you control a "Regenesis" monster", "while "Umi" is on
+ * the field", "target 1 "Gusto" monster you control". Returns, per card, [{ say: 'a "Regenesis" monster on your field',
+ * fields: [passcodes to put there, the same for a second try] }]. Whether that helps is for the duel engine to say (check()
+ * in route-player.mjs), so the ones chosen are those with the least text: they get in the way the least. `engine` is the
+ * content of search-links-engine.json.
+ */
+function namedFinder(cards, engine) {
+    const MOST = 3, TRIES = 2;
+    const { family } = reader(cards, readSets(engine)), byName = new Map(cards.map(c => [c.plain, c]));
+    const KINDS = ['Normal', 'Effect', 'Ritual', 'Fusion', 'Synchro', 'Xyz', 'Link'], TRAITS = ['Pendulum', 'Tuner', 'Gemini', 'Toon', 'Spirit', 'Union', 'Flip'];
+    const types = [...new Set(cards.filter(c => c.kind <= 6).map(c => c.type))].filter(Boolean);
+    const Q = '["\u201c][^"\u201d]+["\u201d]', WORD = '(?:Level|Rank|Link|\\d+|or|higher|lower|more|less|face-up|non-[A-Z][\\w-]*|[A-Z][\\w-]*)';
+    const NOUN = `(?:${WORD} ){0,6}${Q}(?:(?:,| or|, or) (?:an? )?${Q})*(?: (?!or |and )${WORD}){0,4}(?: (?:[Mm]onsters?|[Cc]ards?|Spells?|Traps?|Spells?\/Traps?)(?: Cards?)?)?`;
+    const FORMS = [
+        new RegExp(`\\byou control (an?|another|\\d+(?: or more)?|)\\s?(${NOUN})`, 'g'),
+        new RegExp(`\\b(an?|another|other|\\d+)\\s(?:face-up )?(${NOUN})(?: with different names)? (?:you control|on (?:the|your) field)`, 'g'),
+        new RegExp(`()(${Q}) (?:is|are) (?:on the field|(?:face-up )?in (?:your|the|a) [Ff]ield(?: Zone)?)`, 'g')
+    ];
+    const has = (text, word) => new RegExp(`(?:^|[^\\w-])${word}(?![\\w-])`).test(text), least = (a, b) => a.text.length - b.text.length || a.id - b.id;
+    return card => {
+        const found = new Map();
+        FORMS.forEach(form => [...card.text.replace(/\s+/g, ' ').matchAll(form)].forEach(([, count, noun]) => {
+            const rest = noun.replace(new RegExp(Q, 'g'), ' '), names = [...noun.matchAll(new RegExp(Q, 'g'))].map(m => plain(m[0]));
+            const n = Math.max(1, Number.parseInt(count, 10) || 1), exact = !/\b(?:monsters?|cards?|Spells?|Traps?)\b/i.test(rest);
+            if (n > MOST || /^or more\b/.test(noun)) return;
+            const spell = /\bSpells?\b/.test(rest), trap = /\bTraps?\b/.test(rest), stays = c => c.kind <= 6 || ['Continuous', 'Field'].includes(c.property);
+            const kinds = KINDS.flatMap((k, i) => (has(rest, k) ? [i] : [])), attributes = ['EARTH', 'WATER', 'FIRE', 'WIND', 'LIGHT', 'DARK', 'DIVINE'].filter(a => has(rest, a));
+            const ofType = types.filter(t => has(rest, t)), traits = TRAITS.filter(t => has(rest, t)), [, level, more] = /\bLevel (\d+)(?: or (higher|lower))?/.exec(rest) || [];
+            const fits = c => (!/\bmonsters?\b/i.test(rest) || c.kind <= 6) && (!(spell || trap) || (spell && c.kind === 7) || (trap && c.kind === 8)) && (!kinds.length || kinds.includes(c.kind))
+                && (!attributes.length || attributes.includes(c.attribute)) && (!ofType.length || ofType.includes(c.type)) && traits.every(t => c.subtypes.includes(t))
+                && (!level || (c.kind < 5 && (more === 'higher' ? c.level >= level : more === 'lower' ? c.level > 0 && c.level <= level : c.level === Number(level))));
+            const all = (exact ? names.map(name => byName.get(name)).filter(Boolean) : cards.filter(c => names.some(name => family(name).has(c.id)) && fits(c)))
+                .filter(c => c !== card && stays(c)).sort((a, b) => (a.kind > 6) - (b.kind > 6) || least(a, b));
+            const fields = Array.from({ length: TRIES }, (_, i) => all.slice(i * n, (i + 1) * n)).filter(list => list.length === n).map(list => list.map(c => c.id));
+            if (!fields.length) return;
+            const quote = noun.replace(/["\u201c]([^"\u201d]+)["\u201d]/g, '"$1"').replace(/\bface-up /g, '').trim(), other = /^(?:another|other)$/.test(count);
+            const what = exact ? [...noun.matchAll(new RegExp(Q, 'g'))].map(m => `"${m[0].slice(1, -1)}"`).join(' or ') : n > 1 ? quote : quote.replace(/s$/, '');
+            const say = `${exact ? '' : n > 1 ? `${n} ` : other ? 'another ' : /^[AEIOU]/.test(what.replace(/^"/, '')) ? 'an ' : 'a '}${what} on your field`;
+            if (!found.has(say)) found.set(say, { say, fields });
+        }));
+        return [...found.values()];
+    };
+}
+
+/**
+ * The routes in search-routes.json, which scripts/probe-search-routes.mjs writes and explains. Calls
+ * seen(passcodes, verdict, late) for each; verdict is '' when it doesn't work, and readVerdict() reads it.
+ */
+function eachRoute(routes, seen) {
+    Object.entries(routes).forEach(([target, ways]) => Object.entries(ways).forEach(([between, firsts]) => {
+        const rest = [...(between ? between.split(' ') : []), target].map(Number);
+        firsts.split(' ').forEach(first => {
+            const [, id, verdict = '', late] = /^(\d+)(?:=(\w+(?:\+\d+)*))?(\?)?$/.exec(first);
+            seen([Number(id), ...rest], verdict, !!late);
+        });
+    }));
+}
+
+/** "0hf+12345678": { need: a place in "needs", landed: per card where it went, partners: passcodes it needs in the Deck }. */
+function readVerdict(verdict) {
+    const [first, ...partners] = verdict.split('+'), [, need, landed] = /^(\d+)(\w*)$/.exec(first);
+    return { need: Number(need), landed, partners: partners.map(Number) };
+}
+
+/** "lacks" of search-routes.json: per route that ends with an Extra Deck monster the passcodes it doesn't get there. */
+function readLacks(lacks) {
+    const all = new Map();
+    Object.entries(lacks).forEach(([id, lists]) => Object.entries(lists).forEach(([cards, routes]) => routes.split(',').forEach(route => all.set(`${route} ${id}`, cards.split(' ').map(Number)))));
+    return all;
+}
+
+/**
+ * Per need what's left of it for an Extra Deck monster once the cards before it make it, as a place in needs: of "a way to
+ * Link Summon {0}, and 1 other card in hand" that's "1 other card in hand". -1 for the needs of other cards.
+ */
+const needsAfter = needs => needs.map(say => {
+    const [, rest] = /^a way to \w+ Summon \{0\}(?:, and (.+))?$/.exec(say) || [];
+    return /^a way to \w+ Summon/.test(say) ? needs.indexOf(rest || '') : -1;
+});
+
+module.exports = { readCards, readSets, readLinks, readJson, partnerFinder, materialFinder, namedFinder, eachRoute, readVerdict, readLacks, needsAfter, push, DATA_DIR };

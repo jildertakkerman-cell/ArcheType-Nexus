@@ -10,6 +10,8 @@
 //     then all its cards count, because each of them can be the one
 //   - Special Summons of monsters with their own Summoning rule (Ritual Monsters, "Must be Special Summoned by ..."),
 //     unless the effect ignores Summoning conditions
+// "1 Ritual Monster mentioned on that card", after "send 1 Ritual Spell", is every Ritual Monster that a Ritual Spell
+// mentions; "1 of the Fusion Materials listed on that card" every monster that a Fusion Monster lists.
 //
 // Which cards belong to a quoted name comes from the duel engine's archetype codes (cards.cdb), because names mislead:
 // "Alchemic Magician" isn't a "Magician" card. Cards the engine doesn't have yet go by their name.
@@ -28,6 +30,12 @@ const VERBS = 'add|special summon|(?<!\\/)set|send|place|take|banish|reveal';
 const FROM_DECK = '(?:hand, |hand or |hand and\\/or |GY, |GY or |field, |hand, GY, )?(?:Main )?Deck'
     + '(?:,? (?:or|and\\/or) (?:GY|Graveyard|hand|banishment|(?:face-up )?Extra Deck)|, (?:GY|Graveyard|banishment|and\\/or face-up field|Extra Deck)(?:,? (?:or|and\\/or) (?:banishment|GY|Extra Deck))?)?';
 const CLAUSE = new RegExp(`\\b(${VERBS})\\b((?:(?!\\b(?:${VERBS}|equip(?! Spell)|discard)\\b)[^.;●])*?)\\bfrom (?:either |among )?(?:your |the )?(${FROM_DECK})`, 'gi');
+
+// "mentioned on that card", "whose name is specifically listed on that revealed monster": which card that is, is the last
+// one of these before it
+const ON_THAT = /,? ?(?:whose (?:card )?names? (?:is|are) |(?:that|which) (?:is|are) )?(?:specifically )?(?:mentioned|listed|written) on (?:that|it\b|the card)(?: (?:revealed |sent )?(?:card|monster|(?:Ritual|Fusion|Synchro|Xyz) (?:Spell|Monster)))?(?: you revealed)?/i;
+const HOST = /(?:["“]([^"”]+)["”] )?\b(Ritual Spell|Fusion Monster|Synchro Monster|Xyz Monster)\b/g;
+const HOST_KIND = { 'Fusion Monster': 3, 'Synchro Monster': 4, 'Xyz Monster': 5, 'Ritual Spell': SPELL };
 
 const plain = name => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const words = text => new RegExp(`\\b(?:${text})\\b`);
@@ -63,8 +71,18 @@ function reader(cards, sets) {
         return families.get(name);
     }
 
-    /** The tests one "1 Level 4 or lower "X" monster" stands for, or null when the text doesn't say enough. */
-    function tests(what, limit, self) {
+    /** The cards that are mentioned on a card of this kind: those that a Ritual Spell names, or a Fusion Monster as its materials. */
+    function mentionedOn(kind, name) {
+        const f = name && family(plain(name)), hosts = cards.filter(c => c.kind === HOST_KIND[kind] && (kind !== 'Ritual Spell' || c.property === 'Ritual') && (!f || f.has(c.id)));
+        const fusion = kind === 'Fusion Monster', names = hosts.flatMap(c => [...(fusion ? c.text.split('\n')[0] : c.text).matchAll(NAME)].map(m => plain(m[1])));
+        return new Set(names.map(n => byName.get(n)).filter(c => c && (!fusion || c.kind < SPELL)).map(c => c.id));
+    }
+
+    /**
+     * The tests one "1 Level 4 or lower "X" monster" stands for, or null when the text doesn't say enough. `soFar` is the
+     * text up to there.
+     */
+    function tests(what, limit, self, soFar) {
         const all = [];
         const not = [];
         let named = false;  // names an archetype or a card
@@ -97,6 +115,15 @@ function reader(cards, sets) {
             else if (w === 'Ritual') not.push(c => c.kind === RITUAL);
             return ' ';
         });
+
+        // "mentioned on that card"
+        const host = ON_THAT.test(s) && [...soFar.matchAll(HOST)].pop();
+        if (host) {
+            const those = mentionedOn(host[2], host[1]);
+            all.push(c => those.has(c.id));
+            narrow++;
+            s = s.replace(ON_THAT, ' ');
+        }
 
         // "that mentions "X"", "that lists a "Destiny HERO" monster's card name", or without the "that"
         const mentions = '(?:that |which )?(?:specifically )?(?:mentions?|lists?) ';
@@ -223,7 +250,7 @@ function reader(cards, sets) {
                 .replace(/^\s*(?:or|and\/or) (?:Special Summon|Set|add)\b/i, '').replace(/\bdirectly\b/gi, '')
                 .replace(/\b(?:face-up |face-down )?(?:in|on) your (?:[\w &-]+? Zones?|field),?/gi, ' ')
                 .replace(/\bLevel \d+(?:, \d+)*,? or \d+/gi, x => x.replace(/,? or |, /g, '~')); // "Level 3, 4, or 5" is one thing
-            const turned = !what.trim(); // "add from your Deck to your hand, 1 ..."
+            const turned = !what.replace(/[,\s]/g, ''); // "add from your Deck to your hand, 1 ..."
             if (turned) what = tail.replace(/^(?: to your hand)?,? /i, '').split(/, (?:then|but|also|and)\b/i)[0];
             const lastName = [...what.matchAll(NAME)].pop();
             if (lastName) what = what.replace(/\b(mentions?|lists?) it\b/gi, (_, w) => `${w} "${lastName[1]}"`);
@@ -236,11 +263,11 @@ function reader(cards, sets) {
             if (lead) kinds.add('add');
             if (later && /\badd\b|\bto your hand\b/i.test(tail)) kinds.add('add');
             if (verb === 'reveal' && /\bSpecial Summon\b/i.test(tail)) kinds.add('summon');
-            for (const [, v] of tail.matchAll(later ? /\b(Special Summon|Set|place|send) (?:it|them|that)\b/gi : /\bor (Special Summon|Set|place|send) (?:it|them|that)\b/gi)) kinds.add(KIND[v.toLowerCase()]);
+            for (const [, v] of tail.matchAll(later ? /\b(Special Summon|Set|place|send) (?:it|them|that|both)\b/gi : /\bor (Special Summon|Set|place|send) (?:it|them|that)\b/gi)) kinds.add(KIND[v.toLowerCase()]);
             // "1 "X" monster or 1 Level 4 FIRE monster": each on its own
             const options = what.split(/,? (?:or|and|and\/or|plus) (?=(?:up to )?(?:\d|an? |any )[^"]*(?:["“]|monster|spell|trap|card|[A-Z]))|, (?=(?:up to )?\d )|(?<=\b(?:cards?|monsters?|spells?|traps?)),? (?:or )?(?=["“])/i).filter(o => o.trim());
             for (const option of options) {
-                const t = tests(option, limit, card);
+                const t = tests(option, limit, card, text.slice(0, end) + tail);
                 if (!t) continue;
                 const free = /ignoring (?:its|their) Summoning conditions/i.test(tail);
                 const fits = main.filter(c => c.id !== card.id && t.test(c));
@@ -282,6 +309,7 @@ function reader(cards, sets) {
         if (to.kind >= SPELL) {
             return to.property && has(to.property) ? `${to.property} ${to.kind === SPELL ? 'Spells' : 'Traps'}` : OTHER;
         }
+        if (/\bmaterials?\b/i.test(text)) return 'Fusion Materials';
         // "Beast" isn't meant in "Winged Beast" or "Beast-Warrior"
         const longer = types.filter(t => t !== to.type && t.includes(to.type)).reduce((left, t) => left.replace(new RegExp(`\\b${t}\\b`, 'g'), ' '), text);
         if (to.type && new RegExp(`\\b${to.type}\\b`).test(longer)) return `${to.type} monsters`;

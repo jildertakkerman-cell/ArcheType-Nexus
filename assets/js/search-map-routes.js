@@ -1,61 +1,224 @@
 /**
  * search-map-routes.js — "Find a route" on the Search map (pages/Search-Map.html): how one card gets you to another in
- * one turn. This file reads the routes and decides where their cards stand; search-map.js draws and lists them.
+ * one turn. This file reads the routes, filters them and decides where their cards stand; search-map.js draws and
+ * lists them.
  *
- * assets/data/search-links/routes.json comes from scripts/build-search-links.js: every route in it was played to the
- * end in the duel engine (scripts/probe-search-routes.mjs), from turn one's opening hand, with cards from tournament
- * top-cut lists. Best routes first.
- *   needs    what a route can need besides its first card; the first one is '': it works on its own
- *   cards    [passcode, name, kind, "FIRE Level 1 Pyro", tops, archetype], most played first
- *   says     sentences from the card texts
- *   steps    [from card, to card, kind of link, sentence]
- *   routes   [need, where the last card ends up, step, step, ...]
+ * The data comes from scripts/build-search-links.js, in assets/data/search-links/: every route in it was played to the
+ * end in the duel engine (scripts/probe-search-routes.mjs), from turn one's opening hand. Of the routes over an Extra
+ * Deck monster only the halves are there, what makes it and what it gets then: join() puts them together, but for what the
+ * engine found that it doesn't get there ("lacks").
+ *   routes.json      needs: what a route can need besides its first card, with "{1}" for its second card; the first one
+ *                    is '': it works on its own
+ *                    after: per one of those what's left of it when other cards make the Extra Deck monster that a
+ *                    route starts with, as a place in needs; -1 when it isn't about that
+ *                    cards: [passcode, name, kind, "FIRE Level 1 Pyro", place of its archetype in map.json's stars or
+ *                    -1, 1 when a route leads to it, 2 when one starts with it or 3 for both, and when it has them its
+ *                    labels: "Pendulum Tuner", and its places in "archetypes"], most played first
+ *                    archetypes: names, A-Z: the map's, and those without a star that the game has too ("HERO")
+ *                    examples: [from passcode, to passcode], 0 for any card
+ *                    files: how many of these there are:
+ *   routes/<n>.json  the cards whose passcode divided by "files" leaves n
+ *                    cards: per passcode [every route to it, every route that starts with it], best first; a route is
+ *                    [need, where the last card ends up, step, step, ...]; its need is [need, place in besides] when
+ *                    something else has to be in the Deck, and where it ends up is [where, place in lacks] when it's a
+ *                    monster that doesn't get all of its cards there
+ *                    steps: [from passcode, to passcode, kind of link, or 4 when the next card is made with the cards
+ *                    that are there, sentence]; says: sentences from the card texts;
+ *                    besides: "Black Luster Ritual in your Deck"; lacks: lists of passcodes
+ *   routes/extra.json  the same for all Extra Deck monsters, with only what they get themselves
  */
 window.SearchMapRoutes = (function () {
     'use strict';
 
+    const { plain, ranker } = window.CardNameSearch;
     const RATIO = 292 / 200;            // of a card's height to its width
     const MOST = 15;                    // cards of one number of steps that stand on the map; the list has them all
     const MOST_BESIDE = 4;              // other cards for the same step
+    const MOST_STEPS = 3;
+    const MOST_OVER = 40;               // ways from one card to another over an Extra Deck monster
+    const EXTRA_FILE = 'extra';
     const SMALL = 0.3, GAP = 0.07;      // sizes are in the units of a constellation, as in search-map.js
     const ABOVE = 0.22, BELOW = 0.38;   // room for the words over and under a large card
 
+    const isExtra = card => card.kind >= 3 && card.kind <= 6;
     const push = (map, key, value) => { if (map.has(key)) map.get(key).push(value); else map.set(key, [value]); };
     const count = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 
     /** Where a card is after it's found. */
     function whereSay(end, card) {
         if (end === 's' && card.line.startsWith('Field ')) return 'in your Field Zone';
-        return { h: 'in your hand', f: 'on your field', s: 'in your Spell & Trap Zone', g: 'in your GY', b: 'banished' }[end];
+        return { h: 'in your hand', f: 'on your field', s: 'in your Spell & Trap Zone', g: 'in your GY', b: 'banished', e: 'face-up in your Extra Deck' }[end];
     }
 
-    function read(data) {
-        const cards = data.cards.map(([id, name, kind, line, tops, home], i) => ({ i, id, name, kind, line, tops, home }));
-        const pairs = new Map(), to = new Map(), from = new Map();
-        data.routes.forEach(([need, end, ...steps]) => {
-            const links = steps.map(n => data.steps[n]), first = links[0][0], last = links[links.length - 1][1];
-            const way = {
-                cards: [first, ...links.map(l => l[1])], links: links.map(([, , kind, say]) => ({ kind, say: data.says[say] })),
-                need: data.needs[need], end: whereSay(end, cards[last])
-            };
-            const key = `${first} ${last}`;
-            if (!pairs.has(key)) {
-                push(to, last, first);
-                push(from, first, last);
-            }
-            push(pairs, key, way);
+    // A filter is { find: the words that were typed, alone: without needing other cards } and lists of which one has to
+    // fit, or none for any. About the card: kinds (one at most), archetypes by their slug, attrs, levels, types, traits,
+    // and props for a Spell or Trap. About the way to it: ends, where the card ends up, and through, passcodes of cards it goes through.
+    const ENDS = [['h', 'Hand'], ['f', 'Field'], ['g', 'GY'], ['b', 'Banished'], ['s', 'Spell & Trap Zone'], ['e', 'Extra Deck']];
+    const SORTS = [['monsters', 'Monsters'], ['spells', 'Spells'], ['traps', 'Traps'], ['extra', 'Extra Deck']];
+    const ATTRIBUTES = ['LIGHT', 'DARK', 'EARTH', 'WATER', 'FIRE', 'WIND', 'DIVINE'];
+    const TRAITS = ['Normal', 'Effect', 'Ritual', 'Fusion', 'Synchro', 'Xyz', 'Link', 'Tuner', 'Pendulum', 'Flip', 'Gemini', 'Spirit', 'Toon', 'Union'];
+    const PROPS = ['Normal', 'Quick-Play', 'Field', 'Continuous', 'Equip', 'Ritual', 'Counter'];
+    const LISTS = { kinds: 'is', archetypes: 'arch', attrs: 'attr', levels: 'lv', types: 'type', traits: 'trait', props: 'prop', ends: 'in', through: 'via' }; // in the address
+    const OF_MONSTERS = ['attrs', 'levels', 'types', 'traits'], OF_CARDS = ['kinds', 'archetypes', ...OF_MONSTERS, 'props'];
+    const sortOf = card => (card.kind === 7 ? 'spells' : card.kind === 8 ? 'traps' : isExtra(card) ? 'extra' : 'monsters');
+    const isOpen = sift => !sift.find && !sift.alone && Object.keys(LISTS).every(key => !sift[key].length);
+
+    /** A filter as it stands in the address: "lv=4&in=h.g&find=blue+eyes"; '' for none. */
+    function siftText(sift) {
+        const parts = [...Object.entries(LISTS).map(([key, name]) => [name, sift[key].join('.')]), ['alone', sift.alone ? '1' : ''], ['find', sift.find]];
+        return new URLSearchParams(parts.filter(([, value]) => value)).toString();
+    }
+    /** What isn't there is dropped later on, by what the list has to choose from. */
+    function readSift(text) {
+        const parts = new URLSearchParams(text || ''), sift = { find: (parts.get('find') || '').slice(0, 60), alone: parts.has('alone') };
+        Object.entries(LISTS).forEach(([key, name]) => {
+            const list = [...new Set((parts.get(name) || '').split('.').filter(Boolean))];
+            sift[key] = key === 'levels' || key === 'through' ? list.map(Number).filter(Boolean) : key === 'kinds' ? list.slice(0, 1) : list;
         });
-        const ways = (a, b) => pairs.get(`${a} ${b}`) || [];
-        /** What leads to a card, or what it leads to: { steps, list: [{ card, way }] } per number of steps of the best way. */
-        const levels = (others, wayOf) => [1, 2, 3].map(steps => ({
-            steps, list: others.map(card => ({ card, way: wayOf(card) })).filter(({ way }) => way.links.length === steps)
-                .sort((a, b) => !!a.way.need - !!b.way.need || a.card - b.card)
-        })).filter(level => level.list.length);
+        return sift;
+    }
+    const slugOf = name => plain(name).replace(/ /g, '-'); // "D/D/D" is d-d-d, as in map.json
+    /** What a card has to offer each of the lists about cards. */
+    function marksOf({ kind, line, labels, archetypes }) {
+        const [, attribute, level, type] = /^(\w+) (?:Level |Rank |Link-)(\d+) (.+)$/.exec(line) || [];
+        const marks = { kinds: [sortOf({ kind })], archetypes: archetypes.map(slugOf), attrs: [], levels: [], types: [], traits: [], props: [] };
+        if (kind >= 7) marks.props.push(line.replace(/ \S+$/, ''));
+        else if (attribute) Object.assign(marks, { attrs: [attribute], levels: [Number(level)], types: [type], traits: [TRAITS[kind], ...labels.split(' ')].filter(Boolean) });
+        return marks;
+    }
+
+    /** `data` is routes.json, stars the archetypes' names. Cards are places in "cards" from here on. */
+    function read(data, stars) {
+        const cards = data.cards.map(([id, name, kind, line, star, , labels = '', mine = []], i) => ({ i, id, name, kind, line, labels, home: star < 0 ? '' : stars[star], archetypes: mine.map(n => data.archetypes[n]) }));
+        const byId = new Map(cards.map(c => [c.id, c.i])), into = new Map(), outOf = new Map(), found = new Map(), none = new Map();
+        const fileOf = id => id % data.files, has = id => into.has(byId.get(id));
+        /** The content of routes/<file>.json. */
+        function add({ cards: rows, steps, says, besides, lacks }, file) {
+            const wayOf = ([need, ending, ...hops]) => {
+                const links = hops.map(n => steps[n]), last = byId.get(links[links.length - 1][1]);
+                const [what, beside] = [].concat(need), [end, lack] = [].concat(ending), needs = data.needs[what], own = [byId.get(links[0][0]), ...links.map(l => byId.get(l[1]))];
+                const at = Number((/\{(\d)\}/.exec(needs) || [])[1] || 0), needed = cards[own[at]];
+                return {
+                    cards: own, links: links.map(([, , kind, say]) => ({ kind, say: says[say] })),
+                    // what: its place in needs; needAt: the card of the route it's for
+                    // rest: what's left of it once the Extra Deck monster that it starts with is there
+                    what, rest: data.after[what] < 0 ? undefined : data.needs[data.after[what]], need: needed ? needs.replace(/\{\d\}/, () => needed.name) : needs, needAt: at, beside: beside === undefined ? '' : besides[beside], end: whereSay(end, cards[last]), land: end,
+                    lacks: lack === undefined ? null : new Set(lacks[lack].map(id => byId.get(id)))
+                };
+            };
+            Object.entries(rows).forEach(([id, lists]) => {
+                const [to, from] = lists.map(list => list.map(wayOf).filter(way => way.cards.every(i => i !== undefined))), i = byId.get(Number(id));
+                if (i === undefined) return;
+                if (file === EXTRA_FILE) {
+                    found.set(i, from);
+                    return;
+                }
+                [[into, to, way => way.cards[0]], [outOf, from, way => way.cards[way.cards.length - 1]]].forEach(([map, ways, other]) => {
+                    map.set(i, new Map());
+                    ways.forEach(way => push(map.get(i), other(way), way));
+                });
+            });
+        }
+
+        /**
+         * A route that makes an Extra Deck monster and then a step from there; null when that can't be: it doesn't get the
+         * card there, there are too many steps, or each of them needs something.
+         */
+        function join(first, second) {
+            const goal = second.cards[1], left = data.after[second.what];
+            if (left < 0 || (left && first.what) || first.links.length >= MOST_STEPS || first.cards.includes(goal) || (first.lacks && first.lacks.has(goal))) return null;
+            return {
+                cards: [...first.cards, goal], links: [...first.links, ...second.links], ...(left ? { what: left, need: data.needs[left], needAt: 0 } : { what: first.what, need: first.need, needAt: first.needAt, rest: first.rest }),
+                beside: [...new Set([first.beside, second.beside].filter(Boolean))].join(', and '), end: second.end, land: second.land, lacks: null
+            };
+        }
+        const known = way => way.cards.slice(1, -1).reduce((sum, i) => sum + i, 0) / Math.max(1, way.cards.length - 2); // the most played cards come first
+        const byWorth = (a, b) => !!a.need - !!b.need || a.links.length - b.links.length || !!a.beside - !!b.beside || known(a) - known(b);
+        /** The Extra Deck monsters that a card makes, with the ways to do it. */
+        const makes = a => [...(outOf.get(a) || none)].filter(([card]) => isExtra(cards[card]));
+        /** All ways from a to b. */
+        function waysOf(a, b) {
+            const direct = (into.get(b) || none).get(a) || [];
+            const over = makes(a).flatMap(([middle, firsts]) => ((into.get(b) || none).get(middle) || []).filter(way => way.links.length === 1)
+                .flatMap(second => firsts.map(first => join(first, second)).filter(Boolean)));
+            return over.length ? [...direct, ...over.sort(byWorth).slice(0, MOST_OVER)].sort((x, y) => !!x.need - !!y.need || x.links.length - y.links.length) : direct;
+        }
+        /** Everything that a gets you to; over an Extra Deck monster the best way with each of those. */
+        function waysFrom(a) {
+            const all = new Map([...(outOf.get(a) || none)].map(([card, ways]) => [card, [...ways]])), over = new Set();
+            makes(a).forEach(([middle, firsts]) => (found.get(middle) || []).forEach(second => {
+                const goal = second.cards[1];
+                if (goal === a) return;
+                const best = firsts.map(first => join(first, second)).filter(Boolean).sort(byWorth)[0];
+                if (!best) return;
+                push(all, goal, best);
+                over.add(goal);
+            }));
+            over.forEach(goal => all.get(goal).sort(byWorth));
+            return all;
+        }
+
+        /** What's read when someone types: "Level 4 DARK Tuner", "field spells" and archetypes work as well as names. */
+        const wordsOf = card => card.words || (card.words = ` ${plain(`${card.name} ${card.archetypes.join(' ')} ${card.line} ${card.labels} ${isExtra(card) ? 'extra deck monsters' : sortOf(card)}`)} `);
+        const NO_NAME = 4, INSIDE = 5; // after the ranks for a name: it's in the other words, or in the middle of a word
+        function finder(typed) {
+            const words = plain(typed).split(' ').filter(Boolean).map(word => (word.length > 1 ? ` ${word}` : ` ${word} `)), rank = ranker(typed);
+            return card => {
+                const named = rank(plain(card.name));
+                return named >= 0 && named < 4 ? named : words.every(word => wordsOf(card).includes(word)) ? NO_NAME : named < 0 ? -1 : INSIDE;
+            };
+        }
+        /**
+         * What gets through a filter, of [{ card, ways }]: { total, levels: { steps, list: [{ card, way }] } per number of
+         * steps of the best way that does, tally }. tally says for each of the lists how many cards there would be with
+         * a choice, Map(choice -> cards), and for alone the number.
+         */
+        function sieve(list, sift) {
+            const middle = way => way.cards.slice(1, -1).map(i => cards[i].id);
+            const tests = {
+                ends: way => !sift.ends.length || sift.ends.includes(way.land),
+                through: way => !sift.through.length || middle(way).some(id => sift.through.includes(id)),
+                alone: way => !sift.alone || !way.need
+            };
+            const passing = (ways, but) => ways.filter(way => Object.keys(tests).every(key => key === but || tests[key](way)));
+            const tally = { alone: 0 }, hits = [];
+            Object.keys(LISTS).forEach(key => { tally[key] = new Map(); });
+            const add = (key, choices) => new Set(choices).forEach(choice => tally[key].set(choice, (tally[key].get(choice) || 0) + 1));
+            const rank = plain(sift.find) ? finder(sift.find) : () => 0, ranked = list.map(x => ({ ...x, rank: rank(cards[x.card]) }));
+            const last = ranked.some(x => x.rank >= 0 && x.rank < INSIDE) ? NO_NAME : INSIDE;
+            ranked.filter(x => x.rank >= 0 && x.rank <= last).forEach(({ card, ways, rank: at }) => {
+                const marks = cards[card].marks || (cards[card].marks = marksOf(cards[card])), good = passing(ways);
+                const misses = OF_CARDS.filter(key => sift[key].length && !marks[key].some(mark => sift[key].includes(mark)));
+                if (good.length) {
+                    if (!misses.includes('archetypes')) add('kinds', marks.kinds); // choosing another kind drops the choices that only go with this one
+                    OF_CARDS.slice(1).forEach(key => { if (misses.every(miss => miss === key)) add(key, marks[key]); });
+                }
+                if (misses.length) return;
+                if (good.length) hits.push({ card, way: good[0], rank: at });
+                add('ends', passing(ways, 'ends').map(way => way.land));
+                add('through', passing(ways, 'through').flatMap(middle));
+                if (passing(ways, 'alone').some(way => !way.need)) tally.alone++;
+            });
+            const levels = Array.from({ length: MOST_STEPS }, (_, i) => i + 1).map(steps => ({
+                steps, list: hits.filter(({ way }) => way.links.length === steps).sort((a, b) => a.rank - b.rank || !!a.way.need - !!b.way.need || a.card - b.card)
+            })).filter(level => level.list.length);
+            return { total: hits.length, levels, tally };
+        }
+        const reach = map => [...(map || none)].map(([card, ways]) => ({ card, ways }));
+        const ends = bit => data.cards.flatMap((row, i) => (row[5] & bit ? [i] : []));
         return {
-            cards, byId: new Map(cards.map(c => [c.id, c.i])), ways,
-            starts: [...from.keys()].sort((a, b) => a - b), ends: [...to.keys()].sort((a, b) => a - b),
-            to: b => levels(to.get(b) || [], a => ways(a, b)[0]),
-            from: a => levels(from.get(a) || [], b => ways(a, b)[0])
+            cards, byId, add, starts: ends(2), ends: ends(1),
+            archetypes: new Map((data.archetypes || []).map(name => [slugOf(name), name])),
+            examples: data.examples.map(ids => ids.map(id => (id ? byId.get(id) : -1))),
+            /** The files with the routes from one card to another that aren't here yet; 0 for any card. Ask again when they are. */
+            missing(from, to) {
+                const files = [...new Set([from, to].filter(id => byId.has(id) && !has(id)).map(fileOf))];
+                return files.length || to || !byId.has(from) || found.size || !makes(byId.get(from)).length ? files : [EXTRA_FILE];
+            },
+            // Of the cards whose files are here
+            ways: waysOf,
+            /** What leads to a card, or what it leads to: [{ card, ways }], the best way first. */
+            to: b => reach(into.get(b)), from: a => reach(waysFrom(a)), sieve
         };
     }
 
@@ -65,7 +228,7 @@ window.SearchMapRoutes = (function () {
      * map it runs down instead, and x and y are stretched by "down", as cards are higher than they are wide.
      */
     function planRoute(ways, at) {
-        const { cards, need } = ways[at], n = cards.length;
+        const { cards, need, needAt } = ways[at], n = cards.length;
         const size = n > 3 ? 0.6 : 0.68, pitch = [0, 0, 1.9, 1.5, 1.2][n], deeper = (n - 1) * 0.07, small = SMALL * RATIO;
         const peers = ways.filter(way => way.cards.length === n);
         const beside = cards.map((card, i) => [...new Set(peers.map(way => way.cards[i]))].filter(c => c !== card).slice(0, MOST_BESIDE));
@@ -81,7 +244,7 @@ window.SearchMapRoutes = (function () {
         });
         return {
             seats, peers, wide: Math.max(1.7, (n - 1) / 2 * pitch + size / 2 + 0.12), high: total / 2 + 0.12, down: [1.3, 1], heads: [],
-            extra: need ? { say: need, x: seats[0].x, y: under, z: 0.3, size: SMALL } : null
+            extra: need ? { say: need, x: seats.find(seat => seat.main && seat.column === needAt).x, y: under, z: 0.3, size: SMALL } : null
         };
     }
 
@@ -112,12 +275,12 @@ window.SearchMapRoutes = (function () {
                     x: middle + (column - (b.columns - 1) / 2) * (size + GAP), y: (k % b.rows - (b.rows - 1) / 2) * (high + GAP)
                 });
             });
-            heads.push({ x: middle, y: -b.height / 2 - 0.05, z: 0, lines: [count(b.steps, 'step'), b.total > b.shown.length ? `${b.shown.length} of ${b.total} cards` : count(b.total, 'card')] });
+            heads.push({ x: middle, y: -b.height / 2 - 0.05, z: 0, lines: [count(b.steps, 'step'), b.total > b.shown.length ? `${b.shown.length} of ${count(b.total, 'card')}` : count(b.total, 'card')] });
             x -= away * (apart + b.width);
         });
         const highest = Math.max(big * RATIO + BELOW * 2, ...blocks.map(b => b.height));
         return { seats, peers: [], wide: all / 2 + 0.12, high: highest / 2 + 0.34, down: [RATIO, 1 / RATIO], heads, extra: null };
     }
 
-    return { read, planRoute, planLevels };
+    return { read, planRoute, planLevels, ENDS, SORTS, ATTRIBUTES, TRAITS, PROPS, LISTS, OF_MONSTERS, isOpen, siftText, readSift };
 })();

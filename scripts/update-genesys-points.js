@@ -1,7 +1,14 @@
 // scripts/update-genesys-points.js
-// Fetches both Genesys format points and banlist updates from the YGOPRODeck API,
-// updates assets/data/genesys_points.json and assets/data/banlist.json,
-// and preserves all alternative spellings, aliases, and custom/manual entries.
+// Updates assets/data/genesys_points.json and assets/data/banlist.json from the YGOPRODeck API.
+//
+//   node scripts/update-genesys-points.js             both
+//   node scripts/update-genesys-points.js --banlist   only the banlist
+//
+// YGOPRODeck has no ban status for cards with <C>, <P> or <Q> in their name. LETTER_CARDS below has it for them, and the
+// script warns when a newer list than that is out.
+// Names in the banlist that are another spelling of a card (Maliss without the letter, a name from before the TCG
+// release) stay, and follow that card. A card that comes off the list leaves the file.
+// The Master Duel list is kept by hand.
 
 const fs = require('fs');
 const path = require('path');
@@ -14,7 +21,8 @@ const BANLIST_FILE = path.join(DATA_DIR, 'banlist.json');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function fetchJson(url) {
-    const res = await fetch(url);
+    // YGOPRODeck's website, which has the list dates, refuses requests without a client name
+    const res = await fetch(url, { headers: { 'User-Agent': 'banlist-updater/1.0' } });
     if (!res.ok) {
         throw new Error(`API returned ${res.status} ${res.statusText} for ${url}`);
     }
@@ -132,110 +140,119 @@ async function updateGenesysPoints() {
     console.log(`Saved Genesys points to ${path.relative(process.cwd(), GENESYS_FILE)}`);
 }
 
+const LIST_NAMES = ['forbidden', 'limited', 'semiLimited'];
+const API_STATUS = { Forbidden: 'forbidden', Banned: 'forbidden', Limited: 'limited', 'Semi-Limited': 'semiLimited' };
+const OFFICIAL_LIST = {
+    tcg: 'https://www.db.yugioh-card.com/yugiohdb/forbidden_limited.action?request_locale=en',
+    ocg: 'https://www.db.yugioh-card.com/yugiohdb/forbidden_limited.action?request_locale=ja'
+};
+
 /**
- * Update Banlist data for TCG and OCG (preserving alternative spellings and custom cards)
+ * The status of the cards YGOPRODeck has none for, kept by hand from the official lists. `checked` is the date of the
+ * list it was compared with: after a new list, look these cards up again and change it, also when nothing changed.
+ */
+const LETTER_CARDS = {
+    tcg: {
+        checked: '2026-10-19',
+        status: { 'Maliss <Q> White Binder': 'forbidden', 'Maliss <P> Dormouse': 'limited', 'Maliss <P> White Rabbit': 'limited' }
+    },
+    ocg: {
+        checked: '2026-10-01',
+        status: { 'Maliss <Q> Red Ransom': 'forbidden', 'Maliss <P> Dormouse': 'limited', 'Maliss <P> March Hare': 'limited' }
+    }
+};
+
+/** The date of the list in effect today, from all lists YGOPRODeck knows: [{ date, type }]. */
+function dateInEffect(format, dates, today) {
+    return dates.filter(d => d.type === format.toUpperCase() && d.date <= today).map(d => d.date).sort().pop();
+}
+
+/** The new lists of a format. `cards` is YGOPRODeck's full card list. */
+function judgeBanlist(format, existing, cards) {
+    const known = new Map(); // every spelling in lower case -> card; a card's own name goes before another one's old name
+    const spell = (name, card) => { if (name && !known.has(name.toLowerCase())) known.set(name.toLowerCase(), card); };
+    cards.forEach(card => spell(card.name, card));
+    cards.forEach(card => getAliases(card.name).forEach(alias => spell(alias, card)));
+    cards.forEach(card => spell(card.misc_info && card.misc_info[0] && card.misc_info[0].beta_name, card));
+
+    const before = new Map();
+    LIST_NAMES.forEach(listName => (existing[listName] || []).forEach(name => before.set(name, listName)));
+    const statusOf = card => API_STATUS[card.banlist_info && card.banlist_info[`ban_${format}`]] || LETTER_CARDS[format].status[card.name];
+
+    const after = new Map(), unknown = [];
+    for (const card of cards) {
+        const status = statusOf(card);
+        if (status) getAliases(card.name).forEach(name => after.set(name, status));
+    }
+    for (const [name, listName] of before) {
+        const card = known.get(name.toLowerCase()), status = card ? statusOf(card) : listName;
+        if (!card) unknown.push(name);
+        if (status) after.set(name, status);
+    }
+    const changes = [...new Set([...before.keys(), ...after.keys()])].filter(name => before.get(name) !== after.get(name))
+        .map(name => `${name}: ${before.get(name) || 'unlimited'} -> ${after.get(name) || 'unlimited'}`);
+    const lists = {};
+    for (const listName of LIST_NAMES) {
+        lists[listName] = [...after].filter(([, status]) => status === listName).map(([name]) => name).sort((a, b) => a.localeCompare(b));
+    }
+    return { lists, changes, unknown };
+}
+
+/**
+ * Update the TCG and OCG banlists
  */
 async function updateBanlistData() {
     console.log('\n--- Updating Banlist Data ---');
-    let existingBanlist = {};
-    if (fs.existsSync(BANLIST_FILE)) {
-        try {
-            existingBanlist = JSON.parse(fs.readFileSync(BANLIST_FILE, 'utf-8'));
-        } catch (e) {
-            console.warn('Could not parse existing banlist.json, starting fresh structure:', e.message);
-        }
-    }
+    const existingBanlist = fs.existsSync(BANLIST_FILE) ? JSON.parse(fs.readFileSync(BANLIST_FILE, 'utf-8')) : {};
+    const { data: cards } = await fetchJson('https://db.ygoprodeck.com/api/v7/cardinfo.php?misc=yes');
+    if (!Array.isArray(cards) || cards.length < 10000) throw new Error('YGOPRODeck returned no full card list');
 
-    const processFormat = async (format) => {
-        console.log(`Fetching and processing ${format.toUpperCase()} banlist...`);
-        const url = `https://db.ygoprodeck.com/api/v7/cardinfo.php?banlist=${format}`;
-        const json = await fetchJson(url);
+    // "::warning::" shows a line on the workflow run's page
+    const dates = await fetchJson('https://ygoprodeck.com/api/banlist/getBanListDates.php').then(list => {
+        if (!Array.isArray(list)) throw new Error('not a list');
+        return list;
+    }).catch(err => {
+        console.log(`::warning::Banlist: YGOPRODeck's list dates could not be read (${err.message}), so the effective dates stay as they were.`);
+        return [];
+    });
 
-        const banKey = format === 'tcg' ? 'ban_tcg' : 'ban_ocg';
-        const finalStatusMap = new Map();
+    const fixed = cards.filter(card => /<[A-Z]>/.test(card.name) && card.banlist_info).map(card => card.name);
+    if (fixed.length) console.log(`::warning::Banlist: YGOPRODeck now has a status for ${fixed.join(', ')}. If it's there for all of them, LETTER_CARDS in update-genesys-points.js can go.`);
 
-        // 1. Populate from API response and expand aliases
-        if (Array.isArray(json.data)) {
-            for (const card of json.data) {
-                const status = card.banlist_info && card.banlist_info[banKey];
-                let listName = null;
-                if (status === 'Forbidden' || status === 'Banned') listName = 'forbidden';
-                else if (status === 'Limited') listName = 'limited';
-                else if (status === 'Semi-Limited') listName = 'semiLimited';
-
-                if (listName) {
-                    finalStatusMap.set(card.name, listName);
-                    for (const alias of getAliases(card.name)) {
-                        if (!finalStatusMap.has(alias)) {
-                            finalStatusMap.set(alias, listName);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Preserve custom / manually-maintained cards and alternative spellings
-        // from the existing banlist if they are not explicitly overridden by the API.
-        const existingFormat = existingBanlist[format] || {};
-        for (const listName of ['forbidden', 'limited', 'semiLimited']) {
-            const existingCards = existingFormat[listName] || [];
-            for (const card of existingCards) {
-                const aliases = getAliases(card);
-                const isOverriddenByApi = aliases.some(a => finalStatusMap.has(a));
-                if (!isOverriddenByApi) {
-                    // Card is not in the API: preserve existing status along with its aliases
-                    finalStatusMap.set(card, listName);
-                    for (const alias of aliases) {
-                        if (!finalStatusMap.has(alias)) {
-                            finalStatusMap.set(alias, listName);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Separate into sorted arrays
-        const forbidden = [];
-        const limited = [];
-        const semiLimited = [];
-
-        for (const [name, st] of finalStatusMap.entries()) {
-            if (st === 'forbidden') forbidden.push(name);
-            else if (st === 'limited') limited.push(name);
-            else if (st === 'semiLimited') semiLimited.push(name);
-        }
-
-        forbidden.sort((a, b) => a.localeCompare(b));
-        limited.sort((a, b) => a.localeCompare(b));
-        semiLimited.sort((a, b) => a.localeCompare(b));
-
-        console.log(`  -> ${format.toUpperCase()}: ${forbidden.length} Forbidden, ${limited.length} Limited, ${semiLimited.length} Semi-Limited (aliases preserved).`);
-
-        return { forbidden, limited, semiLimited };
+    const processFormat = (format) => {
+        const label = format.toUpperCase(), date = dateInEffect(format, dates, new Date().toISOString().slice(0, 10));
+        const { lists, changes, unknown } = judgeBanlist(format, existingBanlist[format] || {}, cards);
+        if (lists.forbidden.length < 50) throw new Error(`YGOPRODeck returned only ${lists.forbidden.length} Forbidden cards for the ${label}`);
+        console.log(`${label}${date ? `, in effect since ${date}` : ''}: ${lists.forbidden.length} Forbidden, ${lists.limited.length} Limited, ${lists.semiLimited.length} Semi-Limited, with all spellings.`);
+        changes.forEach(change => console.log(`  ${change}`));
+        if (unknown.length) console.log(`::warning::${label} banlist: no card has these names, so they keep their status: ${unknown.join(', ')}`);
+        if (date > LETTER_CARDS[format].checked) console.log(`::warning::${label} banlist: there is a new list of ${date}. YGOPRODeck has no status for the Maliss cards with a letter in their name: look them up on ${OFFICIAL_LIST[format]} and update LETTER_CARDS in update-genesys-points.js.`);
+        return { ...lists, date };
     };
 
-    const tcgLists = await processFormat('tcg');
-    await sleep(300);
-    const ocgLists = await processFormat('ocg');
+    const tcgLists = processFormat('tcg');
+    const ocgLists = processFormat('ocg');
 
     const now = new Date();
     const formattedDate = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
 
+    const tcgDate = tcgLists.date ? tcgLists.date.split('-').reverse().join('/') : '';
+
     // Merge into updated banlist structure
     const updatedBanlist = {
         lastUpdated: formattedDate,
-        effectiveDate: existingBanlist.effectiveDate || formattedDate,
-        source: existingBanlist.source || 'YGOPRODeck API v7',
+        effectiveDate: tcgDate || existingBanlist.effectiveDate || formattedDate,
+        source: 'YGOPRODeck API v7',
         tcg: {
-            effectiveDate: existingBanlist.tcg?.effectiveDate || formattedDate,
+            effectiveDate: tcgDate || existingBanlist.tcg?.effectiveDate || formattedDate,
             source: existingBanlist.tcg?.source || 'https://www.yugioh-card.com/en/limited/',
             forbidden: tcgLists.forbidden,
             limited: tcgLists.limited,
             semiLimited: tcgLists.semiLimited
         },
         ocg: {
-            effectiveDate: existingBanlist.ocg?.effectiveDate || formattedDate,
-            source: existingBanlist.ocg?.source || 'https://www.yugioh-card.com/japan/event/deck_regulation/',
+            effectiveDate: ocgLists.date || existingBanlist.ocg?.effectiveDate || formattedDate,
+            source: OFFICIAL_LIST.ocg,
             forbidden: ocgLists.forbidden,
             limited: ocgLists.limited,
             semiLimited: ocgLists.semiLimited
@@ -261,8 +278,10 @@ async function updateBanlistData() {
 async function main() {
     try {
         console.log(`[Data Updater] Starting automated data update at ${new Date().toISOString()}...`);
-        await updateGenesysPoints();
-        await sleep(300);
+        if (!process.argv.includes('--banlist')) {
+            await updateGenesysPoints();
+            await sleep(300);
+        }
         await updateBanlistData();
         console.log('\n[Data Updater] All updates completed successfully!\n');
     } catch (err) {
@@ -271,4 +290,6 @@ async function main() {
     }
 }
 
-main();
+if (require.main === module) main();
+
+module.exports = { dateInEffect, judgeBanlist };

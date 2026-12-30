@@ -1,0 +1,240 @@
+// scripts/build-search-paths.js
+// The lines of the big Search map in five steps, for assets/js/search-map-paths.js, and the paths of every archetype
+// with their cards, for assets/js/search-map-inside.js. Run it after scripts/build-search-links.js: it reads that map, and the
+// routes that scripts/probe-search-routes.mjs played in the duel engine. The weekly data workflow runs it.
+//
+//   node scripts/build-search-paths.js            write the files
+//   node scripts/build-search-paths.js --check    only say whether they would change
+//
+// The map's own lines only count searches that name what they find or find 40 cards or fewer. Every step adds more, up to
+// the last one:
+//   0  strict searchers: the lines of map.json
+//   1  broad searchers: any other search that gets a card of the other archetype
+//   2  one bridge: a route over one card in between
+//   3  two bridges: over two
+//   4  needs setup: a route that one card can't start alone
+// A line's step is that of its best route: one that needs nothing else, then the shortest, then the most played. Routes that
+// end in the GY or banishment add no lines.
+//
+// A card in between can be an Extra Deck monster that the cards before it make: "Ryko, Lightsworn Hunter makes
+// Yummy★Snatchy, which gets Yummyusment☆Mignon". Only when it's of one of the two archetypes: there are monsters that any
+// deck makes and that get nearly anything, and with those every archetype would be linked to every other.
+//
+// It writes assets/data/search-links/paths/steps.json, in a folder of its own because build-search-links.js removes what it
+// didn't write itself:
+//   stars    the slugs in map.json's order, so the page can tell when the two files aren't of the same map
+//   cards    [passcode, name, kind], the ones below by their place in here
+//   lines    [from star, to star, step]
+//   bridges  the cards that stand between the most archetypes: [card, [place in lines, ...]]
+//
+// And paths/archetypes/<slug>.json, for when that archetype is opened:
+//   cards    [passcode, name, kind], the ones below by their place in here
+//   needs    what a route needs besides its first card, with "{0}" for its first card; the first one is '': nothing
+//   out, in  the paths from it to other archetypes, and those from others to it. A path is [other star, step, the cards in
+//            between, its own cards, route, more], first those of the first step, and then those to the archetypes with the
+//            most lines.
+//            The cards in between are few on purpose: the ones that lead to the most archetypes together, the nearest to this
+//            archetype first. Its own cards are those that start (or end) a path over them, that of the route first. A route is
+//            [place in needs, or -1 for a strict search that has no route; where its cards went, a letter each; the cards that
+//            have to be in the Deck too, or 0; card, card, ...], and "more" is how many others are as good.
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const { readCards, readJson, eachRoute, readVerdict, readLacks, needsAfter, push, DATA_DIR } = require('./lib/search-data');
+
+const CHECK_ONLY = process.argv.includes('--check');
+const LINKS_DIR = path.join(DATA_DIR, 'search-links'), OUT_DIR = path.join(LINKS_DIR, 'paths');
+const STEPS = 5;
+const BRIDGES = 24;         // cards listed
+const MOST_HOMES = 3;       // a card in more archetypes than this links none of them, as in build-search-links.js
+const isExtra = card => card.kind >= 3 && card.kind <= 6, FUSION = 3;
+const MOST_STEPS = 3;       // of a route, as in probe-search-routes.mjs
+const AWAY = 'gb';          // in the GY or banished
+
+/**
+ * Every line, [{ a, b, strict, step, best, all, over }]: its best route, per length the ones that need nothing else, or as
+ * "setup" those that do, and per length the cards in between.
+ */
+function findLines(map, cards, { routes, needs, lacks }) {
+    const byId = new Map(cards.map(c => [c.id, c]));
+    const homes = new Map();
+    map.stars.forEach(([, slug], i) => {
+        const file = readJson(path.join(LINKS_DIR, 'archetypes', `${slug}.json`));
+        file.cards.slice(0, file.own).forEach(([id]) => push(homes, id, i));
+    });
+    const homesOf = card => homes.get(card.id) || [];
+
+    const lines = new Map();
+    const newLine = (a, b, strict) => ({ a, b, strict, best: null, all: new Map(), over: new Map() });
+    map.arcs.forEach(([a, b]) => lines.set(`${a} ${b}`, newLine(a, b, true)));
+    let total = 0;
+    const better = (route, than) => !than || (route.rank.map((v, i) => v - than.rank[i]).find(Boolean) || 0) < 0;
+    /** Puts a route on the lines between the archetypes at its ends; fits(a, b) says whether it's one for those two. */
+    const add = ({ way, need, landed, besides, materials = [] }, fits = () => true) => {
+        const first = way[0], last = way.at(-1), from = homesOf(first), to = homesOf(last);
+        if (!from.length || !to.length || from.length > MOST_HOMES || to.length > MOST_HOMES) return;
+        const between = way.slice(1, -1), length = way.length - 1, away = AWAY.includes(landed.at(-1));
+        const played = 2 * between.reduce((sum, c) => sum + c.tops, 0) / Math.max(1, between.length) + first.tops + last.tops;
+        const route = { need, landed, besides, materials, way, length, rank: [need ? 1 : 0, length, besides.length ? 1 : 0, -played] };
+        for (const a of from) {
+            for (const b of to) {
+                const key = `${a} ${b}`;
+                let line = lines.get(key);
+                // A card of both archetypes that finds another one of them isn't a link between the two
+                if (a === b || (!(line && line.strict) && (away || from.includes(b) || to.includes(a))) || !fits(a, b)) continue;
+                if (!line) lines.set(key, line = newLine(a, b, false));
+                if (better(route, line.best)) line.best = route;
+                push(line.all, need ? 'setup' : length, route);
+                if (!need) between.forEach(c => push(line.over, length, c));
+            }
+        }
+    };
+
+    const makes = [], finds = new Map(), helped = new Map(); // what makes an Extra Deck monster, what those get, and per route its partners
+    eachRoute(routes, (ids, verdict) => {
+        if (!verdict) return;
+        const way = ids.map(id => byId.get(id)), { need, landed, partners } = readVerdict(verdict), besides = partners.map(id => byId.get(id));
+        if ([...way, ...besides].some(c => !c || c.forbidden)) return;
+        const route = { ids, way, need, landed, besides }, fromExtra = isExtra(way[0]);
+        if (besides.length) helped.set(ids.join(' '), besides);
+        if (isExtra(way.at(-1))) {
+            if (!fromExtra && ids.length <= MOST_STEPS && homesOf(way.at(-1)).length) makes.push(route);
+        } else if (fromExtra) {
+            if (ids.length === 2 && !AWAY.includes(landed)) push(finds, way[0], route);
+        } else {
+            total++;
+            add(route);
+        }
+    });
+    // Over an Extra Deck monster the two halves were played, and what it doesn't get after some of them; the page's join()
+    // in assets/js/search-map-routes.js puts them together in the same way
+    const after = needsAfter(needs), lacking = readLacks(lacks);
+    makes.forEach(({ ids, way, need, landed, besides }) => {
+        const monster = way.at(-1), its = homesOf(monster), lack = lacking.get(ids.join(' ')) || [], before = helped.get(ids.slice(0, -1).join(' ')) || [];
+        const materials = monster.kind === FUSION && landed.at(-1) === 'f' ? besides.filter(c => !before.includes(c)) : []; // from the Deck
+        (finds.get(monster) || []).forEach(next => {
+            const goal = next.way[1], left = after[next.need];
+            if (left < 0 || (left && need) || way.includes(goal) || lack.includes(goal.id)) return;
+            add({ way: [...way, goal], need: left || need, landed: landed + next.landed, besides: [...new Set([...besides, ...next.besides])], materials }, (a, b) => its.includes(a) || its.includes(b));
+        });
+    });
+    if (total < 20000) throw new Error(`only ${total} routes: scripts/data/search-routes.json is incomplete`);
+    return [...lines.values()].map(line => ({ ...line, step: line.strict ? 0 : line.best.need ? 4 : line.best.length }))
+        .sort((x, y) => x.step - y.step || x.a - y.a || x.b - y.b);
+}
+
+/** As few keys as cover everything that's wanted, the one that covers the most first: [[key, what it's for], ...]. */
+function fewest(wanted, covers, had, worth) {
+    const left = new Set(wanted), found = [];
+    while (left.size) {
+        const gain = key => [...covers.get(key)].filter(w => left.has(w)).length;
+        const [best] = [...covers.keys()].map(key => ({ key, n: gain(key) })).filter(x => x.n)
+            .sort((x, y) => (had.has(y.key) ? 1 : 0) - (had.has(x.key) ? 1 : 0) || y.n - x.n || worth(y.key) - worth(x.key));
+        const mine = [...covers.get(best.key)].filter(w => left.has(w));
+        mine.forEach(w => left.delete(w));
+        found.push([best.key, mine]);
+    }
+    return found;
+}
+const cover = pairs => pairs.reduce((map, [key, value]) => { if (!map.has(key)) map.set(key, new Set()); map.get(key).add(value); return map; }, new Map());
+
+/** The paths of one archetype in one direction, [{ star, step, via, owns, route, more }]; side: 0 those from it, 1 those to it. */
+function pathsOf(star, side, lines, file, map, byId, degree) {
+    const order = way => (side ? [...way].reverse() : way); // from this archetype on
+    const between = r => order(r.way).slice(1, -1), mine = r => order(r.way)[0], tops = c => c.tops;
+    const strict = new Map(file.near.filter(([, finds]) => finds === (side ? 0 : 1)).map(([name, , rows]) => [name, rows]));
+    const all = lines.map(l => ({ l, other: side ? l.a : l.b, step: l.step })).map(p => {
+        let routes = p.l.all.get(p.step === 4 ? 'setup' : p.step || 1) || [];
+        const least = Math.min(...routes.map(r => r.length)); // a longer one that needs setup has no business here
+        routes = routes.filter(r => r.length === least).sort((x, y) => x.rank.map((v, i) => v - y.rank[i]).find(Boolean) || 0);
+        return { ...p, routes, via: [] };
+    });
+    // The cards in between: per step the fewest, and rather one that's there already
+    const had = new Set();
+    [2, 3, 4].forEach(step => {
+        const here = all.filter(p => p.step === step), over = n => here.filter(p => p.routes[0].length === n + 1);
+        const one = over(1), two = over(2);
+        fewest(one, cover(one.flatMap(p => p.routes.map(r => [between(r)[0], p]))), had, tops).forEach(([card, ps]) => {
+            had.add(card);
+            ps.forEach(p => { p.via = [card]; });
+        });
+        // Over two: first the few that are next to the other archetypes, then those that get them
+        fewest(two, cover(two.flatMap(p => p.routes.map(r => [between(r)[1], p]))), new Set(), tops).forEach(([far, ps]) => {
+            const near = cover(ps.flatMap(p => p.routes.filter(r => between(r)[1] === far).map(r => [between(r)[0], p])));
+            fewest(ps, near, had, tops).forEach(([card, own]) => {
+                had.add(card);
+                own.forEach(p => { p.via = [card, far]; });
+            });
+        });
+    });
+    return all.map(({ other, step, routes, via }) => {
+        if (via.length) routes = routes.filter(r => between(r).every((c, i) => c === via[i]));
+        let [route] = routes, owns = [...new Set(routes.map(mine))];
+        if (!step) { // the search of the card's text, also when the engine found no way to play it
+            const every = strict.get(map.stars[other][0]).flatMap(([from, found]) => found.map(to => [from, to].map(n => byId.get(file.cards[n][0]))));
+            const legal = every.filter(pair => !pair.some(c => c.forbidden)), pairs = legal.length ? legal : every;
+            route = routes.find(r => pairs.some(([from, to]) => from === r.way[0] && to === r.way[1]));
+            owns = [...new Set(pairs.map(pair => pair[side]))];
+            if (!route) route = { need: -1, way: pairs[0] };
+        }
+        const first = mine(route);
+        return { star: other, step, via, owns: [first, ...owns.filter(c => c !== first)], route, more: Math.max(0, routes.length - 1) };
+    }).sort((x, y) => x.step - y.step || degree[y.star] - degree[x.star] || x.star - y.star);
+}
+
+/** What else has to be in the Deck. Fusion Materials are only an example: others will do. */
+function besideSay({ way, besides, materials }) {
+    const names = cards => cards.map(c => c.name).join(' and '), others = names(besides.filter(c => !materials.includes(c)));
+    if (!materials.length) return others;
+    return `${others ? `${others}, and ` : ''}Fusion Materials for ${way.find(c => isExtra(c)).name}, such as ${names(materials)},`;
+}
+
+function main() {
+    const { cards } = readCards(), map = readJson(path.join(LINKS_DIR, 'map.json'));
+    const played = readJson(path.join(__dirname, 'data', 'search-routes.json')), { needs } = played;
+    if (needs[0] !== '') throw new Error('the first need in search-routes.json is not "nothing"');
+    const lines = findLines(map, cards, played);
+
+    /** The cards and needs of one file, which the rest of it calls by their places. */
+    const lists = () => ({ cardAt: new Map(), needAt: new Map([['', 0]]) });
+    const place = (list, value) => { if (!list.has(value)) list.set(value, list.size); return list.get(value); };
+    const row = ({ cardAt, needAt }, r) => (r.need < 0 ? [-1, '', 0] : [place(needAt, needs[r.need]), r.landed, besideSay(r) || 0]).concat(r.way.map(c => place(cardAt, c)));
+    const big = lists();
+    const rows = lines.map(l => [l.a, l.b, l.step]);
+    // The cards in between, of routes as short as the line's step: a line that's already there has no bridge
+    const carried = new Map();
+    lines.forEach((l, i) => { if (l.step === 2 || l.step === 3) new Set(l.over.get(l.step)).forEach(c => push(carried, c, i)); });
+    const bridges = [...carried].sort((x, y) => y[1].length - x[1].length || x[0].id - y[0].id).slice(0, BRIDGES).map(([c, at]) => [place(big.cardAt, c), at]);
+
+    const list = items => `[\n${items.map(item => JSON.stringify(item)).join(',\n')}\n]`;
+    const cardRows = ({ cardAt }) => list([...cardAt.keys()].map(c => [c.id, c.name, c.kind]));
+    const files = new Map([['steps.json', `{\n"stars": ${JSON.stringify(map.stars.map(s => s[1]))},\n"cards": ${cardRows(big)},\n"lines": ${list(rows)},\n"bridges": ${list(bridges)}\n}\n`]]);
+
+    // Every archetype's own paths
+    const byId = new Map(cards.map(c => [c.id, c])), degree = new Array(map.stars.length).fill(0), linesOf = [new Map(), new Map()];
+    lines.forEach(l => {
+        [l.a, l.b].forEach((star, side) => { push(linesOf[side], star, l); if (l.step < 4) degree[star]++; });
+    });
+    map.stars.forEach(([, slug], star) => {
+        const file = readJson(path.join(LINKS_DIR, 'archetypes', `${slug}.json`)), names = lists(), at = c => place(names.cardAt, c);
+        const [out, into] = [0, 1].map(side => list(pathsOf(star, side, linesOf[side].get(star) || [], file, map, byId, degree)
+            .map(p => [p.star, p.step, p.via.map(at), p.owns.map(at), row(names, p.route), p.more])));
+        files.set(`archetypes/${slug}.json`, `{\n"cards": ${cardRows(names)},\n"needs": ${JSON.stringify([...names.needAt.keys()])},\n"out": ${out},\n"in": ${into}\n}\n`);
+    });
+
+    const folder = path.join(OUT_DIR, 'archetypes');
+    const gone = fs.existsSync(folder) ? fs.readdirSync(folder).map(f => `archetypes/${f}`).filter(f => !files.has(f)) : [];
+    const changed = [...files].filter(([file, text]) => { const to = path.join(OUT_DIR, file); return !fs.existsSync(to) || fs.readFileSync(to, 'utf8') !== text; });
+    if (!CHECK_ONLY) {
+        fs.mkdirSync(folder, { recursive: true });
+        changed.forEach(([file, text]) => fs.writeFileSync(path.join(OUT_DIR, file), text));
+        gone.forEach(file => fs.unlinkSync(path.join(OUT_DIR, file)));
+    }
+    const upTo = Array.from({ length: STEPS }, (_, s) => lines.filter(l => l.step <= s));
+    console.log(`Lines per step: ${upTo.map(ls => `${ls.length} (${map.stars.length - new Set(ls.flatMap(l => [l.a, l.b])).size} archetypes without any)`).join(', ')}.`);
+    const size = [...files.values()].reduce((sum, text) => sum + text.length, 0);
+    console.log(!changed.length && !gone.length ? 'Nothing changed.' : `${CHECK_ONLY ? 'Would change' : 'Changed'}: ${changed.length} of ${files.size} files in paths/${gone.length ? `, ${gone.length} removed` : ''}; ${Math.round(size / 1024)} KB together.`);
+}
+
+main();

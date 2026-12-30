@@ -22,7 +22,9 @@
 //      time.json                      how the map grew, for its time slider: when every archetype and link came, by
 //                                     the month its cards were released in the TCG, and where the stars stood each year
 //      find.json                      the cards on the map with their archetype, most played first, for the map's search
-//      routes.json                    the routes from card to card that work in one turn, for "Find a route"
+//      routes.json, routes/<n>.json, routes/extra.json
+//                                     the routes from card to card that work in one turn, for "Find a route": the cards
+//                                     that are on one, then per card its routes, in ROUTE_FILES files by passcode
 //                                     (scripts/data/search-routes.json, renewed every week by probe-search-routes.mjs)
 //      pages.json                     per deck page the address of its archetype on the map, for the links to it; also
 //                                     other names an archetype goes by ("evilswarm")
@@ -34,7 +36,7 @@
 const fs = require('fs');
 const path = require('path');
 const { plain, KINDS, BY_NAME, OTHER } = require('./lib/search-links');
-const { readCards, readLinks, readJson, push, DATA_DIR } = require('./lib/search-data');
+const { readCards, readSets, readLinks, readJson, eachRoute, readVerdict, readLacks, needsAfter, push, DATA_DIR } = require('./lib/search-data');
 const { layOut, layOutPast } = require('./lib/search-layout');
 
 const ROOT = path.join(__dirname, '..');
@@ -44,13 +46,17 @@ const ROUTES_FILE = path.join(ROOT, 'scripts', 'data', 'search-routes.json');
 const CHECK_ONLY = process.argv.includes('--check');
 
 const CARD_FILES = 64;      // all-cards.js has the same number (LINK_FILES)
+const ROUTE_FILES = 256;    // routes.json tells the page
+/** What "Find a route" offers someone who has nothing in mind yet; '' is any card. */
+const EXAMPLES = [['Bonfire', 'Snake-Eyes Flamberge Dragon'], ['', 'Fallen of Albaz'], ['Aluber the Jester of Despia', 'Fallen of Albaz'], ['Diabellstar the Black Witch', '']];
 const MAX_FINDERS = 7;      // cards from elsewhere that find them
 const MAX_FOUND = 5;        // cards from elsewhere they find
 const WIDE = 10;            // a search that reaches more archetypes than this ("Fusion" Spells) links none of them
 const LISTED = 24;          // cards listed per search on the All cards page, the rest is a number
 const FINDERS_LISTED = 36;
-const STAR_CARDS = 3;       // an archetype with fewer cards has no star
+const STAR_CARDS = 3;       // an archetype with fewer cards has no star, and isn't in the routes' filter
 const GROUP_CARDS = 3;      // cards named per group of finders in the archetype's own file
+const MOST_WAYS = 3;        // from a card to an Extra Deck monster, or from one of those to a card
 const NOTE_NAMES = 3;       // cards a note names, the rest is a number
 
 const slug = name => plain(name).replace(/ /g, '-');
@@ -89,6 +95,19 @@ function readStars(index, cards, linksOf) {
             && linksOf(c).some(l => l.named && l.of < 60 && own.has(l.from === c ? l.to : l.from))));
     });
     return stars;
+}
+
+/**
+ * The archetypes a card counts for in the filter of "Find a route", by name: the stars it belongs to, and the ones
+ * without a deck page that the duel engine has too ("HERO", "Photon"). The database also has names that no card means,
+ * such as "Recolored counterpart" and second spellings.
+ */
+function archetypeReader(index, cards, engine, starsOf) {
+    const tight = name => plain(name).replace(/ /g, ''), inGame = new Set([...readSets(engine).names.keys()].map(tight)); // DDD is "D/D/D"
+    const size = index.archetypes.map(() => 0);
+    cards.forEach(c => c.archetypes.forEach(a => { size[a]++; }));
+    const counts = index.archetypes.map((name, a) => size[a] >= STAR_CARDS && inGame.has(tight(name)));
+    return c => [...new Set([...starsOf(c).map(s => s.name), ...c.archetypes.filter(a => counts[a]).map(a => index.archetypes[a])])];
 }
 
 // ---------- The map through the years ----------
@@ -159,32 +178,76 @@ function everShown(finders, found) {
 
 // ---------- Routes ----------
 
+const FUSION = 3;           // a card's kind
+const inExtra = card => card.kind >= 3 && card.kind <= 6;
+/** What an Extra Deck monster is made of, as it says: its first line. alone: by a single card, which some have a rule of their own for. */
+function materialsOf(card, alone) {
+    const text = card.text.replace(/^[^]*\[ ?Monster Effect ?\]\s*/, ''), [also] = alone ? /\bYou can also \w+ Summon this card [^.]*/.exec(text) || [] : [];
+    return (also || text.split('\n')[0]).replace(/\.$/, '').trim();
+}
+/** The part of a card's text that Summons from the Extra Deck. */
+function summonOf(card) {
+    const parts = card.text.replace(/^[^]*\[ ?Monster Effect ?\]\s*/, '').split(/[:;●\n]|\.(?=\s|$)/).slice(inExtra(card) ? 1 : 0).map(part => part.trim());
+    const part = [/\bSummon\b.*\bfrom your Extra Deck\b/, /\b(?:Fusion|Synchro|Xyz|Link) Summon (?:1|a|an|any|that|it|using)\b/, /\bExtra Deck\b/, /\bSummon\b/].map(fits => parts.find(p => fits.test(p))).find(Boolean) || parts[0];
+    return part.replace(/^(?:(?:then|also|and),? )?(?:immediately after this effect resolves, )?(?:you can )?/i, '').replace(/^\((?:Quick Effect)\)\s*/i, '');
+}
 const LANDS = { h: 'add', f: 'summon', s: 'set', g: 'gy', b: 'gy' }; // where a card went -> the kind of link that did it
 /**
  * The routes that work, the best first: on their own, then the shortest, then with the most played cards.
- * [{ cards, steps: the links they go by, need: a place in needs, end: where the last card went }]
+ * [{ cards, steps: the links they go by, need: a place in needs, beside: "Black Luster Ritual in your Deck", what has to
+ * be there as well, end: where the last card went }]
  */
 function readRoutes(byId, outOf) {
-    if (!fs.existsSync(ROUTES_FILE)) return { needs: [], routes: [] };
-    const { needs, routes: verdicts } = readJson(ROUTES_FILE), routes = [];
-    Object.entries(verdicts).forEach(([target, ways]) => Object.entries(ways).filter(([, verdict]) => verdict).forEach(([way, verdict]) => {
-        const cards = [...way.split(' '), target].map(id => byId.get(Number(id))), landed = verdict.slice(1);
-        if (cards.some(c => !c || c.forbidden)) return;
+    if (!fs.existsSync(ROUTES_FILE)) return { needs: [], after: [], routes: [] };
+    const { needs, routes: verdicts, lacks } = readJson(ROUTES_FILE), routes = [], known = new Map(), lacking = readLacks(lacks);
+    const linksTo = (from, to) => {
+        if (!known.has(from)) {
+            const by = new Map();
+            outOf(from).forEach(l => push(by, l.to, l));
+            known.set(from, by);
+        }
+        return known.get(from).get(to) || [];
+    };
+    const besideSay = cards => [['Deck', c => !inExtra(c)], ['Extra Deck', inExtra]]
+        .map(([where, fits]) => [where, cards.filter(fits).map(c => c.name)]).filter(([, names]) => names.length)
+        .map(([where, names]) => `${names.join(' and ')} in your ${where}`).join(', and ');
+    const helped = new Map(); // route -> what else has to be in the Deck
+    eachRoute(verdicts, (ids, verdict) => { if (verdict.includes('+')) helped.set(ids.join(' '), readVerdict(verdict).partners); });
+    /** Of a Fusion Summon with materials from the Deck, they're only an example. */
+    const withSay = (ids, cards, landed, beside) => {
+        const last = cards.at(-1), before = helped.get(ids.slice(0, -1).join(' ')) || [], materials = [...new Set(beside.filter(c => !before.includes(c.id)))];
+        if (last.kind !== FUSION || landed.at(-1) !== 'f' || !materials.length) return besideSay(beside);
+        const own = `Fusion Materials for ${last.name} in your Deck, such as ${materials.map(c => c.name).join(' and ')}`;
+        return [besideSay(beside.filter(c => before.includes(c.id))), own].filter(Boolean).join(', and ');
+    };
+    eachRoute(verdicts, (ids, verdict) => {
+        if (!verdict) return;
+        const { need, landed, partners } = readVerdict(verdict), cards = ids.map(id => byId.get(id)), beside = partners.map(id => byId.get(id));
+        if ([...cards, ...beside].some(c => !c || c.forbidden)) return;
         const steps = cards.slice(1).map((to, i) => {
-            const links = outOf(cards[i]).filter(l => l.to === to);
+            if (inExtra(to)) return { from: cards[i], to, ...(landed[i] === 'x' ? { kind: 'material', say: materialsOf(to, !i) } : { kind: 'summon', say: summonOf(cards[i]) }) };
+            const links = linksTo(cards[i], to);
             return links.find(l => l.kind === LANDS[landed[i]]) || links[0];
         });
-        if (steps.every(Boolean)) routes.push({ cards, steps, need: parseInt(verdict[0], 36), end: landed.at(-1) });
-    }));
+        if (steps.every(Boolean)) routes.push({ cards, steps, need, beside: withSay(ids, cards, landed, beside), end: landed.at(-1).replace('x', 'f'), lacks: lacking.get(ids.join(' ')) });
+    });
     const tops = r => r.cards.slice(1, -1).reduce((sum, c) => sum + c.tops, 0) / Math.max(1, r.cards.length - 2);
-    const ids = r => r.cards.map(c => c.id).join(' ');
-    routes.sort((a, b) => !!a.need - !!b.need || a.steps.length - b.steps.length || tops(b) - tops(a) || (ids(a) < ids(b) ? -1 : 1));
-    return { needs, routes };
+    routes.forEach(r => Object.assign(r, { tops: tops(r), ids: r.cards.map(c => c.id).join(' ') }));
+    routes.sort((a, b) => !!a.need - !!b.need || a.steps.length - b.steps.length || !!a.beside - !!b.beside || b.tops - a.tops || (a.ids < b.ids ? -1 : 1));
+    // Many cards make the same Extra Deck monster in a lot of ways: the best ones will do
+    const ways = new Map();
+    const kept = routes.filter(({ cards }) => {
+        if (!inExtra(cards[0]) && !inExtra(cards.at(-1))) return true;
+        const ends = `${cards[0].id} ${cards.at(-1).id}`, n = ways.get(ends) || 0;
+        ways.set(ends, n + 1);
+        return n < MOST_WAYS;
+    });
+    return { needs, after: needsAfter(needs), routes: kept };
 }
 
 // ---------- Files ----------
 
-const FOLDERS = ['.', 'archetypes', 'finders', 'cards'];
+const FOLDERS = ['.', 'archetypes', 'finders', 'cards', 'routes'];
 const changed = [];
 const kept = new Set();
 function write(name, text) {
@@ -316,7 +379,7 @@ function main() {
         if (!best || (own && !best.own) || (own === best.own && links > best.links)) shownIn.set(c, { star, own, links });
     };
     // In a card's row: 1 when a route leads to it, 2 when one starts with it, 3 for both
-    const { needs, routes } = readRoutes(new Map(cards.map(c => [c.id, c])), outOf);
+    const { needs, after, routes } = readRoutes(new Map(cards.map(c => [c.id, c])), outOf);
     const onRoute = new Map();
     const markRoute = (c, bit) => onRoute.set(c, (onRoute.get(c) || 0) | bit);
     routes.forEach(r => { markRoute(r.cards.at(-1), 1); markRoute(r.cards[0], 2); });
@@ -390,17 +453,38 @@ function main() {
 
     write('find.json', `${lines([...shownIn.keys()].sort(played).map(c => [c.id, c.name, c.kind, shownIn.get(c).star]))}\n`);
 
-    // The routes: the cards on them, most played first, then every step once
-    const travellers = [...new Set(routes.flatMap(r => r.cards))].sort(played), seat = new Map(travellers.map((c, n) => [c, n]));
-    const quotes = [...new Set(routes.flatMap(r => r.steps.map(l => l.say[0].toUpperCase() + l.say.slice(1))))].sort(), quote = new Map(quotes.map((say, n) => [say, n]));
-    const hops = new Map();
-    const hop = l => {
-        const row = JSON.stringify([seat.get(l.from), seat.get(l.to), KINDS.indexOf(l.kind), quote.get(l.say[0].toUpperCase() + l.say.slice(1))]);
-        if (!hops.has(row)) hops.set(row, hops.size);
-        return hops.get(row);
+    // The routes. All of them would be too much to load at once, so a card's file has what one of its pages needs: every
+    // route to it, and every route that starts with it.
+    const travellers = [...new Set(routes.flatMap(r => r.cards))].sort(played), toCard = new Map(), fromCard = new Map(), pairsPlayed = new Set();
+    routes.forEach(r => {
+        const first = r.cards[0], last = r.cards.at(-1);
+        push(toCard, last, r);
+        push(fromCard, first, r);
+        pairsPlayed.add(`${first.id} ${last.id}`);
+    });
+    const starNumber = new Map(stars.map((s, i) => [s.name, i]));
+    const archetypesOf = archetypeReader(index, cards, engine, c => homesOf(c).map(i => stars[i]));
+    const archetypes = [...new Set(travellers.flatMap(archetypesOf))].sort((a, b) => a.localeCompare(b, 'en')), archetypeNumber = new Map(archetypes.map((name, i) => [name, i]));
+    const offered = EXAMPLES.map(names => names.map(name => (name ? travellers.find(c => c.name === name) : null)))
+        .filter(([a, b]) => a !== undefined && b !== undefined && (!a ? toCard.has(b) : !b ? fromCard.has(a) : pairsPlayed.has(`${a.id} ${b.id}`)));
+    write('routes.json', `{\n"files": ${ROUTE_FILES},\n"needs": ${JSON.stringify(needs)},\n"after": ${JSON.stringify(after)},\n"examples": ${JSON.stringify(offered.map(ends => ends.map(c => (c ? c.id : 0))))},\n"archetypes": ${JSON.stringify(archetypes)},\n"cards": ${lines(travellers.map(c => {
+        const home = starNumber.get(mainStar(c)), labels = c.subtypes.join(' '), mine = archetypesOf(c).map(name => archetypeNumber.get(name)).sort((a, b) => a - b);
+        return [c.id, c.name, c.kind, line(c), home === undefined ? -1 : home, onRoute.get(c) || 0, ...(mine.length ? [labels, mine] : labels ? [labels] : [])];
+    }))}\n}\n`);
+    const routeFiles = Array.from({ length: ROUTE_FILES }, () => []);
+    travellers.forEach(c => routeFiles[c.id % ROUTE_FILES].push(c));
+    const writeRoutes = (name, list, toOf, fromOf) => {
+        const says = new Map(), steps = new Map(), besides = new Map(), lacks = new Map();
+        const place = (map, value) => { if (!map.has(value)) map.set(value, map.size); return map.get(value); };
+        const step = l => place(steps, JSON.stringify([l.from.id, l.to.id, [...KINDS, 'material'].indexOf(l.kind), place(says, l.say[0].toUpperCase() + l.say.slice(1))]));
+        const ways = rs => (rs || []).map(r => [r.beside ? [r.need, place(besides, r.beside)] : r.need, r.lacks ? [r.end, place(lacks, JSON.stringify(r.lacks))] : r.end, ...r.steps.map(step)]);
+        const rows = list.sort((a, b) => a.id - b.id).map(c => `"${c.id}": ${JSON.stringify([ways(toOf(c)), ways(fromOf(c))])}`);
+        write(`routes/${name}.json`, `{\n"cards": {\n${rows.join(',\n')}\n},\n"steps": [\n${[...steps.keys()].join(',\n')}\n],\n"says": ${lines([...says.keys()])},\n"besides": ${JSON.stringify([...besides.keys()])},\n"lacks": [${[...lacks.keys()].join(',')}]\n}\n`);
     };
-    const ways = routes.map(r => [r.need, r.end, ...r.steps.map(hop)]);
-    write('routes.json', `{\n"needs": ${JSON.stringify(needs)},\n"cards": ${lines(travellers.map(c => [c.id, c.name, c.kind, line(c), c.tops, mainStar(c)]))},\n"says": ${lines(quotes)},\n"steps": [\n${[...hops.keys()].join(',\n')}\n],\n"routes": ${lines(ways)}\n}\n`);
+    routeFiles.forEach((list, n) => writeRoutes(n, list, c => toCard.get(c), c => fromCard.get(c)));
+    // What the Extra Deck monsters find, all together: the page puts it after every route that makes one
+    const found = c => (fromCard.get(c) || []).filter(r => r.steps.length === 1 && after[r.need] >= 0 && !inExtra(r.cards[1]));
+    writeRoutes('extra', travellers.filter(c => inExtra(c) && found(c).length), () => [], found);
 
     // Per card, for the All cards page
     const files = Array.from({ length: CARD_FILES }, () => []);
