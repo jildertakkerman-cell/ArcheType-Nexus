@@ -5,7 +5,9 @@
 //
 // Every effect of the form "<verb> <what> from your Deck <limits>" becomes a list of tests ("Snake-Eye" name, monster,
 // Level 1, FIRE, not itself), and every Main Deck card that passes them all is a link. What it leaves out on purpose:
-//   - effects open to nearly every card ("send 1 card from your Deck to the GY", "Set 1 Normal Trap from your Deck")
+//   - effects open to nearly every card ("send 1 card from your Deck to the GY"). Of "Set 1 Normal Trap from your Deck",
+//     which can get well over a thousand, only the Traps are links that get another card out of the Deck from the GY: the
+//     ones it goes on with. Their `of` counts them all, so none of these is a short list
 //   - effects that depend on the game ("with the same Level the Tributed monster had"), unless they name an archetype:
 //     then all its cards count, because each of them can be the one
 //   - Special Summons of monsters with their own Summoning rule (Ritual Monsters, "Must be Special Summoned by ..."),
@@ -36,6 +38,11 @@ const CLAUSE = new RegExp(`\\b(${VERBS})\\b((?:(?!\\b(?:${VERBS}|equip(?! Spell)
 const ON_THAT = /,? ?(?:whose (?:card )?names? (?:is|are) |(?:that|which) (?:is|are) )?(?:specifically )?(?:mentioned|listed|written) on (?:that|it\b|the card)(?: (?:revealed |sent )?(?:card|monster|(?:Ritual|Fusion|Synchro|Xyz) (?:Spell|Monster)))?(?: you revealed)?/i;
 const HOST = /(?:["“]([^"”]+)["”] )?\b(Ritual Spell|Fusion Monster|Synchro Monster|Xyz Monster)\b/g;
 const HOST_KIND = { 'Fusion Monster': 3, 'Synchro Monster': 4, 'Xyz Monster': 5, 'Ritual Spell': SPELL };
+
+/** Whether a card with this text does something from the GY. */
+const FROM_GY = /\bthis card\b[^.;●]{0,90}\b(?:GY|Graveyard)\b/i;
+/** "Set 1 Normal Trap from your Deck that can only be activated when an attack is declared". */
+const ON_ATTACK = /\bthat can only be activated when an attack is declared\b/i;
 
 const plain = name => name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const words = text => new RegExp(`\\b(?:${text})\\b`);
@@ -80,7 +87,7 @@ function reader(cards, sets) {
 
     /**
      * The tests one "1 Level 4 or lower "X" monster" stands for, or null when the text doesn't say enough. `soFar` is the
-     * text up to there.
+     * text up to there. open: it's any Normal Trap.
      */
     function tests(what, limit, self, soFar) {
         const all = [];
@@ -88,6 +95,7 @@ function reader(cards, sets) {
         let named = false;  // names an archetype or a card
         let exact = false;  // names the card itself
         let narrow = 0;     // how much the rest narrows it down; under 1 it's open to nearly every card
+        let open = false;
         let s = ` ${what} ${limit} `;
 
         // ", except "X"", "except a DARK or LIGHT monster"
@@ -210,9 +218,13 @@ function reader(cards, sets) {
             // What's still there and depends on the game, or on something this reader doesn't know
             const unknown = /\b(?:same|equal|equals|different (?:original )?(?:Type|Attribute|Level)|than|total|declared|excavated|this effect|those|that|whose|which|based on|written|mentioned|following|difference|combined)\b/i.test(s
                 .replace(/with (?:the same|different|a different|its own|a) (?:card |original )?names?(?: (?:from|than) [^,]*)?/gi, ' ').replace(/that (?:target|card|monster)'s name/gi, ' ').replace(/whose name[^,]*/gi, ' '));
-            if (!named && (narrow < 1 || unknown)) return null;
+            if (!named && !narrow && /\bNormal Traps?\b/.test(what) && !spells && !monsters) {
+                open = true;
+                if (ON_ATTACK.test(limit)) all.push(c => /^When\b[^:]*\bdeclares an attack\b/.test(c.text));
+            }
+            if (!named && !open && (narrow < 1 || unknown)) return null;
         }
-        return all.length ? { named, test: c => all.every(t => t(c)) && !not.some(t => t(c)) } : null;
+        return all.length ? { named, open, test: c => all.every(t => t(c)) && !not.some(t => t(c)) } : null;
     }
 
     // Monsters no plain "Special Summon 1 monster from your Deck" can bring out
@@ -223,8 +235,18 @@ function reader(cards, sets) {
         return c.kind === RITUAL || /\bmust (?:first )?be (?:\w+ )?Summoned\b|\bcannot be Special Summoned\b(?! from| during| the turn| while| if| by)/i.test(c.text);
     };
 
-    /** Every link that starts at this card: [{ to, kind, say, named, of, want }], `of` = how many cards the effect can get, `want` = the part of the sentence that says which. */
-    function read(card) {
+    const goesOn = new Map();
+    /** Whether a Normal Trap gets something out of the Deck and has an effect in the GY. */
+    function leadsOn(c) {
+        if (!goesOn.has(c)) goesOn.set(c, FROM_GY.test(c.text) && read(c, false).length > 0);
+        return goesOn.get(c);
+    }
+
+    /**
+     * Every link that starts at this card: [{ to, kind, say, named, of, want, open }], `of` = how many cards the effect can get, `want` = the part of the sentence that says which.
+     * open: the effect can get any Normal Trap, so these are only the ones it goes on with; without `any` they aren't there.
+     */
+    function read(card, any = true) {
         const best = new Map();
         // Full stops inside a name ("R.B." monster) don't end the sentence
         const text = card.text.replace(/\s+/g, ' ').replace(NAME, q => q.replace(/\./g, '\u2024'));
@@ -236,7 +258,7 @@ function reader(cards, sets) {
             // The sentence as the page quotes it, without the next search in it
             const next = clauses[n + 1] ? clauses[n + 1].index : Infinity;
             const lead = (before.match(/\badd (?:it )?to your hand,? or $/i) || [''])[0];
-            const say = (lead + (next < end + tail.length ? text.slice(m.index, next).replace(/,?(?: (?:then|and|or|also|if you do|you can|either|it to your hand|to your hand|immediately after this effect resolves))*,? $/i, '') : m[0] + tail))
+            let say = (lead + (next < end + tail.length ? text.slice(m.index, next).replace(/,?(?: (?:then|and|or|also|if you do|you can|either|it to your hand|to your hand|immediately after this effect resolves))*,? $/i, '') : m[0] + tail))
                 .replace(/\u2024/g, '.').trim();
             let what = m[2];
             if (/opponent'?s? (?:hand|field|side|Deck)|to (?:your|their) opponent|\btheir\b/i.test(m[0] + tail.split(/, (?:then|also|but|and|your opponent)\b/i)[0])) return;
@@ -263,20 +285,27 @@ function reader(cards, sets) {
             if (lead) kinds.add('add');
             if (later && /\badd\b|\bto your hand\b/i.test(tail)) kinds.add('add');
             if (verb === 'reveal' && /\bSpecial Summon\b/i.test(tail)) kinds.add('summon');
+            // "Banish 1 Normal Trap from your Deck, and Set 1 card with the same name directly from your Deck"
+            const [, twin] = verb === 'banish' && /\band (Set|Special Summon|add) 1 (?:card|monster) with the same name\b/i.exec(tail) || [];
+            if (twin) {
+                kinds.clear();
+                kinds.add(KIND[twin.toLowerCase()]);
+                say = m[0] + /^.*?\bwith the same name\b(?: directly)?(?: from (?:your|the) Deck)?/i.exec(tail)[0];
+            }
             for (const [, v] of tail.matchAll(later ? /\b(Special Summon|Set|place|send) (?:it|them|that|both)\b/gi : /\bor (Special Summon|Set|place|send) (?:it|them|that)\b/gi)) kinds.add(KIND[v.toLowerCase()]);
             // "1 "X" monster or 1 Level 4 FIRE monster": each on its own
             const options = what.split(/,? (?:or|and|and\/or|plus) (?=(?:up to )?(?:\d|an? |any )[^"]*(?:["“]|monster|spell|trap|card|[A-Z]))|, (?=(?:up to )?\d )|(?<=\b(?:cards?|monsters?|spells?|traps?)),? (?:or )?(?=["“])/i).filter(o => o.trim());
             for (const option of options) {
                 const t = tests(option, limit, card, text.slice(0, end) + tail);
-                if (!t) continue;
+                if (!t || (t.open && !any)) continue;
                 const free = /ignoring (?:its|their) Summoning conditions/i.test(tail);
                 const fits = main.filter(c => c.id !== card.id && t.test(c));
                 for (const kind of kinds) {
                     const got = kind === 'summon' && !free ? fits.filter(c => !ownRule(c, card)) : fits;
-                    for (const c of got) {
+                    for (const c of t.open ? got.filter(leadsOn) : got) {
                         const key = `${kind}${c.id}`;
                         const old = best.get(key);
-                        if (!old || (t.named && !old.named)) best.set(key, { to: c, kind, say, named: t.named, of: got.length, want: `${option} ${limit}` });
+                        if (!old || (t.named && !old.named)) best.set(key, { to: c, kind, say, named: t.named, of: got.length, want: `${option} ${limit}`, ...(t.open && { open: true }) });
                     }
                 }
             }

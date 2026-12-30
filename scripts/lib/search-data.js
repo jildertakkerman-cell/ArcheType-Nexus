@@ -8,10 +8,17 @@ const fs = require('fs');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
 const { plain, reader } = require('./search-links');
+const { eventsIn } = require('./search-needs');
 
 const DATA_DIR = path.join(__dirname, '..', '..', 'assets', 'data');
 const CARDS_DIR = path.join(DATA_DIR, 'all-cards');
 const FORBIDDEN = 1;
+
+const ATTRIBUTES = ['EARTH', 'WATER', 'FIRE', 'WIND', 'LIGHT', 'DARK', 'DIVINE'];
+const QUOTE = '["\u201c][^"\u201d]+["\u201d]';
+const A_WORD = '(?:Level|Rank|Link|\\d+|or|and|higher|lower|more|less|face-up|non-[A-Z][\\w-]*|[A-Z][\\w-]*)';
+/** What a text calls a card, also without a name: "Fiend monster", "Level 10 or higher monsters". */
+const A_CARD = `(?:${A_WORD} ){0,6}?(?:${QUOTE}(?:(?:,| or|, or|\/) (?:an? )?${QUOTE})*(?: (?!or |and )${A_WORD}){0,4}(?: (?:[Mm]onsters?|[Cc]ards?|Spells?\\/Traps?|Spells?|Traps?|Tuners?)(?: Cards?)?)?|(?:(?:${A_WORD} ){0,6}(?:[Mm]onsters?|[Cc]ards?|Spells?\\/Traps?|Spells?|Traps?)(?: Cards?)?|Tuners?))`;
 
 const readJson = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const push = (map, key, value) => { if (map.has(key)) map.get(key).push(value); else map.set(key, [value]); };
@@ -104,24 +111,79 @@ function readLinks(cards, engine) {
  *   - "add 1 "Polymerization" and 1 "Edge Imp" monster": the most played card of each other search, and of the same one
  *     when it takes more than one card
  */
-function partnerFinder(cards, { out }) {
-    const MOST = 5;
+function partnerFinder(cards, { out }, engine) {
+    const MOST = 5, costs = extraCosts(cards, engine), costOf = new Map();
     const quotes = new Map(cards.map(c => [c, new Set([...c.text.matchAll(/["“]([^"”]+)["”]/g)].map(m => plain(m[1])))]));
     const listing = new Map(); // a card's name -> the Extra Deck monsters that name it
     cards.filter(c => c.kind >= 3 && c.kind <= 6).forEach(c => quotes.get(c).forEach(name => push(listing, name, c)));
     const best = list => list.sort((a, b) => b.tops - a.tops || a.id - b.id);
     const ON_EXTRA = /\bExtra Deck\b[^.]*\b(?:mentioned|listed|written) on (?:that|it|the)\b/i;
-    return (from, to) => {
+    const countIn = say => { const [, n] = /^(?:Special Summon|\w+)(?: up to)? ([2-5])\b/i.exec(say) || (/\b1 each of\b/.test(say) ? [say, 5] : []); return n > 2 ? Number(n) : 0; };
+    const find = (from, to) => {
         const links = (out.get(from) || []).filter(l => !l.to.forbidden && l.to !== from && l.to !== to), searchOf = l => `${l.kind}|${l.want || l.say}`;
         const own = (out.get(from) || []).filter(l => l.to === to), found = [...new Set(links.map(l => l.to))];
         const kin = best(found.filter(c => quotes.get(c).has(to.plain) || quotes.get(to).has(c.plain))).slice(0, MOST);
+        if (!costOf.has(from)) costOf.set(from, costs(from));
         const extra = ON_EXTRA.test(from.text) ? best((listing.get(to.plain) || []).filter(c => !c.forbidden)).slice(0, MOST) : [];
         const searches = new Map(), mine = new Set(own.map(searchOf));
         links.forEach(l => push(searches, searchOf(l), l));
         const others = [...searches].filter(([search, list]) => !mine.has(search) || /\b(?:[2-9]|both)\b(?! or (?:less|lower|more|higher))/.test(list[0].say.replace(/\bLevel \d+|\d+ (?:ATK|DEF)/g, '')))
             .map(([, list]) => best(list.map(l => l.to).filter(c => c !== to))[0]);
-        return [...new Set([...kin, ...extra, ...others])].slice(0, 2 * MOST);
+        // "Add 3 "Sacred Beast" monsters with different names": as many as that
+        const more = [...mine].flatMap(search => {
+            const n = searches.has(search) ? countIn(searches.get(search)[0].say) : 0;
+            return n ? best(searches.get(search).map(l => l.to)).slice(0, n - 1) : [];
+        });
+        return [...new Set([...kin, ...extra, ...others, ...costOf.get(from), ...more])].slice(0, 3 * MOST);
     };
+    /** Which of the last two of those a card has, for the mark in search-routes.json: which cards they are changes every week. */
+    find.has = card => [...(costs(card).length ? ['Extra Deck'] : []), ...((out.get(card) || []).some(l => countIn(l.say)) ? ['three'] : [])];
+    return find;
+}
+
+/**
+ * Reads what a text calls a card, "Level 4 or lower "Gusto" Tuner monsters", without a number before it. The function it
+ * returns gives { names: the quoted ones, exact: it's a name and nothing else, kinds: of monsters, some: it says enough to tell cards apart, fits(card) }.
+ */
+function nounReader(cards, family) {
+    const KINDS = ['Normal', 'Effect', 'Ritual', 'Fusion', 'Synchro', 'Xyz', 'Link'], TRAITS = ['Pendulum', 'Tuner', 'Gemini', 'Toon', 'Spirit', 'Union', 'Flip'], PROPERTIES = ['Continuous', 'Quick-Play', 'Field', 'Equip', 'Counter'];
+    const types = [...new Set(cards.filter(c => c.kind <= 6).map(c => c.type))].filter(Boolean).sort((a, b) => b.length - a.length);
+    const has = (text, word) => new RegExp(`(?:^|[^\\w-])${word}(?![\\w-])`).test(text);
+    return noun => {
+        const names = [...noun.matchAll(new RegExp(QUOTE, 'g'))].map(m => plain(m[0])), rest = noun.replace(new RegExp(QUOTE, 'g'), ' ').replace(/-Type\b/g, ''), not = [...rest.matchAll(/\bnon-(\w[\w-]*)/g)].map(m => m[1]);
+        const yes = rest.replace(/\bnon-\w[\w-]*/g, ' '), spell = /\bSpells?\b/.test(yes), trap = /\bTraps?\b/.test(yes), monster = /\bmonsters?\b/i.test(yes) || (/\bTuners?\b/.test(yes) && !spell);
+        const kinds = KINDS.flatMap((k, i) => (has(yes, k) && (monster || i > 2) ? [i] : [])), attributes = ATTRIBUTES.filter(a => has(yes, a));
+        const ofType = types.filter(t => has(yes, t)), traits = TRAITS.filter(t => has(yes, `${t}s?`)), properties = spell || trap ? PROPERTIES.filter(p => has(yes, p)) : [];
+        const [, level, more] = /\b(?:Level|Rank) (\d+)(?: or (higher|lower))?/.exec(yes) || [], [, points, less, what] = /\b(\d{1,4}) or (more|less) (ATK|DEF)/.exec(yes) || [];
+        const fits = c => (!monster || c.kind <= 6) && (!(spell || trap) || (spell && c.kind === 7) || (trap && c.kind === 8) || (monster && c.kind <= 6))
+            && (!names.length || (exactly ? names.includes(c.plain) : names.some(name => family(name).has(c.id)))) && (!kinds.length || kinds.includes(c.kind))
+            && (!attributes.length || attributes.includes(c.attribute)) && (!ofType.length || ofType.includes(c.type)) && traits.every(t => c.subtypes.includes(t)) && (!properties.length || properties.includes(c.property))
+            && !not.some(w => c.type === w || c.attribute === w || c.subtypes.includes(w) || KINDS[c.kind] === w)
+            && (!level || (c.kind < 6 && (more === 'higher' ? c.level >= level : more === 'lower' ? c.level > 0 && c.level <= level : c.level === Number(level))))
+            && (!points || (c.kind <= 6 && (less === 'more' ? c[what.toLowerCase()] >= points : c[what.toLowerCase()] >= 0 && c[what.toLowerCase()] <= points)));
+        const exactly = names.length > 0 && !/\b(?:monsters?|cards?|Spells?|Traps?|Tuners?)\b/i.test(rest);
+        return { names, exact: exactly, kinds, some: !!(names.length || kinds.length || attributes.length || ofType.length || traits.length || properties.length || level || points), fits };
+    };
+}
+
+/**
+ * What a card has to send, banish, reveal or shuffle away from the Extra Deck for its search: "Send 1 monster from your Extra
+ * Deck to the GY, then add 1 "Dogmatika" monster". The function it returns gives a few monsters for that, the most played ones.
+ */
+function extraCosts(cards, engine) {
+    if (!engine) return () => [];
+    const MOST = 3, readNoun = nounReader(cards, reader(cards, readSets(engine)).family), own = cards.filter(c => c.kind >= 3 && c.kind <= 6 && !c.forbidden);
+    const COST = new RegExp(`\\b(?:[Ss]end|[Bb]anish|[Rr]eveal|[Ss]huffle|[Rr]eturn)(?:ing)? (?:up to )?(\\d+|an?|any number of|face-down)?\\s?(?:face-down )?(${A_CARD}|cards?)(?: with different names)?(?: in| from) your (?:hand, Deck,? (?:or|and\\/or) |(?:Main )?Deck(?:\\/| or )|hand (?:or|and\\/or) )?Extra Deck((?:, including an? ${A_CARD})?)`, 'g');
+    const best = list => list.sort((a, b) => b.tops - a.tops || b.atk - a.atk || a.id - b.id);
+    return card => [...new Set([...card.text.replace(/\s+/g, ' ').matchAll(COST)].filter(m => !/face-up/.test(m[0])).flatMap(([, count, noun, including]) => {
+        const n = Math.max(1, Number.parseInt(count, 10) || 1), what = readNoun(noun), fits = own.filter(c => c !== card && what.fits(c));
+        if (n > MOST) return [];
+        const wanted = including ? best(fits.filter(readNoun(including.replace(/^, including an? /, '')).fits)).slice(0, 1) : [];
+        // Its ATK, Level or Type can matter for what comes next, so not only the most played ones
+        const strongest = [...fits].sort((a, b) => b.atk - a.atk || a.id - b.id).slice(0, 1), apart = [];
+        best(fits).forEach(c => { if (apart.length < MOST + 2 && !apart.some(o => o.type === c.type || (o.level === c.level && o.kind === c.kind))) apart.push(c); });
+        return [...wanted, ...best(fits).slice(0, n), ...strongest, ...apart];
+    }))].slice(0, 2 * MOST);
 }
 
 /**
@@ -166,7 +228,16 @@ function materialFinder(cards, engine) {
  *
  * A Spell that it wants without a name is here too, with `spell`, where it has to be: 'hand' ("send 1 Spell from your hand to
  * the GY") or 'field' ("destroy as many cards in the Field Zones as possible"). Unlike the others it's never a material.
+ *
+ * And a Trap that has to be activated: "when a Normal Trap Card is activated", "if you activate a Trap Card". On turn one
+ * that takes a way to do so in the turn it's Set, such as Labrynth Cooclock. Its `spell` is 'set', and in `fields` it's
+ * TRAP: any will do, so check() has one that does nothing. Two of them for a card that needs one to come to the field first.
+ *
+ * With `more`, as those take a lot of duels to try for every card a search finds: a card of a certain name or kind in one of
+ * the other PLACES, and what has to happen to the card itself, "If this card is Tributed": EVENTS in search-needs.js. Those
+ * have `act`, and in their `say` "{}" is the card.
  */
+const TRAP = 'trap', ANY = 'any'; // any: a monster that has nothing to do with it
 function namedFinder(cards, engine) {
     const MOST = 3, TRIES = 2;
     const { family } = reader(cards, readSets(engine)), byName = new Map(cards.map(c => [c.plain, c]));
@@ -184,6 +255,17 @@ function namedFinder(cards, engine) {
     const IN_HAND = new RegExp(`\\bdiscard(?:ing)? ${SPELL}|\\b(?:send|reveal|banish|place|return|shuffle)(?:ing)? ${SPELL}[^.;:●]{0,40}\\bhand\\b`, 'g');
     const IN_ZONE = '(?: (?:is|are))?(?: face-up)? in (?:the|your|an?|any|either) Field Zones?\\b';
     const ON_FIELD = new RegExp(`(?<!\\bthis (?:face-up )?)\\bcards?${IN_ZONE}|\\bField Spells?(?: Cards?)?(?:${IN_ZONE}|(?: is| are)?(?: face-up)? on the field\\b| you control\\b)|\\bcontrol a (?:[^.;●"]{0,40} )?Field Spell\\b`);
+    const IS_ACTIVATED = /\b(?:[Ww]hen|[Ii]f)(?: you activate)? (?:an? )?(?:Set )?(Normal |[\w\/]*)Trap(?: Cards?)?(?: or effect)?(?: (?:is|was) activated\b|(?=[ ,(:]))/g;
+    const readNoun = nounReader(cards, family), TWO = '2 other monsters on your field', N = '(?:other |another )?(\\d+(?: or more)?|an?|another|)\\s?(?:other )?';
+    // Where else a text wants a card. A verb with "from your hand" may have more than the hand: "from your hand or field"
+    const PLACES = [
+        { spell: 'hand', say: 'in hand', forms: [new RegExp(`\\b(?:[Dd]iscard|[Ss]end|[Rr]eveal|[Bb]anish|[Pp]lace|[Rr]eturn|[Ss]huffle|[Tt]ribute|[Dd]estroy)(?:ing)? ${N}(${A_CARD})(?: with different names)?(?: in| from) your hand\\b`, 'g'), new RegExp(`\\b[Dd]iscard(?:ing)? (?:this card and )?${N}(${A_CARD})`, 'g')] },
+        { spell: 'field', say: 'on your field', forms: [new RegExp(`\\bTribut(?:e|ing) ${N}(${A_CARD})`, 'g'), new RegExp(`\\b(?:you control|[Dd]estroy|[Tt]arget|[Rr]eturn|[Ss]end|[Bb]anish) ${N}(${A_CARD}) (?:you control|on your field)`, 'g'), new RegExp(`\\byou control ${N}(${A_CARD})`, 'g'), new RegExp(`\\b(?:[Ii]f|[Ww]hile)(?: you have)? ${N}(${A_CARD})(?: is| are)? on (?:the|your) field`, 'g')] },
+        { spell: 'grave', say: 'in your GY', forms: [new RegExp(`\\b${N}(${A_CARD})(?: with different names)?(?: that (?:is|are))?(?: banished or)?(?: in| from) (?:your|either|the) (?:field,? or |hand,? or |hand, field, or |field or |hand or |banishment or )?(?:GY|Graveyard)\\b`, 'g'), new RegExp(`\\b${N}(${A_CARD}) in either player's Graveyard`, 'g')] },
+        { spell: 'pzone', say: 'in your other Pendulum Zone', forms: [new RegExp(`\\b${N}(${A_CARD}) in your (?:other )?Pendulum Zone`, 'g')] },
+        { spell: 'banished', say: 'that is banished', forms: [new RegExp(`\\b[Tt]arget ${N}(?:of your )?(?:banished )(${A_CARD})`, 'g'), new RegExp(`\\b[Tt]arget ${N}(?:of your )(${A_CARD})(?:,? that (?:is|are) banished)`, 'g')] },
+        { spell: 'faceup', say: 'face-up in your Extra Deck', forms: [new RegExp(`\\b${N}face-up (${A_CARD})(?: in| from) your Extra Deck`, 'g')] }
+    ];
     const spells = property => cards.filter(c => c.kind === 7 && !c.forbidden && c.property === property).sort(least).slice(0, TRIES + 1);
     return card => {
         const found = new Map();
@@ -210,6 +292,28 @@ function namedFinder(cards, engine) {
         const unnamed = card.text.replace(/\s+/g, ' ').replace(new RegExp(Q, 'g'), '""');
         [...unnamed.matchAll(IN_HAND)].map(m => m[1] || m[2] || '').forEach(property => addSpell(`1 other ${property && `${property} `}Spell in hand`, 'hand', property || 'Normal'));
         if (ON_FIELD.test(unnamed)) addSpell('a Field Spell on your field', 'field', 'Field');
+        const traps = card.kind <= 6 ? [...unnamed.matchAll(IS_ACTIVATED)].filter(m => /activate/.test(m[0])) : [];
+        if (traps.length) {
+            const what = traps.every(m => m[1] === 'Normal ') ? 'Normal Trap' : 'Trap';
+            [[`a ${what} you can activate`, [TRAP]], [`2 ${what}s you can activate`, [TRAP, TRAP]]].forEach(([say, list]) => found.set(say, { say, fields: [list], spell: 'set' }));
+        }
+        eventsIn(card).forEach(({ way, say }) => found.set(say, { say, fields: [[]], act: way, more: true }));
+        if (card.kind <= 2 && card.level > 6 && /\bTribute Summon/.test(card.text)) found.set(TWO, { say: TWO, fields: [[ANY, ANY]], spell: 'field', more: true });
+        const text = card.text.replace(/\s+/g, ' ');
+        PLACES.forEach(({ spell, say: where, forms }) => forms.forEach(form => [...text.matchAll(form)].forEach(([all, number, words]) => {
+            // "Shuffle 1 Dragon monster from your GY": only what comes after the number
+            const [, before = number, noun] = /^(?:(?:.*?(?<!Level|Rank|Link) )?(\d+(?: or more)?|an?) (?!or (?:lower|higher|more|less)|ATK|DEF))?(?:and |or |(?:Special )?Summon )?(.+)$/.exec(words);
+            const n = Math.max(1, Number.parseInt(before, 10) || 1), { exact, some, kinds, fits } = readNoun(noun);
+            // "1 FIRE monster" is in HELP, but not for the GY
+            if (n > MOST || !some || /\bthis card\b|\bopponent/.test(all) || (spell === 'field' && kinds.length && kinds.every(k => k > 2))) return;
+            const list = cards.filter(c => c !== card && fits(c) && !c.forbidden && (spell !== 'field' || c.kind <= 6 || ['Continuous', 'Field'].includes(c.property)) && (spell !== 'pzone' || c.subtypes.includes('Pendulum')) && (spell !== 'hand' || c.kind < 3 || c.kind > 6))
+                .sort((a, b) => (a.kind > 2 && a.kind < 7) - (b.kind > 2 && b.kind < 7) || least(a, b));
+            const fields = Array.from({ length: TRIES }, (_, i) => list.slice(i * n, (i + 1) * n)).filter(some => some.length === n).map(some => some.map(c => c.id));
+            if (!fields.length) return;
+            const what = noun.replace(/["\u201c]([^"\u201d]+)["\u201d]/g, '"$1"').replace(/\bface-up |-Type\b/g, '').trim(), one = n > 1 ? what : what.replace(/\b(monster|card|Spell|Trap|Tuner)s\b/g, '$1');
+            const say = `${n > 1 ? `${n} ` : exact ? '' : /^[AEIOU]/.test(one.replace(/^"/, '')) ? 'an ' : 'a '}${one} ${n > 1 ? where.replace('that is', 'that are') : where}`;
+            if (!found.has(say)) found.set(say, { say, fields, spell, more: true });
+        })));
         return [...found.values()];
     };
 }
@@ -245,9 +349,8 @@ function readLacks(lacks) {
  * Per need what's left of it for an Extra Deck monster once the cards before it make it, as a place in needs: of "a way to
  * Link Summon {0}, and 1 other card in hand" that's "1 other card in hand". -1 for the needs of other cards.
  */
-const needsAfter = needs => needs.map(say => {
-    const [, rest] = /^a way to \w+ Summon \{0\}(?:, and (.+))?$/.exec(say) || [];
-    return /^a way to \w+ Summon/.test(say) ? needs.indexOf(rest || '') : -1;
-});
+const needsAfter = needs => needs.map(say => { const rest = restOf(say); return rest === null ? -1 : needs.indexOf(rest); });
+/** The same for one need, in words; null for those of other cards. A Ritual Monster isn't one of the Extra Deck. */
+const restOf = say => { const [all, rest = ''] = /^a way to (?!Ritual)\w+ Summon \{0\}(?:, and (.+))?$/.exec(say) || []; return all ? rest : null; };
 
-module.exports = { readCards, readSets, readLinks, readJson, partnerFinder, materialFinder, namedFinder, eachRoute, readVerdict, readLacks, needsAfter, push, DATA_DIR };
+module.exports = { readCards, readSets, readLinks, readJson, partnerFinder, extraCosts, materialFinder, namedFinder, TRAP, ANY, eachRoute, readVerdict, readLacks, needsAfter, restOf, push, DATA_DIR };

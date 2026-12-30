@@ -12,10 +12,12 @@
  *                    after: per one of those what's left of it when other cards make the Extra Deck monster that a
  *                    route starts with, as a place in needs; -1 when it isn't about that
  *                    cards: [passcode, name, kind, "FIRE Level 1 Pyro", place of its archetype in map.json's stars or
- *                    -1, 1 when a route leads to it, 2 when one starts with it or 3 for both, and when it has them its
+ *                    -1, 1 when a route leads to it, 2 when one starts with it or 3 for both, 4 and 8 when that's only
+ *                    so later in the game, and when it has them its
  *                    labels: "Pendulum Tuner", its places in "archetypes", and those in "roles"], most played first
  *                    archetypes: names, A-Z: the map's, and those without a star that the game has too ("HERO")
  *                    roles: what a card does, the gameplay tags of the All cards page: "Negate", "Bounce"
+ *                    later: why a card can't find another one on turn one, by the names in LATER
  *                    examples: [from passcode, to passcode], 0 for any card
  *                    files: how many of these there are:
  *   routes/<n>.json  the cards whose passcode divided by "files" leaves n
@@ -26,6 +28,9 @@
  *                    steps: [from passcode, to passcode, kind of link, or 4 when the next card is made with the cards
  *                    that are there, sentence]; says: sentences from the card texts;
  *                    besides: "Black Luster Ritual in your Deck"; lacks: lists of passcodes
+ *                    later: per passcode what finds it without a route, in rows of [place in later in routes.json, where it
+ *                    ends up, passcode, passcode, ...], and what it finds itself, with the place in says of what the
+ *                    card says before the passcodes
  *   routes/extra.json  the same for all Extra Deck monsters, with only what they get themselves
  */
 window.SearchMapRoutes = (function () {
@@ -69,6 +74,11 @@ window.SearchMapRoutes = (function () {
         ['Protects from', { 'Destruction Protection': 'Destruction', 'Targeting Protection': 'Targeting', 'Effect Protection': 'Effects', 'Battle Protection': 'Battle' }],
         ['Attacks and LP', same('Burn', 'Direct Attack', 'Multiple Attacks', 'LP Gain')]
     ];
+    /** Why a card finds another one, but not in a route: as scripts/lib/search-later.js calls it, and as the page does. */
+    const LATER = {
+        battle: 'In the Battle Phase', trap: 'With a Trap that you Set a turn earlier', opponent: 'It depends on your opponent',
+        later: 'On a later turn', chance: 'By chance', unknown: 'No way found in the test'
+    };
     const LISTS = { kinds: 'is', archetypes: 'arch', roles: 'does', attrs: 'attr', levels: 'lv', types: 'type', traits: 'trait', props: 'prop', ends: 'in', through: 'via' }; // in the address
     const OF_MONSTERS = ['attrs', 'levels', 'types', 'traits'], OF_CARDS = ['kinds', 'archetypes', 'roles', ...OF_MONSTERS, 'props'];
     const sortOf = card => (card.kind === 7 ? 'spells' : card.kind === 8 ? 'traps' : isExtra(card) ? 'extra' : 'monsters');
@@ -101,19 +111,22 @@ window.SearchMapRoutes = (function () {
     /** `data` is routes.json, stars the archetypes' names. Cards are places in "cards" from here on. */
     function read(data, stars) {
         const cards = data.cards.map(([id, name, kind, line, star, , labels = '', mine = [], does = []], i) => ({ i, id, name, kind, line, labels, home: star < 0 ? '' : stars[star], archetypes: mine.map(n => data.archetypes[n]), roles: does.map(n => data.roles[n]) }));
-        const byId = new Map(cards.map(c => [c.id, c.i])), into = new Map(), outOf = new Map(), found = new Map(), none = new Map();
+        const byId = new Map(cards.map(c => [c.id, c.i])), into = new Map(), outOf = new Map(), found = new Map(), none = new Map(), lateInto = new Map(), lateFrom = new Map();
         const fileOf = id => id % data.files, has = id => into.has(byId.get(id));
+        /** Which card of a route a need is about, and the need with the names of its cards: "a way to send Nadir Servant to the GY, and a way to Special Summon it". */
+        const placeIn = say => Number((/\{(\d)\}/.exec(say) || [])[1] || 0);
+        const fill = (say, own) => { let before = ''; return say.replace(/\{(\d)\}/g, (_, n) => { const again = n === before; before = n; return again ? 'it' : cards[own[n]].name; }); };
         /** The content of routes/<file>.json. */
-        function add({ cards: rows, steps, says, besides, lacks }, file) {
+        function add({ cards: rows, steps, says, besides, lacks, later = {} }, file) {
             const wayOf = ([need, ending, ...hops]) => {
                 const links = hops.map(n => steps[n]), last = byId.get(links[links.length - 1][1]);
                 const [what, beside] = [].concat(need), [end, lack] = [].concat(ending), needs = data.needs[what], own = [byId.get(links[0][0]), ...links.map(l => byId.get(l[1]))];
-                const at = Number((/\{(\d)\}/.exec(needs) || [])[1] || 0), needed = cards[own[at]];
+                const at = placeIn(needs);
                 return {
                     cards: own, links: links.map(([, , kind, say]) => ({ kind, say: says[say] })),
                     // what: its place in needs; needAt: the card of the route it's for
                     // rest: what's left of it once the Extra Deck monster that it starts with is there
-                    what, rest: data.after[what] < 0 ? undefined : data.needs[data.after[what]], need: needed ? needs.replace(/\{\d\}/, () => needed.name) : needs, needAt: at, beside: beside === undefined ? '' : besides[beside], end: whereSay(end, cards[last]), land: end,
+                    what, rest: data.after[what] < 0 ? undefined : fill(data.needs[data.after[what]], own), need: fill(needs, own), needAt: at, beside: beside === undefined ? '' : besides[beside], end: whereSay(end, cards[last]), land: end,
                     lacks: lack === undefined ? null : new Set(lacks[lack].map(id => byId.get(id)))
                 };
             };
@@ -124,6 +137,9 @@ window.SearchMapRoutes = (function () {
                     found.set(i, from);
                     return;
                 }
+                const [lateTo = [], late = []] = later[id] || [], seen = ids => ids.map(id => byId.get(id)).filter(card => card !== undefined);
+                lateInto.set(i, lateTo.flatMap(([reason, land, ...ids]) => seen(ids).map(card => ({ card, reason, land }))));
+                lateFrom.set(i, late.flatMap(([reason, land, say, ...ids]) => seen(ids).map(card => ({ card, reason, land, say: says[say] }))));
                 [[into, to, way => way.cards[0]], [outOf, from, way => way.cards[way.cards.length - 1]]].forEach(([map, ways, other]) => {
                     map.set(i, new Map());
                     ways.forEach(way => push(map.get(i), other(way), way));
@@ -138,8 +154,9 @@ window.SearchMapRoutes = (function () {
         function join(first, second) {
             const goal = second.cards[1], left = data.after[second.what];
             if (left < 0 || (left && first.what) || first.links.length >= MOST_STEPS || first.cards.includes(goal) || (first.lacks && first.lacks.has(goal))) return null;
+            const monster = first.cards.length - 1, says = data.needs[left]; // "{0}" in there is the monster
             return {
-                cards: [...first.cards, goal], links: [...first.links, ...second.links], ...(left ? { what: left, need: data.needs[left], needAt: 0 } : { what: first.what, need: first.need, needAt: first.needAt, rest: first.rest }),
+                cards: [...first.cards, goal], links: [...first.links, ...second.links], ...(left ? { what: left, need: fill(says, second.cards), needAt: /\{\d\}/.test(says) ? monster : 0 } : { what: first.what, need: first.need, needAt: first.needAt, rest: first.rest }),
                 beside: [...new Set([first.beside, second.beside].filter(Boolean))].join(', and '), end: second.end, land: second.land, lacks: null
             };
         }
@@ -215,10 +232,28 @@ window.SearchMapRoutes = (function () {
             })).filter(level => level.list.length);
             return { total: hits.length, levels, tally };
         }
+        /**
+         * What finds b without a route, or what a finds, as [{ card, reason, land, say }]; not the ones in `list`, which have
+         * one. say: what the card says, only for what a finds.
+         */
+        function laterOf(a, b, list = []) {
+            const reached = new Set(list.map(x => x.card));
+            return ((b >= 0 ? lateInto.get(b) : lateFrom.get(a)) || []).filter(x => !reached.has(x.card));
+        }
+        /** Those that get through a filter, per reason: [{ reason, title, list }]. A way through other cards isn't one of them. */
+        function siftLater(list, sift) {
+            const rank = plain(sift.find) ? finder(sift.find) : () => 0;
+            const fits = ({ card, land }) => {
+                const marks = cards[card].marks || (cards[card].marks = marksOf(cards[card]));
+                return rank(cards[card]) >= 0 && (!sift.ends.length || sift.ends.includes(land)) && OF_CARDS.every(key => !sift[key].length || marks[key].some(mark => sift[key].includes(mark)));
+            };
+            const left = sift.alone || sift.through.length ? [] : list.filter(fits);
+            return (data.later || []).map((name, reason) => ({ reason, name, title: LATER[name], list: left.filter(x => x.reason === reason) })).filter(group => group.list.length);
+        }
         const reach = map => [...(map || none)].map(([card, ways]) => ({ card, ways }));
         const ends = bit => data.cards.flatMap((row, i) => (row[5] & bit ? [i] : []));
         return {
-            cards, byId, add, starts: ends(2), ends: ends(1),
+            cards, byId, add, starts: ends(2 | 8), ends: ends(1 | 4),
             archetypes: new Map((data.archetypes || []).map(name => [slugOf(name), name])),
             /** [group, [[slug, name, what it's called in that group], ...]] */
             roles: [...ROLES, ['Other', same(...(data.roles || []).filter(name => !ROLES.some(([, names]) => names[name])))]].map(([group, names]) => [group, Object.entries(names).map(([name, short]) => [slugOf(name), name, short])]),
@@ -231,7 +266,13 @@ window.SearchMapRoutes = (function () {
             // Of the cards whose files are here
             ways: waysOf,
             /** What leads to a card, or what it leads to: [{ card, ways }], the best way first. */
-            to: b => reach(into.get(b)), from: a => reach(waysFrom(a)), sieve
+            to: b => reach(into.get(b)), from: a => reach(waysFrom(a)), sieve,
+            later: laterOf, siftLater, lands: (land, card) => whereSay(land, cards[card]),
+            /** Why there's no route from a to b, when a does find it: { reason, name, title, say }. */
+            why(a, b) {
+                const found = laterOf(a, -1).find(x => x.card === b);
+                return found ? { ...found, name: data.later[found.reason], title: LATER[data.later[found.reason]] } : null;
+            }
         };
     }
 

@@ -23,6 +23,9 @@
 //    A step can need a second card in the Deck, such as a Ritual Spell that mentions the Ritual Monster it adds:
 //    partnerFinder() in lib/search-data.js says which ones to try.
 //    A route can also start with an Extra Deck monster, for those who have a way to Summon it: two steps then.
+//    What only some texts ask for, such as "a card effect that destroys" the card or a card in a Pendulum Zone, takes long
+//    to try. So for a step that's new or changed that's first done with a few of the cards that a search finds, and with
+//    the others only what worked for those. A route of two steps only gets what its own steps take, one of three nothing.
 // 3. Asks the engine after every route of two steps or fewer which Extra Deck monsters can be Summoned: with what the
 //    route left on the field, or by its last card's effect. What materials they take is never read from their texts.
 //    Only Fusion Summons with materials that the route doesn't have are played one by one, with materials that the
@@ -31,16 +34,21 @@
 //    that gets D" is put together from those two, so it isn't written down; but it's checked for every A, B and C, and
 //    the cards that C doesn't get there, for instance because B's effect only allows Dragons, are listed ("lacks"). With
 //    two cards like B that's a route of four steps, the only ones there are.
-// 5. Writes scripts/data/search-routes.json, for build-search-links.js:
+// 5. Tries which cards can send one to the GY, for the routes that need that: "a way to send Rainbow Bridge of Salvation to
+//    the GY, such as Ariane the Labrynth Servant".
+// 6. Writes scripts/data/search-routes.json, for build-search-links.js:
 //      needs    what a route can need besides its first card: HELP in lib/route-player.mjs, and then what only some texts
 //               ask for ("a "Regenesis" monster on your field", "1 other Spell in hand"), new ones at the end
 //      cards    per card a mark of its script and stats; when that changes, its routes are played again. After a dot one
-//               of what its text names: when that changes, only those are that don't work, or need such a card
+//               of what it may need by its text: when that changes, only those are that don't work, or need such a thing
 //      routes   per target, per "<cards in between>": the first cards. One that works has "=" with its need (a place in
 //               needs) and where each card went (h hand, f field, s Spell & Trap Zone, g GY, b banished, e face-up in the
 //               Extra Deck, x the field, Summoned with the route's own cards), and per "+" a card that also has to be in
 //               the Deck. A "?" is a verdict from before one of the cards changed, when there was no time left to play it
 //               again. Of the Extra Deck monsters only the ones that can be Summoned are here
+//      senders  for the needs that say "a way to send it to the GY", to Tribute or to destroy it: per card, where it is then
+//               (h hand, f field, s Set or in the Field Zone) and the kind of way, the cards that do so, of the archetypes of
+//               the routes' first cards
 //      lacks    per route that ends with an Extra Deck monster: what that doesn't get there, though it does otherwise
 //      left     routes after which the Extra Deck monsters weren't looked up yet, or lacks, for lack of time
 //    lib/search-data.js reads them.
@@ -55,10 +63,12 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { fork } from 'node:child_process';
 import { fetchEngine, engineCards, matchCards, scriptReader } from './lib/engine-data.mjs';
-import { createPlayer, attributesIn, waysIn, goesOn, summonsIn, declares, mixes, HELP } from './lib/route-player.mjs';
+import { createPlayer, attributesIn, waysIn, goesOn, summonsIn, inCenter, declares, mixes, HELP, READY_TRAP, PLAIN } from './lib/route-player.mjs';
 
 const require = createRequire(import.meta.url);
-const { readCards, readLinks, readJson, partnerFinder, materialFinder, namedFinder, eachRoute, readVerdict, needsAfter, push } = require('./lib/search-data.js');
+const { readCards, readLinks, readJson, partnerFinder, materialFinder, namedFinder, TRAP, ANY, eachRoute, readVerdict, restOf, push } = require('./lib/search-data.js');
+
+const { toGy, homeOf, shiftSay } = require('./lib/search-needs.js');
 
 const SELF = fileURLToPath(import.meta.url);
 const ROOT = path.join(path.dirname(SELF), '..');
@@ -72,7 +82,8 @@ const CHUNK = 30;               // routes a process gets at a time
 const STUCK = 90000;            // milliseconds for one of them; there are cards that have the engine try things without end
 const PART = 100;               // Extra Deck monsters at a time for a route that takes too long with all of them
 const MIN_KEPT = 0.6;           // when fewer of last week's routes still work, something is wrong with the check
-const EXTRA_DECK = kind => kind >= 3 && kind <= 6, FUSION = 3;
+const EXTRA_TYPES = 0x40 | 0x2000 | 0x800000 | 0x4000000; // the same in cards.cdb
+const EXTRA_DECK = kind => kind >= 3 && kind <= 6, FUSION = 3, TRAP_CARD = 8;
 /** Whether a card with this text Fusion Summons something: "Fusion Summon 1 Fusion Monster from your Extra Deck". */
 const fuses = text => /\bFusion Summon (?:1|a|an|any|that|it)\b|\bFusion Summon\b[^.]*\bfrom your Extra Deck\b/.test(text);
 
@@ -80,45 +91,48 @@ const fuses = text => /\bFusion Summon (?:1|a|an|any|that|it)\b|\bFusion Summon\
 
 /**
  * { from: target -> the cards that get it; through: the same, without those that only send it to the GY or banish it when
- * it can't go on from there; partners(a, b): what the step from a to b may need in the Deck as well }, all passcodes.
+ * it can't go on from there; partners(a, b): what the step from a to b may need in the Deck as well; extras(a): why, for its mark;
+ * searchesOf(a, b): which of a's searches find b }, all passcodes.
  */
 function readSteps(cards) {
-    const links = readLinks(cards, readJson(path.join(DATA, 'search-links-engine.json'))), { into } = links;
-    const find = partnerFinder(cards, links), byId = new Map(cards.map(c => [c.id, c])), known = new Map();
+    const engineFile = readJson(path.join(DATA, 'search-links-engine.json')), links = readLinks(cards, engineFile), { into } = links;
+    const find = partnerFinder(cards, links, engineFile), byId = new Map(cards.map(c => [c.id, c])), known = new Map();
     const partners = (a, b) => {
         const key = `${a} ${b}`;
         if (!known.has(key)) known.set(key, find(byId.get(a), byId.get(b)).map(c => c.id));
         return known.get(key);
     };
-    const from = new Map(), through = new Map();
+    const from = new Map(), through = new Map(), searches = new Map();
     for (const card of cards.filter(c => !c.forbidden && !EXTRA_DECK(c.kind))) {
         const links = (into.get(card) || []).filter(l => !l.from.forbidden && l.from !== card);
         if (!links.length) continue;
         from.set(card.id, [...new Set(links.map(l => l.from.id))]);
+        links.forEach(l => push(searches, `${l.from.id} ${card.id}`, `${l.from.id} ${l.kind} ${l.want || l.say}`));
         through.set(card.id, [...new Set(links.filter(l => l.kind !== 'gy' || goesOn(card.text)).map(l => l.from.id))]);
     }
-    return { from, through, partners };
+    return { from, through, partners, extras: id => find.has(byId.get(id)), searchesOf: (a, b) => searches.get(`${a} ${b}`) || [] };
 }
 
 /**
- * What each card's routes depend on: its script, its stats, and what the player reads in its text; after a dot the cards it
- * names. A card that declares a Type or Attribute has a mark of its own since the player tries more than the first one.
+ * What each card's routes depend on: its script, its stats, and what the player reads in its text; after a dot what
+ * it may need: the cards it names, what has to happen to it, and what else only matters for the routes that don't work yet.
+ * A card that declares a Type or Attribute has a mark of its own since the player tries more than the first one.
  */
-function marks(ids, codes, engine, textOf, namedOf) {
+function marks(ids, codes, engine, textOf, namedOf, extrasOf) {
     const { rows } = engineCards(engine), read = scriptReader(engine);
     const hash = (what, length) => crypto.createHash('sha1').update(JSON.stringify(what)).digest('hex').slice(0, length);
     return new Map(ids.map(id => {
         const row = rows.get(codes.get(id));
-        const named = namedOf(id);
+        const named = namedOf(id), extras = extrasOf(id, row);
         const script = read(`c${row.id}.lua`) || (row.alias ? read(`c${row.alias}.lua`) : '');
-        return [id, hash([script.replace(/\r\n/g, '\n'), row, attributesIn(textOf(id)), waysIn(textOf(id)), summonsIn(textOf(id)), ...(declares(script) ? ['declares'] : [])], 8) + (named.length ? `.${hash(named, 4)}` : '')];
+        return [id, hash([script.replace(/\r\n/g, '\n'), row, attributesIn(textOf(id)), waysIn(textOf(id)), summonsIn(textOf(id)), ...(declares(script) ? ['declares'] : [])], 8) + (named.length || extras.length ? `.${hash(extras.length ? [named, extras] : named, 4)}` : '')];
     }));
 }
 
 // ---------- The processes that play ----------
 
 async function work() {
-    const { check, offers, lacking } = await createPlayer(arg('engine'));
+    const { check, offers, lacking, sends } = await createPlayer(arg('engine'));
     const act = {
         check({ key, route, about }) {
             const { ok, need, say, landed, partners, duels } = check(route, about);
@@ -129,6 +143,10 @@ async function work() {
             const made = [];
             for (let i = 0; i < codes.length; i += PART) made.push(...offers(route, about, how, codes.slice(i, i + PART), mixed));
             return { key, made };
+        },
+        sends({ key, sender, route, home, deck }) {
+            const { ok, duels } = sends(sender, route, home, deck);
+            return { key, first: ok ? '1' : '', duels };
         },
         lacks: ({ key, route, about, how, goals }) => ({ key, lacks: goals.flatMap(({ need, cards, beside, named }) => lacking(route, about, { ...how, need: how.need || need }, cards, beside, named)) })
     };
@@ -219,18 +237,21 @@ async function main() {
     try {
         const { cards } = readCards();
         const byId = new Map(cards.map(c => [c.id, c])), textOf = id => byId.get(id).text;
-        const codes = matchCards(cards, engineCards(engine));
+        const inEngine = engineCards(engine), { rows } = inEngine, codes = matchCards(cards, inEngine);
         const idOf = new Map([...codes].map(([id, code]) => [code, id]));
         const readNamed = namedFinder(cards, readJson(path.join(DATA, 'search-links-engine.json'))), namedBy = new Map();
-        /** What the text of a card wants on the field by name, and which Spells it wants. */
+        /** What the text of a card wants on the field by name, and which Spells and Traps it wants. */
         const namedOf = id => { if (!namedBy.has(id)) namedBy.set(id, readNamed(byId.get(id))); return namedBy.get(id); };
-        const namedCodes = id => namedOf(id).map(({ fields, ...more }) => ({ ...more, fields: fields.map(list => list.map(id => codes.get(id))).filter(list => list.every(Boolean)) }));
-        /** What check() wants to know about a route, with these partners per step. */
-        const about = (route, partners) => {
+        const codeOf = id => (id === TRAP ? READY_TRAP : id === ANY ? PLAIN : codes.get(id));
+        const namedCodes = id => namedOf(id).map(({ fields, ...more }) => ({ ...more, fields: fields.map(list => list.map(codeOf)).filter(list => list.every(Boolean)) }));
+        /** What check() wants to know about a route, with these partners per step. tries(say, i): whether to try that for the card in that place, of what takes long. */
+        const about = (route, partners, tries = () => true) => {
             const texts = route.slice(0, -1).map(textOf); // of the last one nothing is used
-            return { attributes: attributesIn(texts.join(' ')), ways: texts.map(waysIn), named: route.slice(0, -1).map(namedCodes), partners: partners.map(list => list.map(id => codes.get(id)).filter(Boolean)) };
+            return { attributes: attributesIn(texts.join(' ')), ways: texts.map(waysIn), named: route.slice(0, -1).map((id, i) => namedCodes(id).filter(n => !n.more || tries(n.say, i))), center: texts.map(inCenter), partners: partners.map(list => list.map(id => codes.get(id)).filter(Boolean)) };
         };
-        const { from, through, partners } = readSteps(cards);
+        const { from, through, partners, extras, searchesOf } = readSteps(cards);
+        /** What else has changed in how a card's routes are played, for its mark. */
+        const extrasOf = (id, row) => { const text = textOf(id); return [...extras(id), ...(/\bEnd Phase\b[^.]*\bDeck\b/.test(text) ? ['End Phase'] : []), ...(inCenter(text) ? ['center'] : []), ...(row.type & EXTRA_TYPES && waysIn(text).includes('send') ? ['send'] : [])]; };
         const stepsOf = route => route.slice(1).map((id, i) => [route[i], id]);
 
         if (arg('route', '')) {
@@ -243,7 +264,7 @@ async function main() {
                 result = player.check(route, { ...about(ids, [...steps.slice(0, -1), materials.map(code => idOf.get(code))]), needs: [0, HELP.findIndex(h => h.materials && h.at === ids.length - 1)], materials });
             }
             const name = id => byId.get(id).name, also = result.partners.map(code => name(idOf.get(code)));
-            console.log([...result.log, result.ok ? `Works${result.need ? `, with ${(result.say || HELP[result.need].say).replace(/\{(\d)\}/, (_, at) => name(ids[at]))}` : ' on its own'}${also.length ? `, and ${also.join(' and ')} in the Deck or Extra Deck` : ''}.` : `No way found; ${result.stage} of ${ids.length - 1} steps worked.`, `${result.duels} duels.`].join('\n'));
+            console.log([...result.log, result.ok ? `Works${result.need ? `, with ${(result.say || HELP[result.need].say).replace(/\{(\d)\}/g, (_, at) => name(ids[at]))}` : ' on its own'}${also.length ? `, and ${also.join(' and ')} in the Deck or Extra Deck` : ''}.` : `No way found; ${result.stage} of ${ids.length - 1} steps worked.`, `${result.duels} duels.`].join('\n'));
             return;
         }
 
@@ -255,26 +276,29 @@ async function main() {
 
         const ends = [...from.keys(), ...[...from.values()].flat()], beside = [...from].flatMap(([to, list]) => list.flatMap(a => partners(a, to)));
         const used = [...new Set([...ends, ...beside, ...inExtra, ...openers, ...[...madeOf.values()].flat()])].filter(known).sort((a, b) => a - b);
-        const mark = marks(used, codes, engine, textOf, namedOf);
+        const mark = marks(used, codes, engine, textOf, namedOf, extrasOf);
         const before = fs.existsSync(OUT_FILE) ? readJson(OUT_FILE) : {};
         const again = before.version !== VERSION || flag('all');
-        // The needs by their place: last week's stay where they were, and all that a text names come after them
-        const kinds = HELP.length, had = again ? [] : before.needs.slice(kinds), says = [...HELP.map(h => h.say), ...had];
-        /** The needs that a card's text brings: of an Extra Deck monster those of a Spell, also with a way to Summon it. */
-        const saysOf = id => (inExtra.has(id) ? namedOf(id).filter(n => n.spell).flatMap(n => [n.say, ...HELP.filter(h => h.also === 0).map(h => `${h.say}, and ${n.say}`)]) : namedOf(id).map(n => n.say));
-        says.push(...[...new Set(used.flatMap(saysOf))].filter(say => !had.includes(say)).sort());
-        const placeOf = new Map(says.map((say, need) => [say, need])), after = needsAfter(says);
+        // The needs by their place: last week's stay where they were, and new ones come after them when a route has one
+        const kinds = HELP.length, had = again ? [] : before.needs.slice(kinds), says = [...HELP.map(h => h.say), ...had], placeOf = new Map(says.map((say, need) => [say, need]));
+        const placeFor = say => { if (!placeOf.has(say)) placeOf.set(say, says.push(say) - 1); return placeOf.get(say); };
+        /** What's left of a need for an Extra Deck monster once the cards before it make it; -1 for those of other cards. */
+        const after = need => { const rest = restOf(says[need]); return rest === null ? -1 : placeFor(rest); };
         const left = { made: new Set(again ? [] : before.left.made), lacks: new Set(again ? [] : before.left.lacks) };
         const [still, sameNames] = [0, 1].map(part => id => !again && before.cards[id] !== undefined && mark.has(id) && before.cards[id].split('.')[part] === mark.get(id).split('.')[part]);
 
         // Last week's verdicts: of the routes whose cards are the same, and of those that have to be played again
         const verdicts = new Map(), old = new Map(), late = new Set(); // "first next last" -> verdict
+        const stepBefore = new Map(); // the same of one step, all of last week's
+        const unsure = new Set();     // there was no time to play these again
         let was = 0;
         eachRoute(before.routes || {}, (route, verdict, isLate) => {
             // One that didn't work may do so with a new partner
             const beside = verdict ? readVerdict(verdict).partners : stepsOf(route).every(([a, b]) => byId.has(a) && byId.has(b)) ? stepsOf(route).flatMap(step => partners(...step)).filter(known) : [];
             const names = (verdict && readVerdict(verdict).need < kinds) || route.slice(0, -1).every(sameNames);
             (!isLate && names && route.every(still) && beside.every(still) ? verdicts : old).set(route.join(' '), verdict);
+            if (isLate) unsure.add(route.join(' '));
+            if (route.length === 2) stepBefore.set(route.join(' '), verdict);
             if (verdict) was++;
         });
         const changed = old.size, workedBefore = new Set([...verdicts].filter(([, verdict]) => verdict).map(([key]) => key));
@@ -284,20 +308,49 @@ async function main() {
         const routes = new Set();
         const tops = route => Math.min(...route.map(id => byId.get(id).tops)); // of its least played card
         let steps = 0, played = 0, duels = 0, undone = 0;
-        const crewed = () => { team = team || crew(engine, jobs, until, id => byId.get(Number(id)).name); return team; };
-        const verdictOf = (...route) => readVerdict(verdicts.get(route.join(' ')));
+        const crewed = () => { team = team || crew(engine, jobs, until, id => (byId.get(Number(id)) || { name: id }).name); return team; };
+        const verdictOf = (...route) => readVerdict(verdicts.get(route.join(' ')) || '0');
+        const works = (...route) => !!verdicts.get(route.join(' ')), hasExtras = id => extrasOf(id, rows.get(codes.get(id))).length > 0;
         /** Per step of a route the partners to try: when the step works on its own, that says it. */
         const partnersFor = route => stepsOf(route).map(([a, b]) => {
             const verdict = route.length > 2 && verdicts.get(`${a} ${b}`);
             return verdict ? readVerdict(verdict).partners : partners(a, b);
         });
+        /** Whether a need has what a text asks for in it, of the card in that place of the route. */
+        const takes = (say, need, at = 0) => says[need].includes(say.replace('{}', `{${at}}`));
+        /** The same for what's long to try; not for a way to the GY that's in HELP for this card too. */
+        const takesMore = (id, need, at) => namedOf(id).some(n => n.more && takes(n.say, need, at) && !(need < kinds && waysIn(textOf(id)).includes(n.act)));
+        /** Whether a route only works with that. Routes of three steps aren't made with those: there are a great many, and so much has to be there for them. */
+        const isSetUp = route => {
+            const { need } = verdictOf(...route), users = route.slice(0, -1);
+            return users.some((id, i) => takesMore(id, need, i)) && !users.some((id, i) => namedOf(id).some(n => !n.more && takes(n.say, need, i)));
+        };
+        /**
+         * What a route of more steps may need. When one of its two steps takes something that's long to try, that's only what the
+         * first one needs, or else what the second one does; a route that takes both isn't looked for.
+         */
+        const helpFor = route => {
+            const all = { ...about(route, partnersFor(route), () => false), pairs: [] }, [a, b, to] = route;
+            // Or it worked last week. A step that takes such a thing by itself may do with a partner here
+            if (route.length > 3 || old.get(route.join(' '))) return { ...all, ...about(route, partnersFor(route).map((list, i) => (isSetUp(stepsOf(route)[i]) ? partners(...stepsOf(route)[i]) : list)), () => false) };
+            if (!(isSetUp([a, b]) || isSetUp([b, to]))) return all;
+            const first = verdictOf(a, b).need, say = first ? says[first] : shiftSay(says[verdictOf(b, to).need], 1), need = placeFor(say);
+            const named = about(route, [], (say, i) => takes(say, need, i)).named.map((list, i) => list.filter(n => takes(n.say, need, i)));
+            return { ...all, just: need < kinds && need ? (first ? [need] : [0, need]) : [0], named, pairs: / and /.test(say) ? [say] : [] };
+        };
+        /**
+         * Whether a route that didn't work last week can't do so now either: its cards are the same but for what they may
+         * need, and that got none of its steps any further.
+         */
+        const hopeless = route => old.get(route.join(' ')) === '' && !unsure.has(route.join(' ')) && route.every(still) && (route.length === 2 || (stepsOf(route).every(([a, b]) => stepBefore.get(`${a} ${b}`) === verdicts.get(`${a} ${b}`)) && route.slice(0, -1).every(id => sameNames(id) || !hasExtras(id))));
         /** Plays these routes, the ones that aren't known yet; returns those that work. more(route): see check() in route-player.mjs. */
         const round = async (list, more = () => ({}), title = '') => {
             list.forEach(route => routes.add(route.join(' ')));
+            if (list.length && list[0].length > 2) list.filter(route => !verdicts.has(route.join(' ')) && hopeless(route)).forEach(route => verdicts.set(route.join(' '), ''));
             const fresh = list.filter(route => !verdicts.has(route.join(' '))).map(route => [route, tops(route)]).sort((a, b) => b[1] - a[1]).map(([route]) => route);
             if (fresh.length) {
-                undone += await crewed().play('check', fresh.map(route => ({ key: route.join(' '), route: route.map(id => codes.get(id)), about: { ...about(route, partnersFor(route)), ...more(route) } })), one => {
-                    verdicts.set(one.key, one.first && [one.say ? placeOf.get(one.say) + one.landed : one.first, ...one.partners.map(code => idOf.get(code))].join('+'));
+                undone += await crewed().play('check', fresh.map(route => ({ key: route.join(' '), route: route.map(id => codes.get(id)), about: { ...(route.length === 2 ? about(route, partnersFor(route)) : inExtra.has(route[0]) ? about(route, partnersFor(route), (say, i) => takes(say, verdictOf(route[i], route[i + 1]).need)) : helpFor(route)), ...more(route) } })), one => {
+                    verdicts.set(one.key, one.first && [one.say ? placeFor(one.say) + one.landed : one.first, ...one.partners.map(code => idOf.get(code))].join('+'));
                     played++;
                     duels += one.duels;
                 });
@@ -311,12 +364,28 @@ async function main() {
             console.log(`${title || `${steps} step${steps > 1 ? 's' : ''}`}: ${good.length} of ${list.length} work.`);
             return good;
         };
-        const works = (...route) => !!verdicts.get(route.join(' '));
-
-        const one = await round([...from].filter(([to]) => known(to)).flatMap(([to, list]) => list.filter(known).map(a => [a, to])));
+        // What only some texts ask for takes long to try. So first with a few of the cards that a search finds, and with the
+        // others only what worked for those
+        const direct = [...from].filter(([to]) => known(to)).flatMap(([to, list]) => list.filter(known).map(a => [a, to])), bySearch = new Map();
+        direct.filter(route => !verdicts.has(route.join(' '))).forEach(route => searchesOf(...route).forEach(search => push(bySearch, search, route)));
+        const firsts = new Set([...bySearch.values()].flatMap(list => {
+            const some = list.sort((a, b) => byId.get(b[1]).tops - byId.get(a[1]).tops || a[1] - b[1]);
+            return [some[0], some[1], some[some.length >> 1], some.at(-1)].filter(Boolean);
+        }));
+        await round([...firsts], undefined, 'A few of every search');
+        const worked = new Map(); // search -> needs
+        bySearch.forEach((list, search) => worked.set(search, [...new Set(list.filter(route => firsts.has(route) && works(...route)).map(route => verdictOf(...route).need))]));
+        // And the searches that got further than last week, with or without such a need: what didn't work may do so now
+        const revived = new Set([...bySearch].filter(([, list]) => list.some(route => firsts.has(route) && works(...route) && !stepBefore.get(route.join(' ')))).map(([search]) => search));
+        const neededBy = route => [...new Set(searchesOf(...route).flatMap(search => worked.get(search) || []))].filter(need => need >= kinds || namedOf(route[0]).some(n => n.more && takes(n.say, need)));
+        direct.filter(route => !verdicts.has(route.join(' ')) && hopeless(route) && !searchesOf(...route).some(search => revived.has(search))).forEach(route => verdicts.set(route.join(' '), ''));
+        const one = await round(direct, route => {
+            const needs = neededBy(route);
+            return { named: about(route, [], say => needs.some(need => takes(say, need))).named, pairs: needs.map(need => says[need]).filter(say => / and /.test(say)) };
+        });
         // One that starts in the Extra Deck needs a way to be Summoned already, so its second step can only need what its first one does
         const needsOf = ([a, b, to]) => {
-            const first = verdictOf(a, b).need, second = verdictOf(b, to).need, also = after[first];
+            const first = verdictOf(a, b).need, second = verdictOf(b, to).need, also = after(first);
             if (also < 0 || !second || second === also) return [first];
             return also ? [] : HELP.flatMap((h, need) => (h.way === HELP[first].way && h.also === second ? [need] : []));
         };
@@ -324,12 +393,13 @@ async function main() {
         const pairs = [...from].filter(([to]) => known(to)).flatMap(([to, list]) => list.filter(known)
             .flatMap(b => (through.get(b) || []).filter(a => a !== to && works(a, b)).map(a => [a, b, to])));
         const two = await round(pairs.filter(([a, b, to]) => !inExtra.has(a) || (works(b, to) && needsOf([a, b, to]).length)), route => (inExtra.has(route[0]) ? fromExtra(route) : {}));
-        const three = new Map(two.flatMap(([b, c, to]) => (through.get(b) || []).filter(a => a !== c && a !== to && !inExtra.has(a) && works(a, b, c)).map(a => [a, b, c, to])).map(route => [route.join(' '), route]));
-        // "If this card is sent from the Deck to the GY", or Summoned from there: from the hand its second card can't do it
+        const three = new Map(two.filter(route => !isSetUp(route)).flatMap(([b, c, to]) => (through.get(b) || []).filter(a => a !== c && a !== to && !inExtra.has(a) && works(a, b, c) && !isSetUp([a, b, c])).map(a => [a, b, c, to])).map(route => [route.join(' '), route]));
+        // "If this card is sent from the Deck to the GY", or Summoned from there: from the hand its second card can't do it, or
+        // not without something that does the same to it
         const next = new Map(); // card -> what it gets
         [...from].forEach(([to, list]) => { if (known(to)) list.filter(c => works(c, to)).forEach(c => push(next, c, to)); });
-        two.filter(([a, b, c]) => !inExtra.has(a) && 'gbf'.includes(verdictOf(a, b, c).landed[0]) && !works(b, c)).forEach(([a, b, c]) => (next.get(c) || [])
-            .filter(to => to !== a && to !== b && (through.get(c) || []).includes(b)).forEach(to => three.set([a, b, c, to].join(' '), [a, b, c, to])));
+        two.filter(([a, b, c]) => !inExtra.has(a) && 'gbf'.includes(verdictOf(a, b, c).landed[0]) && (!works(b, c) || isSetUp([b, c])) && !isSetUp([a, b, c])).forEach(([a, b, c]) => (next.get(c) || [])
+            .filter(to => to !== a && to !== b && !isSetUp([c, to]) && (through.get(c) || []).includes(b)).forEach(to => three.set([a, b, c, to].join(' '), [a, b, c, to])));
         await round([...three.values()]);
 
         // What can be Summoned from the Extra Deck after each of them, for three steps in all
@@ -417,11 +487,11 @@ async function main() {
         // What those monsters don't get out of the Deck there
         const goals = new Map();        // Extra Deck monster -> what else its search needs -> the cards it gets
         one.filter(([a]) => inExtra.has(a)).forEach(([a, to]) => {
-            const { need, partners } = verdictOf(a, to), also = after[need];
+            const { need, partners } = verdictOf(a, to), also = after(need);
             if (also < 0) return;
             const group = partners.length ? `${also} ${to}` : also; // what needs another card in the Deck goes alone: the others there could do that card's work
             if (!goals.has(a)) goals.set(a, new Map());
-            if (!goals.get(a).has(group)) goals.get(a).set(group, { need: also < kinds ? also : 0, cards: [], beside: [], ...(also >= kinds && { named: namedCodes(a).find(n => n.say === says[also]) }) });
+            if (!goals.get(a).has(group)) goals.get(a).set(group, { need: also < kinds ? also : 0, cards: [], beside: [], ...(also >= kinds && { named: namedCodes(a).find(n => n.say.replace('{}', '{0}') === says[also]) }) });
             goals.get(a).get(group).cards.push(codes.get(to));
             goals.get(a).get(group).beside.push(...toCodes(partners));
         });
@@ -446,12 +516,44 @@ async function main() {
         }
         console.log(`${goals.size} of the Extra Deck monsters get cards out of the Deck; after ${lacks.size} of the ${[...made].reduce((sum, [, found]) => sum + [...found.keys()].filter(id => goals.has(id)).length, 0)} ways to make one they don't get all of them.`);
 
+        // "A way to send it to the GY": which cards of the archetype that the route starts with are one
+        const sent = says.map(say => toGy(say)), tails = new Map(); // "card where way" -> what it gets there, and the archetypes that want to know
+        routes.forEach(key => {
+            const verdict = verdicts.get(key), { need, landed, partners } = verdict ? readVerdict(verdict) : {}, its = verdict && sent[need];
+            if (!its) return;
+            const route = key.split(' ').map(Number), { at, way } = its, home = homeOf(at, landed);
+            if (!'hfs'.includes(home) || inExtra.has(route[at]) || inExtra.has(route[at + 1])) return;
+            const tail = `${route[at]} ${home} ${way}`, next = { id: route[at + 1], partners, tops: byId.get(route[at + 1]).tops };
+            if (!tails.has(tail)) tails.set(tail, { next, archetypes: new Set() });
+            const it = tails.get(tail);
+            byId.get(route[0]).archetypes.forEach(a => it.archetypes.add(a));
+            if (next.partners.length < it.next.partners.length || (next.partners.length === it.next.partners.length && (next.tops - it.next.tops || it.next.id - next.id) > 0)) it.next = next;
+        });
+        const SENDS = /\b(?:send|discard|destroy|Tribute)/i, senders = new Map(), byArchetype = new Map(), finds = new Map();
+        one.forEach(([a, to]) => push(finds, a, to));
+        cards.filter(c => able(c) && !EXTRA_DECK(c.kind) && c.kind !== TRAP_CARD && SENDS.test(c.text)).forEach(c => c.archetypes.forEach(a => push(byArchetype, a, c)));
+        const tries = [...tails].flatMap(([tail, { next, archetypes }]) => {
+            const [id, home] = tail.split(' ');
+            return [...new Set([...archetypes].flatMap(a => byArchetype.get(a) || []))].filter(c => c.id !== Number(id)).map(c => ({
+                key: `${c.id} ${tail}`, sender: codes.get(c.id), route: toCodes([Number(id), next.id]), home,
+                deck: toCodes([...new Set([...next.partners, ...(finds.get(c.id) || []).sort((a, b) => tops([b]) - tops([a]) || a - b).slice(0, 4)])].filter(p => p !== next.id))
+            }));
+        });
+        if (tries.length) {
+            const known = new Set(Object.entries(before.senders || {}).flatMap(([tail, ids]) => ids.split(' ').map(id => `${id} ${tail}`))), open = new Set(tries.map(t => t.key));
+            const keepSender = key => { const [id, ...tail] = key.split(' '); push(senders, tail.join(' '), Number(id)); };
+            await crewed().play('sends', tries, ({ key, first, duels: n }) => { open.delete(key); duels += n; if (first) keepSender(key); });
+            open.forEach(key => { if (known.has(key)) keepSender(key); }); // no time left: as it was last week
+            undone += open.size;
+        }
+        console.log(`${tails.size} times a card has to get to the GY; for ${senders.size} of them a card of the first one's archetype does that, tried with ${tries.length}.`);
+
         undone += leftMade.size + leftLacks.size;
         const wanted = new Set(); // needs
         const kept = new Map(), reached = new Set(); // target -> the cards in between -> first cards
         let good = 0;
         const keep = (cards, verdict, isLate) => {
-            if (verdict) [readVerdict(verdict).need, after[readVerdict(verdict).need]].forEach(need => wanted.add(need)); // and what's left of it
+            if (verdict) [readVerdict(verdict).need, after(readVerdict(verdict).need)].forEach(need => wanted.add(need)); // and what's left of it
             const first = cards[0], target = cards.at(-1), between = cards.slice(1, -1).join(' ');
             if (!kept.has(target)) kept.set(target, new Map());
             if (!kept.get(target).has(between)) kept.get(target).set(between, []);
@@ -470,7 +572,7 @@ async function main() {
         const inOrder = ways => `{${[...ways].sort((a, b) => (a[0] < b[0] ? -1 : 1))
             .map(([between, firsts]) => `"${between}":"${firsts.sort((a, b) => a[0] - b[0]).map(([, text]) => text).join(' ')}"`).join(',')}}`;
         // Of the names, those that weren't there yet only when a route needs them
-        const listed = says.filter((_, need) => need < kinds + had.length || wanted.has(need)), renumber = new Map(says.map((say, need) => [need, listed.indexOf(say)]).filter(([from, to]) => to >= 0 && from !== to));
+        const listed = [...says.slice(0, kinds + had.length), ...says.filter((_, need) => need >= kinds + had.length && wanted.has(need)).sort()], renumber = new Map(says.map((say, need) => [need, listed.indexOf(say)]).filter(([from, to]) => to >= 0 && from !== to));
         if (renumber.size) kept.forEach(ways => ways.forEach(firsts => firsts.forEach(one => { one[1] = one[1].replace(/=(\d+)/, (all, need) => (renumber.has(Number(need)) ? `=${renumber.get(Number(need))}` : all)); })));
         const lacking = new Map();      // Extra Deck monster -> the cards it doesn't get -> after which routes
         [...lacks].sort((a, b) => (a[0] < b[0] ? -1 : 1)).forEach(([key, cards]) => {
@@ -480,6 +582,7 @@ async function main() {
         });
         const text = `{\n"about": "Written by scripts/probe-search-routes.mjs, which explains it. Don't edit.",\n"version": ${VERSION},\n"needs": ${JSON.stringify(listed)},\n`
             + `"cards": ${rowsJson([...mark])},\n"left": ${JSON.stringify({ made: [...leftMade], lacks: [...leftLacks] })},\n`
+            + `"senders": ${rowsJson([...senders].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([tail, ids]) => [tail, ids.sort((a, b) => tops([b]) - tops([a]) || a - b).join(' ')]))},\n`
             + `"lacks": {\n${[...lacking].sort((a, b) => a[0] - b[0]).map(([id, lists]) => `"${id}": {${[...lists].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([cards, keys]) => `"${cards}":"${keys.join(',')}"`).join(',')}}`).join(',\n')}\n},\n`
             + `"routes": {\n${[...kept].sort((a, b) => a[0] - b[0]).map(([target, ways]) => `"${target}": ${inOrder(ways)}`).join(',\n')}\n}\n}\n`;
         const same = fs.existsSync(OUT_FILE) && fs.readFileSync(OUT_FILE, 'utf8').replace(/\r\n/g, '\n') === text;

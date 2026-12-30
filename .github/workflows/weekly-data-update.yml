@@ -121,11 +121,15 @@ jobs:
       # Plays the Search map's routes ("Find a route") out in the duel engine: from any card that isn't Forbidden to
       # another in 3 steps or fewer, in one turn, and which Extra Deck monsters can be Summoned on the way. Only what's
       # new or has a card that changed is played; after 25 minutes the rest waits for next week, with the verdict it
-      # had. Writes scripts/data/search-routes.json.
+      # had. It also says what a route needs besides its first card, such as "a Normal Trap you can activate, and a way to
+      # send Rainbow Bridge of Salvation to the GY" or "a card effect that destroys" the card, and tries out which cards
+      # can do that: the two scripts below name one ("such as Ariane the Labrynth Servant"). Writes
+      # scripts/data/search-routes.json.
       - name: Play Search Routes
         run: node --no-warnings scripts/probe-search-routes.mjs || echo "::warning::The Search map's routes could not be played; the map keeps last week's."
 
-      # Reads the card list and the verdicts written above. New cards join the map here.
+      # Reads the card list and the verdicts written above. New cards join the map here. Cards that find another one
+      # without a route are listed too, with the reason: in the Battle Phase, on a later turn (scripts/lib/search-later.js).
       - name: Build Search Links
         run: node scripts/build-search-links.js
 

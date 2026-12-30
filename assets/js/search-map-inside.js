@@ -54,7 +54,7 @@ window.SearchMapInside = function (host) {
     let foot = 0;               // the room the steps take at the bottom of the map
     let whole = new Set();      // the parts of the list that are unfolded all the way
     let flips = new Map();      // per step of the list whether someone opened or closed it
-    let shut = new Set();       // the cards of the list whose names are folded away
+    let opened = new Set();     // the cards of the list whose names are on show: they start folded away
     let scrolled = null;        // where the list was before something in it was picked
 
     // ---------- The paths ----------
@@ -69,7 +69,10 @@ window.SearchMapInside = function (host) {
     const nameOf = c => card(c)[1];
     const starName = i => host.map().stars[i].name;
     const isOwn = c => nodeOf.has(card(c)[0]);
-    const needOf = r => (r.route[0] > 0 ? file.needs[r.route[0]].replace(/\{(\d)\}/g, (_, i) => nameOf(r.route[3 + Number(i)])) : '');
+    const needOf = r => { // a card's name once, and "it" after that
+        let before = '';
+        return r.route[0] > 0 ? file.needs[r.route[0]].replace(/\{(\d)\}/g, (_, i) => { const again = i === before; before = i; return again ? 'it' : nameOf(r.route[3 + Number(i)]); }) : '';
+    };
 
     /** The paths of the file, for the cards that are on the map. */
     function read() {
@@ -769,7 +772,7 @@ window.SearchMapInside = function (host) {
         const had = !!sel || host.picked() >= 0, was = host.scrolled();
         whole = new Set();
         flips = new Map();
-        shut = new Set();
+        opened = new Set();
         scrolled = null;
         host.unpick();
         if (!had) host.scrollTo(was);
@@ -790,15 +793,15 @@ window.SearchMapInside = function (host) {
         host.tip('');
         host.changed();
     }
-    /** All paths of a step, in the list. */
-    function unfold(s, d) {
+    /** All cards of a step, in the list, or all its names under them. */
+    function unfold(s, d, names) {
         if (d !== way) {
             way = d;
             chosen = true;
         }
         flips = new Map([[s, true]]);
-        shut = new Set();
-        whole = new Set([`${d} ${s}`, ...carriers(d, s).map((_, n) => `${d} ${s} ${n}`)]);
+        opened = new Set(names ? carriers(d, s).map((_, n) => `${d} ${s} ${n}`) : []);
+        whole = new Set([`${d} ${s}`, ...opened]);
         scrolled = null;
         host.unpick();
         const fold = side.querySelector(`[data-in-fold="${s}"]`);
@@ -819,10 +822,10 @@ window.SearchMapInside = function (host) {
         const edge = host.stacked() ? $('sm-grip').getBoundingClientRect().bottom : side.getBoundingClientRect().top, over = edge + 12 - next.previousElementSibling.getBoundingClientRect().top;
         if (over > 0) (host.stacked() ? window : side).scrollBy(0, -over);
     }
-    /** The names under a card of the list go away, or come back as they were. */
+    /** The names under a card of the list come, or go away again. */
     function foldCard(button, key) {
-        const open = shut.delete(key);
-        if (!open) shut.add(key);
+        const open = !opened.delete(key);
+        if (open) opened.add(key);
         button.setAttribute('aria-expanded', open);
         button.closest('.sm-inside-carrier').classList.toggle('is-shut', !open);
     }
@@ -834,7 +837,7 @@ window.SearchMapInside = function (host) {
         else if (inWay !== undefined) {
             if (Number(inWay) !== way) setWay(Number(inWay));
             if (listed) side.querySelector(`[data-in-way="${inWay}"]`).focus({ preventScroll: true });
-        } else if (inMore !== undefined) unfold(Number(inMore), Number(inSide));
+        } else if (inMore !== undefined) unfold(Number(inMore), Number(inSide), true);
         else if (inAll !== undefined) { // the rest is there already
             const more = [...button.parentElement.children].filter(x => x.hidden);
             more.forEach(x => { x.hidden = false; });
@@ -962,8 +965,9 @@ window.SearchMapInside = function (host) {
             c.need ? `Also needs ${c.need}` : ''
         ].filter(Boolean).join('. ');
         const button = c.via.length ? (isOwn(c.via[0]) ? `data-card="${nodeOf.get(card(c.via[0])[0])}"` : `data-in-card="${c.via[0]}"`) : `data-card="${c.own}"`;
-        const title = esc(c.via.length ? over.map(nameOf).join(' → ') : world.nodes[c.own].card.name), isShut = shut.has(key);
-        return `<div class="sm-inside-carrier${isShut ? ' is-shut' : ''}" data-in-path="${key}"${hidden ? ' hidden' : ''}><div class="sm-inside-top"><button type="button" class="sm-inside-card" ${button}>${c.via.length ? over.map(artHtml).join('') : ownArt(c.own)}<span><b>${title}</b><span>${esc(about)}</span></span></button>
+        const title = esc(c.via.length ? over.map(nameOf).join(' → ') : world.nodes[c.own].card.name), isShut = !opened.has(key);
+        const isLong = over.length === 2 && about.length > 90; // too much to read in the narrow column beside two pictures
+        return `<div class="sm-inside-carrier${isShut ? ' is-shut' : ''}" data-in-path="${key}"${hidden ? ' hidden' : ''}><div class="sm-inside-top"><button type="button" class="sm-inside-card${isLong ? ' is-long' : ''}" ${button}>${c.via.length ? over.map(artHtml).join('') : ownArt(c.own)}<span><b>${title}</b><span>${esc(about)}</span></span></button>
             <button type="button" class="sm-inside-shut" data-in-shut="${key}" aria-expanded="${!isShut}" aria-label="${title}: ${count(c.rows.length, 'archetype')}"><span>${number(c.rows.length)}</span></button></div>${namesHtml(c.rows, key)}</div>`;
     }
     const waysHtml = () => `<div class="sm-ways-of" role="group" aria-label="Direction">${TITLES.map((title, d) => `<button type="button" data-in-way="${d}" aria-pressed="${way === d}">${title} ${number(upTo(d).length)}</button>`).join('')}</div>`;
@@ -1105,7 +1109,7 @@ window.SearchMapInside = function (host) {
             sel = null;
             whole = new Set();
             flips = new Map();
-            shut = new Set();
+            opened = new Set();
             scrolled = null;
         },
         clear() {

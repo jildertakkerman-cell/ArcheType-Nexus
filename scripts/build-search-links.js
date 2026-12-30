@@ -25,7 +25,9 @@
 //      routes.json, routes/<n>.json, routes/extra.json
 //                                     the routes from card to card that work in one turn, for "Find a route": the cards
 //                                     that are on one, then per card its routes, in ROUTE_FILES files by passcode
-//                                     (scripts/data/search-routes.json, renewed every week by probe-search-routes.mjs)
+//                                     (scripts/data/search-routes.json, renewed every week by probe-search-routes.mjs).
+//                                     Also what a card finds without a route: in the Battle Phase, on a later turn, or
+//                                     in a way that no route was found for (scripts/lib/search-later.js reads the reason)
 //      pages.json                     per deck page the address of its archetype on the map, for the links to it; also
 //                                     other names an archetype goes by ("evilswarm")
 //      cards/<passcode % 64>.json     per card what it finds and what finds it, for the All cards page
@@ -38,6 +40,9 @@ const path = require('path');
 const { plain, KINDS, BY_NAME, OTHER } = require('./lib/search-links');
 const { readCards, readSets, readLinks, readJson, eachRoute, readVerdict, readLacks, needsAfter, push, DATA_DIR } = require('./lib/search-data');
 const { layOut, layOutPast } = require('./lib/search-layout');
+
+const { toGy, weightOf, senderFinder, suchAs } = require('./lib/search-needs');
+const { REASONS, whyLater } = require('./lib/search-later');
 
 const ROOT = path.join(__dirname, '..');
 const OUT_DIR = path.join(DATA_DIR, 'search-links');
@@ -193,13 +198,22 @@ function summonOf(card) {
 }
 const LANDS = { h: 'add', f: 'summon', s: 'set', g: 'gy', b: 'gy' }; // where a card went -> the kind of link that did it
 /**
- * The routes that work, the best first: on their own, then the shortest, then with the most played cards.
+ * The routes that work, the best first: on their own or with as little as possible, then the shortest, then with the most
+ * played cards. What needs "a way to send it to the GY" names a card of the first one's archetype that does so, and then
+ * the route up to there is one as well: it ends with that card in the GY.
  * [{ cards, steps: the links they go by, need: a place in needs, beside: "Black Luster Ritual in your Deck", what has to
  * be there as well, end: where the last card went }]
  */
 function readRoutes(byId, outOf) {
     if (!fs.existsSync(ROUTES_FILE)) return { needs: [], after: [], routes: [] };
-    const { needs, routes: verdicts, lacks } = readJson(ROUTES_FILE), routes = [], known = new Map(), lacking = readLacks(lacks);
+    const { needs: played, routes: verdicts, lacks, senders } = readJson(ROUTES_FILE), routes = [], known = new Map(), lacking = readLacks(lacks);
+    const senderOf = senderFinder(senders, byId), needs = [...played], placeOf = new Map(needs.map((say, i) => [say, i]));
+    /** The place of a need in needs, with the name of the card that can do it. */
+    const needAt = (need, sender) => {
+        const say = suchAs(played[need], sender);
+        if (!placeOf.has(say)) placeOf.set(say, needs.push(say) - 1);
+        return placeOf.get(say);
+    };
     const linksTo = (from, to) => {
         if (!known.has(from)) {
             const by = new Map();
@@ -220,20 +234,28 @@ function readRoutes(byId, outOf) {
         const own = `Fusion Materials for ${last.name} in your Deck, such as ${materials.map(c => c.name).join(' and ')}`;
         return [besideSay(beside.filter(c => before.includes(c.id))), own].filter(Boolean).join(', and ');
     };
-    eachRoute(verdicts, (ids, verdict) => {
-        if (!verdict) return;
-        const { need, landed, partners } = readVerdict(verdict), cards = ids.map(id => byId.get(id)), beside = partners.map(id => byId.get(id));
+    const inGy = new Map(); // route up to a card that's sent to the GY then -> what that takes
+    const add = (ids, { need, landed, partners }, end) => {
+        const cards = ids.map(id => byId.get(id)), beside = partners.map(id => byId.get(id));
         if ([...cards, ...beside].some(c => !c || c.forbidden)) return;
         const steps = cards.slice(1).map((to, i) => {
             if (inExtra(to)) return { from: cards[i], to, ...(landed[i] === 'x' ? { kind: 'material', say: materialsOf(to, !i) } : { kind: 'summon', say: summonOf(cards[i]) }) };
             const links = linksTo(cards[i], to);
             return links.find(l => l.kind === LANDS[landed[i]]) || links[0];
         });
-        if (steps.every(Boolean)) routes.push({ cards, steps, need, beside: withSay(ids, cards, landed, beside), end: landed.at(-1).replace('x', 'f'), lacks: lacking.get(ids.join(' ')) });
-    });
+        if (!steps.every(Boolean)) return;
+        const sender = senderOf(played[need], cards, landed), { at } = toGy(played[need]) || {};
+        routes.push({ cards, steps, need: needAt(need, sender), beside: withSay(ids, cards, landed, beside), end: end || landed.at(-1).replace('x', 'f'), ...(!end && { lacks: lacking.get(ids.join(' ')) }) });
+        if (end || !sender || !at || at !== ids.length - 2) return;
+        const upTo = ids.slice(0, -1), key = upTo.join(' '), its = inGy.get(key);
+        if (!its || need < its.need) inGy.set(key, { need, landed: landed.slice(0, -1), partners: helped.get(key) || [] });
+    };
+    eachRoute(verdicts, (ids, verdict) => { if (verdict) add(ids, readVerdict(verdict)); });
+    inGy.forEach((how, key) => add(key.split(' ').map(Number), how, 'g'));
     const tops = r => r.cards.slice(1, -1).reduce((sum, c) => sum + c.tops, 0) / Math.max(1, r.cards.length - 2);
     routes.forEach(r => Object.assign(r, { tops: tops(r), ids: r.cards.map(c => c.id).join(' ') }));
-    routes.sort((a, b) => !!a.need - !!b.need || a.steps.length - b.steps.length || !!a.beside - !!b.beside || b.tops - a.tops || (a.ids < b.ids ? -1 : 1));
+    const weights = needs.map(weightOf);
+    routes.sort((a, b) => weights[a.need] - weights[b.need] || a.steps.length - b.steps.length || !!a.beside - !!b.beside || b.tops - a.tops || (a.ids === b.ids ? a.need - b.need : a.ids < b.ids ? -1 : 1));
     // Many cards make the same Extra Deck monster in a lot of ways: the best ones will do
     const ways = new Map();
     const kept = routes.filter(({ cards }) => {
@@ -243,6 +265,27 @@ function readRoutes(byId, outOf) {
         return n < MOST_WAYS;
     });
     return { needs, after: needsAfter(needs), routes: kept };
+}
+
+/**
+ * What a card finds without a route to it, such as in the Battle Phase: card -> found card -> { reason: a place in
+ * REASONS, end: where it lands, a letter as in the routes, quote: what the card says }. `played` has "passcode passcode" for
+ * the pairs with a route. Of several searches for the same card, the one that says why it can't.
+ */
+function readLater(links, played) {
+    const ENDS = { add: 'h', summon: 'f', set: 's', gy: 'g' }, later = new Map();
+    for (const [from, list] of links) {
+        if (from.forbidden) continue;
+        const known = new Map(), finds = new Map();
+        for (const { to, kind, say } of list) {
+            if (to === from || to.forbidden || played.has(`${from.id} ${to.id}`)) continue;
+            if (!known.has(`${kind} ${say}`)) known.set(`${kind} ${say}`, { ...whyLater(from, say), end: kind === 'gy' && /\bbanish/i.test(say) ? 'b' : ENDS[kind] });
+            const why = known.get(`${kind} ${say}`), had = finds.get(to);
+            if (!had || why.reason < had.reason) finds.set(to, why);
+        }
+        if (finds.size) later.set(from, finds);
+    }
+    return later;
 }
 
 // ---------- Files ----------
@@ -378,11 +421,17 @@ function main() {
         const best = shownIn.get(c);
         if (!best || (own && !best.own) || (own === best.own && links > best.links)) shownIn.set(c, { star, own, links });
     };
-    // In a card's row: 1 when a route leads to it, 2 when one starts with it, 3 for both
+    // In a card's row: 1 when a route leads to it, 2 when one starts with it, 3 for both. Without such a route: 4 when a card
+    // finds it later in the game, 8 when it finds one then
     const { needs, after, routes } = readRoutes(new Map(cards.map(c => [c.id, c])), outOf);
     const onRoute = new Map();
     const markRoute = (c, bit) => onRoute.set(c, (onRoute.get(c) || 0) | bit);
     routes.forEach(r => { markRoute(r.cards.at(-1), 1); markRoute(r.cards[0], 2); });
+    const later = readLater(out, new Set(routes.map(r => `${r.cards[0].id} ${r.cards.at(-1).id}`))), foundLater = new Map();
+    later.forEach((finds, from) => finds.forEach((why, to) => push(foundLater, to, { card: from, ...why })));
+    const has = (c, bit) => (onRoute.get(c) || 0) & bit;
+    foundLater.forEach((_, c) => { if (!has(c, 1)) markRoute(c, 4); });
+    later.forEach((_, c) => { if (!has(c, 2)) markRoute(c, 8); });
     const cardRow = (c, home) => [c.id, c.name, c.kind, line(c), c.tops, home, c.forbidden ? 1 : 0, monthOf(c)];
 
     const linksIn = [];
@@ -455,7 +504,7 @@ function main() {
 
     // The routes. All of them would be too much to load at once, so a card's file has what one of its pages needs: every
     // route to it, and every route that starts with it.
-    const travellers = [...new Set(routes.flatMap(r => r.cards))].sort(played), toCard = new Map(), fromCard = new Map(), pairsPlayed = new Set();
+    const travellers = [...new Set([...routes.flatMap(r => r.cards), ...later.keys(), ...foundLater.keys()])].sort(played), toCard = new Map(), fromCard = new Map(), pairsPlayed = new Set();
     routes.forEach(r => {
         const first = r.cards[0], last = r.cards.at(-1);
         push(toCard, last, r);
@@ -467,24 +516,36 @@ function main() {
     const archetypes = [...new Set(travellers.flatMap(archetypesOf))].sort((a, b) => a.localeCompare(b, 'en')), archetypeNumber = new Map(archetypes.map((name, i) => [name, i]));
     const offered = EXAMPLES.map(names => names.map(name => (name ? travellers.find(c => c.name === name) : null)))
         .filter(([a, b]) => a !== undefined && b !== undefined && (!a ? toCard.has(b) : !b ? fromCard.has(a) : pairsPlayed.has(`${a.id} ${b.id}`)));
-    write('routes.json', `{\n"files": ${ROUTE_FILES},\n"needs": ${JSON.stringify(needs)},\n"after": ${JSON.stringify(after)},\n"examples": ${JSON.stringify(offered.map(ends => ends.map(c => (c ? c.id : 0))))},\n"archetypes": ${JSON.stringify(archetypes)},\n"roles": ${JSON.stringify(index.roles)},\n"cards": ${lines(travellers.map(c => {
+    write('routes.json', `{\n"files": ${ROUTE_FILES},\n"needs": ${JSON.stringify(needs)},\n"after": ${JSON.stringify(after)},\n"examples": ${JSON.stringify(offered.map(ends => ends.map(c => (c ? c.id : 0))))},\n"archetypes": ${JSON.stringify(archetypes)},\n"roles": ${JSON.stringify(index.roles)},\n"later": ${JSON.stringify(REASONS)},\n"cards": ${lines(travellers.map(c => {
         const home = starNumber.get(mainStar(c)), labels = c.subtypes.join(' '), mine = archetypesOf(c).map(name => archetypeNumber.get(name)).sort((a, b) => a - b);
         return [c.id, c.name, c.kind, line(c), home === undefined ? -1 : home, onRoute.get(c) || 0, ...(c.roles.length ? [labels, mine, c.roles] : mine.length ? [labels, mine] : labels ? [labels] : [])];
     }))}\n}\n`);
     const routeFiles = Array.from({ length: ROUTE_FILES }, () => []);
     travellers.forEach(c => routeFiles[c.id % ROUTE_FILES].push(c));
-    const writeRoutes = (name, list, toOf, fromOf) => {
+    /** What finds a card later, or what it finds then: a row per reason and place, [reason, end, ...passcodes], with the quote before those. */
+    const laterRows = (list, sayOf) => {
+        const rows = new Map();
+        list.sort((a, b) => a.reason - b.reason || played(a.card, b.card)).forEach(({ card, reason, end, quote }) => push(rows, JSON.stringify([reason, end, ...sayOf(quote)]), card.id));
+        return [...rows].map(([key, ids]) => [...JSON.parse(key), ...ids]);
+    };
+    const writeRoutes = (name, list, toOf, fromOf, withLater = true) => {
         const says = new Map(), steps = new Map(), besides = new Map(), lacks = new Map();
         const place = (map, value) => { if (!map.has(value)) map.set(value, map.size); return map.get(value); };
         const step = l => place(steps, JSON.stringify([l.from.id, l.to.id, [...KINDS, 'material'].indexOf(l.kind), place(says, l.say[0].toUpperCase() + l.say.slice(1))]));
         const ways = rs => (rs || []).map(r => [r.beside ? [r.need, place(besides, r.beside)] : r.need, r.lacks ? [r.end, place(lacks, JSON.stringify(r.lacks))] : r.end, ...r.steps.map(step)]);
+        const upper = text => text[0].toUpperCase() + text.slice(1);
+        const lateOf = c => {
+            const to = laterRows((withLater && foundLater.get(c)) || [], () => []), from = laterRows(withLater && later.has(c) ? [...later.get(c)].map(([card, why]) => ({ card, ...why })) : [], quote => [place(says, upper(quote))]);
+            return from.length ? [to, from] : to.length ? [to] : null;
+        };
         const rows = list.sort((a, b) => a.id - b.id).map(c => `"${c.id}": ${JSON.stringify([ways(toOf(c)), ways(fromOf(c))])}`);
-        write(`routes/${name}.json`, `{\n"cards": {\n${rows.join(',\n')}\n},\n"steps": [\n${[...steps.keys()].join(',\n')}\n],\n"says": ${lines([...says.keys()])},\n"besides": ${JSON.stringify([...besides.keys()])},\n"lacks": [${[...lacks.keys()].join(',')}]\n}\n`);
+        const late = list.map(c => [c.id, lateOf(c)]).filter(([, rows]) => rows).map(([id, rows]) => `"${id}": ${JSON.stringify(rows)}`);
+        write(`routes/${name}.json`, `{\n"cards": {\n${rows.join(',\n')}\n},\n"steps": [\n${[...steps.keys()].join(',\n')}\n],\n"says": ${lines([...says.keys()])},\n"besides": ${JSON.stringify([...besides.keys()])},\n"lacks": [${[...lacks.keys()].join(',')}]${late.length ? `,\n"later": {\n${late.join(',\n')}\n}` : ''}\n}\n`);
     };
     routeFiles.forEach((list, n) => writeRoutes(n, list, c => toCard.get(c), c => fromCard.get(c)));
     // What the Extra Deck monsters find, all together: the page puts it after every route that makes one
     const found = c => (fromCard.get(c) || []).filter(r => r.steps.length === 1 && after[r.need] >= 0 && !inExtra(r.cards[1]));
-    writeRoutes('extra', travellers.filter(c => inExtra(c) && found(c).length), () => [], found);
+    writeRoutes('extra', travellers.filter(c => inExtra(c) && found(c).length), () => [], found, false);
 
     // Per card, for the All cards page
     const files = Array.from({ length: CARD_FILES }, () => []);
@@ -493,6 +554,7 @@ function main() {
         outOf(c).forEach(l => push(searches, `${l.kind}|${l.say}`, l));
         const finds = [...searches.values()].map(ls => {
             const found = ls.map(l => l.to).sort(played), note = noteOn(ls[0].say, found);
+            if (ls[0].open) return [KINDS.indexOf(ls[0].kind), ls[0].say[0].toUpperCase() + ls[0].say.slice(1), ls[0].of, found.slice(0, LISTED).map(t => t.id), 'These get another card out of the Deck, and have an effect in the GY.'];
             return [KINDS.indexOf(ls[0].kind), ls[0].say[0].toUpperCase() + ls[0].say.slice(1), ls.length, found.slice(0, LISTED).map(t => t.id), ...(note ? [note] : [])];
         });
         const by = new Map();
@@ -512,6 +574,8 @@ function main() {
 
     console.log(`${total} links from ${out.size} cards; ${stars.length} archetypes, ${arcs.length} links between them, ${stars.length - new Set(arcs.flatMap(e => [e.a, e.b])).size} without any.`);
     console.log(`${routes.length} routes that work in one turn, to ${new Set(routes.map(r => r.cards.at(-1))).size} cards.`);
+    const reasons = REASONS.map((name, i) => `${name} ${[...later.values()].reduce((sum, finds) => sum + [...finds.values()].filter(why => why.reason === i).length, 0)}`);
+    console.log(`${later.size} cards find others later in the game or in a way that the test didn't find: ${reasons.join(', ')}.`);
     console.log(changed.length ? `${CHECK_ONLY ? 'Would change' : 'Changed'}: ${changed.length > 12 ? `${changed.length} files` : changed.join(', ')}` : 'Nothing changed.');
 }
 

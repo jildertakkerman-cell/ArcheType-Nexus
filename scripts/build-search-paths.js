@@ -14,8 +14,8 @@
 //   3  two bridges: over two
 //   4  three bridges: over three, the last of them an Extra Deck monster
 //   5  needs setup: a route that one card can't start alone
-// A line's step is that of its best route: one that needs nothing else, then the shortest, then the most played. Routes that
-// end in the GY or banishment add no lines.
+// A line's step is that of its best route: one that needs nothing else, or else as little as possible, then the shortest, then
+// the most played. Routes that end in the GY or banishment add no lines.
 //
 // A card in between can be an Extra Deck monster that the cards before it make: "Ryko, Lightsworn Hunter makes
 // Yummy★Snatchy, which gets Yummyusment☆Mignon". Only when it's of one of the two archetypes: there are monsters that any
@@ -30,7 +30,8 @@
 //
 // And paths/archetypes/<slug>.json, for when that archetype is opened:
 //   cards    [passcode, name, kind], the ones below by their place in here
-//   needs    what a route needs besides its first card, with "{0}" for its first card; the first one is '': nothing
+//   needs    what a route needs besides its first card, with "{0}" for its first card; the first one is '': nothing. "A way to
+//            send it to the GY" names a card of the first one's archetype that does so, when there is one
 //   out, in  the paths from it to other archetypes, and those from others to it. A path is [other star, step, the cards in
 //            between, its own cards, route, more], first those of the first step, and then those to the archetypes with the
 //            most lines.
@@ -43,6 +44,7 @@
 const fs = require('fs');
 const path = require('path');
 const { readCards, readJson, eachRoute, readVerdict, readLacks, needsAfter, push, DATA_DIR } = require('./lib/search-data');
+const { weightOf, senderFinder, shiftSay, suchAs } = require('./lib/search-needs');
 
 const CHECK_ONLY = process.argv.includes('--check');
 const LINKS_DIR = path.join(DATA_DIR, 'search-links'), OUT_DIR = path.join(LINKS_DIR, 'paths');
@@ -77,7 +79,7 @@ function findLines(map, cards, { routes, needs, lacks }) {
         if (!from.length || !to.length || from.length > MOST_HOMES || to.length > MOST_HOMES) return;
         const between = way.slice(1, -1), length = way.length - 1, away = AWAY.includes(landed.at(-1));
         const played = 2 * between.reduce((sum, c) => sum + c.tops, 0) / Math.max(1, between.length) + first.tops + last.tops;
-        const route = { need, landed, besides, materials, way, length, rank: [need ? 1 : 0, length, besides.length ? 1 : 0, -played] };
+        const route = { need, landed, besides, materials, way, length, rank: [weightOf(needs[need]), length, besides.length ? 1 : 0, -played] };
         for (const a of from) {
             for (const b of to) {
                 const key = `${a} ${b}`;
@@ -110,14 +112,20 @@ function findLines(map, cards, { routes, needs, lacks }) {
     });
     // Over an Extra Deck monster the two halves were played, and what it doesn't get after some of them; the page's join()
     // in assets/js/search-map-routes.js puts them together in the same way
-    const after = needsAfter(needs), lacking = readLacks(lacks);
+    const after = needsAfter(needs), lacking = readLacks(lacks), placeOf = new Map(needs.map((say, i) => [say, i]));
+    /** What's left of a need for the monster, which is the card in that place of the longer route: "{0}" was its own. */
+    const needAt = (need, at) => {
+        const say = shiftSay(needs[need], at);
+        if (!placeOf.has(say)) placeOf.set(say, needs.push(say) - 1);
+        return placeOf.get(say);
+    };
     makes.forEach(({ ids, way, need, landed, besides }) => {
         const monster = way.at(-1), its = homesOf(monster), lack = lacking.get(ids.join(' ')) || [], before = helped.get(ids.slice(0, -1).join(' ')) || [];
         const materials = monster.kind === FUSION && landed.at(-1) === 'f' ? besides.filter(c => !before.includes(c)) : []; // from the Deck
         (finds.get(monster) || []).forEach(next => {
             const goal = next.way[1], left = after[next.need];
             if (left < 0 || (left && need) || way.includes(goal) || lack.includes(goal.id)) return;
-            add({ way: [...way, goal], need: left || need, landed: landed + next.landed, besides: [...new Set([...besides, ...next.besides])], materials }, (a, b) => its.includes(a) || its.includes(b));
+            add({ way: [...way, goal], need: left ? needAt(left, way.length - 1) : need, landed: landed + next.landed, besides: [...new Set([...besides, ...next.besides])], materials }, (a, b) => its.includes(a) || its.includes(b));
         });
     });
     if (total < 20000) throw new Error(`only ${total} routes: scripts/data/search-routes.json is incomplete`);
@@ -147,8 +155,9 @@ function pathsOf(star, side, lines, file, map, byId, degree) {
     const strict = new Map(file.near.filter(([, finds]) => finds === (side ? 0 : 1)).map(([name, , rows]) => [name, rows]));
     const all = lines.map(l => ({ l, other: side ? l.a : l.b, step: l.step })).map(p => {
         let routes = p.l.all.get(p.step === SETUP ? 'setup' : p.step || 1) || [];
-        const least = Math.min(...routes.map(r => r.length)); // a longer one that needs setup has no business here
-        routes = routes.filter(r => r.length === least).sort((x, y) => x.rank.map((v, i) => v - y.rank[i]).find(Boolean) || 0);
+        // One that needs more than another has no business here, nor a longer one
+        [r => r.rank[0], r => r.length].forEach(of => { const least = Math.min(...routes.map(of)); routes = routes.filter(r => of(r) === least); });
+        routes = routes.sort((x, y) => x.rank.map((v, i) => v - y.rank[i]).find(Boolean) || 0);
         return { ...p, routes, via: [] };
     });
     // The cards in between: per step the fewest, and rather one that's there already. Over more than one: first the few that
@@ -196,12 +205,12 @@ function main() {
     const { cards } = readCards(), map = readJson(path.join(LINKS_DIR, 'map.json'));
     const played = readJson(path.join(__dirname, 'data', 'search-routes.json')), { needs } = played;
     if (needs[0] !== '') throw new Error('the first need in search-routes.json is not "nothing"');
-    const lines = findLines(map, cards, played);
+    const lines = findLines(map, cards, played), senderOf = senderFinder(played.senders, new Map(cards.map(c => [c.id, c])));
 
     /** The cards and needs of one file, which the rest of it calls by their places. */
     const lists = () => ({ cardAt: new Map(), needAt: new Map([['', 0]]) });
     const place = (list, value) => { if (!list.has(value)) list.set(value, list.size); return list.get(value); };
-    const row = ({ cardAt, needAt }, r) => (r.need < 0 ? [-1, '', 0] : [place(needAt, needs[r.need]), r.landed, besideSay(r) || 0]).concat(r.way.map(c => place(cardAt, c)));
+    const row = ({ cardAt, needAt }, r) => (r.need < 0 ? [-1, '', 0] : [place(needAt, suchAs(needs[r.need], senderOf(needs[r.need], r.way, r.landed))), r.landed, besideSay(r) || 0]).concat(r.way.map(c => place(cardAt, c)));
     const big = lists();
     const rows = lines.map(l => [l.a, l.b, l.step]);
     // The cards in between, of routes as short as the line's step: a line that's already there has no bridge

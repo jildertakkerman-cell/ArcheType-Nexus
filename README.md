@@ -65,7 +65,7 @@ Every archetype features an individual deep-dive page detailing:
 
 ### 🔎 All Cards
 - **All Cards** (`pages/All-Cards.html`): Every TCG and OCG card, searchable by name, card text or what it does (hand trap, starter, negate and 29 more), with its banlist status, Genesys points and the decks that play it. The homepage search, the archetype card browser and the card pop-ups on deck pages lead there.
-- **Search Map** (`pages/Search-Map.html`): A 3D star map of which cards find each other in the Deck. Every star is an archetype; open one to see its cards, joined by the searches between them, and play the chain a card can start. On small screens an opened archetype shows its best linked cards in rows, with the archetypes that find them above and those they find below. A time slider shows how the map grew, by month of TCG release, with iconic formats from GOAT to TOSS marked; an archetype opened at an earlier month only shows the cards released by then. Six steps under the map decide which lines it has: strict searchers, broad searchers, routes over one, two or three cards in between, and routes that need more than one card. An opened archetype has the same steps, with the archetypes it reaches and those that reach it at the sides and the cards in between on the map. The same links are listed on the All cards page.
+- **Search Map** (`pages/Search-Map.html`): A 3D star map of which cards find each other in the Deck. Every star is an archetype; open one to see its cards, joined by the searches between them, and play the chain a card can start. On small screens an opened archetype shows its best linked cards in rows, with the archetypes that find them above and those they find below. A time slider shows how the map grew, by month of TCG release, with iconic formats from GOAT to TOSS marked; an archetype opened at an earlier month only shows the cards released by then. Six steps under the map decide which lines it has: strict searchers, broad searchers, routes over one, two or three cards in between, and routes that need more than one card. An opened archetype has the same steps, with the archetypes it reaches and those that reach it at the sides and the cards in between on the map. "Find a route" shows how one card gets you to another on your first turn, and lists apart which cards only find it later, such as in the Battle Phase. The same links are listed on the All cards page.
 
 ### ⚖️ Banlist & Genesys Format Tracker
 - Real-time updates for official TCG and OCG Forbidden & Limited card lists.
@@ -144,8 +144,8 @@ ArcheType-Nexus/
 │   ├── update-genesys-points.js # Synchronizes banlist & Genesys points from API
 │   ├── build-all-cards.js       # Rebuilds the All cards page's data from Supabase
 │   ├── probe-search-links.mjs   # Checks those searches in the duel engine (weekly)
-│   ├── probe-search-routes.mjs  # Plays the Search map's routes from card to card in it (weekly)
-│   ├── build-search-links.js    # Reads the searches between cards from their texts
+│   ├── probe-search-routes.mjs  # Plays the Search map's routes from card to card in it, and what they need besides (weekly)
+│   ├── build-search-links.js    # Reads the searches between cards from their texts, and why some don't work on turn one
 │   ├── build-search-paths.js    # The map's lines in six steps & the paths of each archetype; run it after build-search-links.js
 │   ├── build-extra-packages.js  # Rebuilds Extra Deck packages based on weekly trends
 │   ├── check-decklists.js       # Validates test decks against active banlists
