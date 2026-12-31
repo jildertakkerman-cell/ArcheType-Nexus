@@ -2568,8 +2568,8 @@
     const needSay = way => (needOf(way) ? `needs ${esc(needOf(way))}` : 'on its own');
     const upper = text => text[0].toUpperCase() + text.slice(1);
     const routeAddress = (from, to, sift) => `#${ROUTE_SLUG}/${from || ANY}/${to || ANY}${sift && siftText(sift) ? `/${siftText(sift)}` : ''}`;
-    // What someone chose in the filters of a list, by the card it's about: "to 9674034" or "from 9674034", the latest at
-    // the end. Without the words they typed, which were for that one time.
+    // What someone chose in the filters of a list, by the card it's about: "to 9674034" or "from 9674034", or by the very
+    // wide search: "crystal-beast/any-field-spell". The latest at the end. Without the words they typed, which were for that one time.
     let kept = new Map();
     function keptSifts() {
         try { kept = new Map(JSON.parse(localStorage.getItem(KEPT)) || []); } catch (_) { /* until the page is left */ }
@@ -2578,7 +2578,7 @@
     /** The filter for the list of a card that's chosen; '' for none, and between two cards there's no list. */
     const keptFor = (from, to) => (!from === !to ? '' : keptSifts().get(to ? `to ${to}` : `from ${from}`) || '');
     function keepSift() {
-        const list = route.b >= 0 ? `to ${route.to}` : `from ${route.from}`, text = siftText({ ...route.sift, find: '' });
+        const list = !route ? listNow().key : route.b >= 0 ? `to ${route.to}` : `from ${route.from}`, text = siftText({ ...listNow().sift, find: '' });
         keptSifts().delete(list);
         if (text) kept.set(list, text);
         kept = new Map([...kept].slice(-KEPT_MOST));
@@ -2645,9 +2645,7 @@
             return;
         }
         side.setAttribute('aria-busy', 'true');
-        routesAsked = routesAsked || getJson('routes.json').then(data => { routes = readRoutes(data, map.stars.map(s => s.name)); });
-        routesAsked.catch(() => { routesAsked = null; });
-        routesAsked.then(load).then(() => { if (isWanted()) show(); }, () => {
+        loadRoutes().then(load).then(() => { if (isWanted()) show(); }, () => {
             if (!isWanted()) return;
             route = next;
             route.failed = true;
@@ -2656,6 +2654,13 @@
             waysBox.hidden = true;
             renderSide();
         });
+    }
+
+    /** The cards of all routes, which the list of a very wide search needs too. */
+    function loadRoutes() {
+        routesAsked = routesAsked || getJson('routes.json').then(data => { routes = readRoutes(data, map.stars.map(s => s.name)); });
+        routesAsked.catch(() => { routesAsked = null; });
+        return routesAsked;
     }
 
     const codeOf = i => (i < 0 ? 0 : routes.cards[i].id);
@@ -2667,6 +2672,12 @@
         return (free.length ? free : spots).reduce((a, b) => (Math.hypot(...b) < Math.hypot(...a) ? b : a));
     }
 
+    /** What the filters of a new list have to choose from; a choice that isn't among those is dropped. */
+    function openList(list) {
+        list.choices = routes.sieve(list.reach, readSift('')).tally;
+        Object.keys(LISTS).forEach(key => { list.sift[key] = list.sift[key].filter(choice => list.choices[key].has(choice)); });
+        if (stacked.matches) panel.open = false; // there it takes the map's place, so every list starts without it
+    }
     const wayKey = ({ cards, land, need }) => `${cards.join(' ')} ${land} ${need}`;
     /** Looks the chosen cards up, puts them on the map and lists them. sifted: only the list's filter has changed. */
     function layRoute(sifted) {
@@ -2684,9 +2695,7 @@
         if (!sifted) {
             route.reach = a >= 0 && b >= 0 ? [] : b >= 0 ? routes.to(b) : a >= 0 ? routes.from(a) : [];
             route.later = (a >= 0) === (b >= 0) ? [] : routes.later(a, b, route.reach);
-            route.choices = routes.sieve(route.reach, readSift('')).tally;
-            Object.keys(LISTS).forEach(key => { route.sift[key] = route.sift[key].filter(choice => route.choices[key].has(choice)); });
-            if (stacked.matches) panel.open = false; // there it takes the map's place, so every list starts without it
+            openList(route);
         }
         Object.assign(route, routes.sieve(route.reach, route.sift));
         history.replaceState(history.state, '', routeAddress(route.from, route.to, route.reach.length ? route.sift : null));
@@ -3030,29 +3039,34 @@
     }
     // Everything that leads to the card, or that it leads to. A long list has filters: a field for names, and a panel with
     // the rest. The map shows what they leave. On a phone the panel stands where the map was until it's closed.
+    // The cards that a very wide search finds are such a list too, in an opened archetype: see search-map-inside.js.
+
+    /** The list that's there now: { sift, reach, levels, total, tally, choices, unfolded, every, sought }, as in showRoute(). */
+    const listNow = () => route || inside.list();
 
     // open: whether someone opened or closed it, or null; row: which of its rows is open
     const panel = { open: null, row: '' };
     try { panel.open = { open: true, shut: false }[localStorage.getItem('sm-filters')] ?? null; } catch (_) { /* it opens by itself */ }
-    const panelOpen = () => (panel.open === null ? !stacked.matches && route.reach.length > PANEL_FROM : panel.open);
+    const panelOpen = () => (panel.open === null ? !stacked.matches && listNow().reach.length > PANEL_FROM : panel.open);
     const lineIcon = path => `<svg class="cb-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${path}</svg>`;
     const CHEVRON = lineIcon('<path d="m6 9 6 6 6-6"></path>'), FIND_ICON = lineIcon('<circle cx="11" cy="11" r="7"></circle><path d="m20 20-3.8-3.8"></path>');
 
     function levelsHtml() {
         const first = route.b < 0 && route.reach.map(({ ways }) => ways[0]).find(way => way.rest !== undefined); // it starts in the Extra Deck
-        return `<div class="sm-way"><h2 id="sm-total" tabindex="-1" aria-live="polite">${totalSay()}</h2>
-                <button type="button" class="sm-filter-clear" data-sift-clear${isOpen(route.sift) ? ' hidden' : ''}>Clear filters</button></div>
+        return `${totalHtml()}
             ${first ? `<p>Once you have ${esc(first.need.replace(/, and .*/, ''))}.</p>` : ''}
             ${route.reach.length > SIFT_FROM || !isOpen(route.sift) ? siftHtml() : '<p>In 3 steps or fewer, or 4 over an Extra Deck monster. Pick one to see the route.</p>'}
             <div id="sm-found">${foundHtml()}</div>`;
     }
+    const totalHtml = () => `<div class="sm-way"><h2 id="sm-total" tabindex="-1" aria-live="polite">${totalSay()}</h2>
+                <button type="button" class="sm-filter-clear" data-sift-clear${isOpen(listNow().sift) ? ' hidden' : ''}>Clear filters</button></div>`;
     function totalSay() {
-        const { reach, total, sift, b } = route, all = count(reach.length, 'card');
-        return !isOpen(sift) ? `${total.toLocaleString('en-US')} of ${all}` : b >= 0 ? `${all} ${reach.length === 1 ? 'gets' : 'get'} you there` : `It gets you to ${all}`;
+        const { reach, total, sift, b } = listNow(), all = count(reach.length, 'card');
+        return !isOpen(sift) ? `${total.toLocaleString('en-US')} of ${all}` : !route ? all : b >= 0 ? `${all} ${reach.length === 1 ? 'gets' : 'get'} you there` : `It gets you to ${all}`;
     }
 
     /** What a choice is called on its own. */
-    const levelWord = () => (route.sift.kinds[0] === 'monsters' || !route.choices.kinds.has('extra') ? 'Level' : 'Level, Rank or Link');
+    const levelWord = () => (listNow().sift.kinds[0] === 'monsters' || !listNow().choices.kinds.has('extra') ? 'Level' : 'Level, Rank or Link');
     const choiceSay = (key, value) => (key === 'levels' ? `${levelWord()} ${value}` : key === 'archetypes' ? routes.archetypes.get(value) : key === 'roles' ? routes.roles.flatMap(([, list]) => list).find(([slug]) => slug === value)[1] : key === 'through' ? nameAt(routes.byId.get(value))
         : key === 'ends' || key === 'kinds' ? (key === 'ends' ? ENDS : SORTS).find(([other]) => other === value)[1] : value);
 
@@ -3061,7 +3075,7 @@
             <div class="sm-filter-top">
                 <label class="sm-filter-find">${FIND_ICON}
                     <span class="cb-visually-hidden">Search these cards by name or archetype</span>
-                    <input id="sm-filter-words" type="search" value="${esc(route.sift.find)}" placeholder="Name or archetype" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
+                    <input id="sm-filter-words" type="search" value="${esc(listNow().sift.find)}" placeholder="Name or archetype" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
                 <button type="button" class="sm-filter-toggle" id="sm-filter-toggle" aria-controls="sm-panel" data-panel>${lineIcon('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"></path><circle cx="15" cy="7" r="2"></circle><circle cx="9" cy="17" r="2"></circle>')}Filters<span></span></button>
             </div>
             <div id="sm-panel"></div></div>`;
@@ -3070,7 +3084,7 @@
     function renderPanel() {
         const box = $('sm-panel'), toggle = $('sm-filter-toggle');
         if (!box) return;
-        const { sift } = route, chosen = Object.keys(LISTS).flatMap(key => sift[key].map(value => [key, value])), n = chosen.length + (sift.alone ? 1 : 0);
+        const { sift } = listNow(), chosen = Object.keys(LISTS).flatMap(key => sift[key].map(value => [key, value])), n = chosen.length + (sift.alone ? 1 : 0);
         const focus = box.contains(document.activeElement) ? { ...document.activeElement.dataset } : null, down = box.querySelector('.is-long')?.scrollTop;
         box.className = panelOpen() ? 'sm-panel' : 'sm-choices';
         box.hidden = !panelOpen() && !n;
@@ -3089,7 +3103,7 @@
 
     /** A choice in the panel: how many cards it would leave, and its button's attributes. */
     function stateOf(key, value) {
-        const on = route.sift[key].includes(value), n = route.tally[key].get(value) || 0;
+        const { sift, tally } = listNow(), on = sift[key].includes(value), n = tally[key].get(value) || 0;
         return { n, on, attrs: `data-sift="${key}" data-value="${esc(value)}" aria-pressed="${on}"${n || on ? '' : ' disabled'}` };
     }
     /** In a list of them; full: its whole name, when a heading says the rest. */
@@ -3101,7 +3115,7 @@
 
     /** The archetypes in the list: what fits the typed words, all of them A-Z, or the chosen ones and those with the most cards. */
     function archetypesHtml() {
-        const { sift, tally, sought } = route, chosen = sift.archetypes, all = [...routes.archetypes.keys()].filter(slug => tally.archetypes.get(slug) || chosen.includes(slug));
+        const { sift, tally, sought, every } = listNow(), chosen = sift.archetypes, all = [...routes.archetypes.keys()].filter(slug => tally.archetypes.get(slug) || chosen.includes(slug));
         const html = slugs => slugs.map(slug => choice('archetypes', slug, routes.archetypes.get(slug))).join('');
         const most = list => list.sort((a, b) => (tally.archetypes.get(b) || 0) - (tally.archetypes.get(a) || 0)); // A-Z when they have as many
         if (plain(sought)) {
@@ -3110,13 +3124,13 @@
             const found = bestNames(most(all).map(slug => ({ slug, keys: keysOf(routes.archetypes.get(slug)) })), ranker(sought), FOUND_MOST);
             return html(found.filter(({ fit }) => fit < 4 || found[0].fit === 4).map(({ item }) => item.slug)) || '<p>None of these cards are in an archetype with that name.</p>';
         }
-        if (route.every.has('archetypes')) return `<div class="sm-tags is-long">${html(all)}</div>`;
+        if (every.has('archetypes')) return `<div class="sm-tags is-long">${html(all)}</div>`;
         const rest = most(all.filter(slug => !chosen.includes(slug))), folded = rest.length > CHOICES_FIRST + 1 ? rest.length - CHOICES_FIRST : 0;
         return html([...chosen, ...(folded ? rest.slice(0, CHOICES_FIRST) : rest)]) + (folded ? moreChoice('archetypes', folded) : '');
     }
 
     function panelHtml() {
-        const { sift, tally, choices, reach } = route, sort = sift.kinds[0] || '', needy = reach.length - choices.alone;
+        const { sift, tally, choices, reach, every, sought, total } = listNow(), sort = sift.kinds[0] || '', needy = reach.length - choices.alone;
         /** A small button that only has a sign on it; its name and number are in the tip. */
         const sign = (key, value, say, inside, style = '') => {
             const { n, attrs } = stateOf(key, value);
@@ -3136,12 +3150,12 @@
             return `<div class="sm-tags${key === 'through' ? ' is-wide' : ''}" role="group" aria-label="${label}">${list.map(([value, say]) => choice(key, value, say)).join('') || '<p>Nothing to choose from here.</p>'}${more}</div>`;
         });
         const archetypes = () => `${choices.archetypes.size <= FIND_FROM ? '' : `<label class="sm-filter-find">${FIND_ICON}<span class="cb-visually-hidden">Find an archetype</span>
-                <input id="sm-archetype-words" type="search" data-find="archetypes" value="${esc(route.sought)}" placeholder="Find an archetype" autocomplete="off" spellcheck="false" enterkeyhint="done"></label>`}
+                <input id="sm-archetype-words" type="search" data-find="archetypes" value="${esc(sought)}" placeholder="Find an archetype" autocomplete="off" spellcheck="false" enterkeyhint="done"></label>`}
                 <div class="sm-tags" id="sm-archetypes" role="group" aria-label="Archetype">${archetypesHtml()}</div>`;
         /** What the cards do, in groups: the first ones, those with something chosen, and the others when they're asked for. */
         const roles = () => {
             const groups = routes.roles.map(([group, list]) => [group, list.filter(([slug]) => tally.roles.get(slug) || sift.roles.includes(slug))]).filter(([, list]) => list.length);
-            const shown = groups.filter(([, list], i) => i < GROUPS_FIRST || route.every.has('roles') || list.some(([slug]) => sift.roles.includes(slug)));
+            const shown = groups.filter(([, list], i) => i < GROUPS_FIRST || every.has('roles') || list.some(([slug]) => sift.roles.includes(slug)));
             const folded = groups.filter(group => !shown.includes(group)).reduce((sum, [, list]) => sum + list.length, 0);
             return `<div class="sm-tag-groups">${shown.map(([group, list]) => `<div class="sm-tags" role="group" aria-label="${group}"><h4 aria-hidden="true">${group}</h4>${list.map(([slug, name, short]) => choice('roles', slug, short, name)).join('')}</div>`).join('') || '<p>Nothing to choose from here.</p>'}
                 ${folded ? moreChoice('roles', folded) : ''}</div>`;
@@ -3149,7 +3163,7 @@
         const kinds = [['', 'All'], ...SORTS.filter(([value]) => choices.kinds.has(value))];
         const props = PROPS.filter(value => tally.props.get(value) || sift.props.includes(value));
         const through = [...tally.through].filter(([id]) => !sift.through.includes(id)).sort((a, b) => b[1] - a[1] || routes.byId.get(a[0]) - routes.byId.get(b[0])).map(([id]) => id);
-        const folded = route.every.has('through') || through.length <= CHOICES_FIRST + 1 ? 0 : through.length - CHOICES_FIRST;
+        const folded = every.has('through') || through.length <= CHOICES_FIRST + 1 ? 0 : through.length - CHOICES_FIRST;
         const names = list => list.map(value => [value, value]);
         return `${kinds.length < 3 ? '' : `<div class="sm-segments" role="group" aria-label="Kind of card">${kinds.map(([value, say]) => `<button type="button" data-kind-of="${value}" aria-pressed="${sort === value}"${!value || tally.kinds.get(value) || sort === value ? '' : ' disabled'}>${say}</button>`).join('')}</div>`}
             ${sort === 'spells' || sort === 'traps' ? part(sort === 'spells' ? 'Kind of Spell' : 'Kind of Trap', 'sm-tags', props.map(value => choice('props', value)).join('')) : !choices.kinds.has('monsters') && !choices.kinds.has('extra') ? '' : `
@@ -3163,7 +3177,7 @@
             ${row('through', 'Goes through', [...sift.through, ...(folded ? through.slice(0, CHOICES_FIRST) : through)].map(id => [id, nameAt(routes.byId.get(id))]), folded ? moreChoice('through', folded) : '')}
             ${sift.alone || (choices.alone && needy > reach.length * FEW_NEED) ? `<div class="sm-panel-row"><button type="button" role="switch" data-sift="alone" data-value="1" aria-checked="${sift.alone}"><b>Works on its own</b><span>${tally.alone.toLocaleString('en-US')}</span><i aria-hidden="true"></i></button></div>` : ''}
             </div>
-            <button type="button" class="sm-panel-done" data-panel>Show ${count(route.total, 'card')}</button>`;
+            <button type="button" class="sm-panel-done" data-panel>Show ${count(total, 'card')}</button>`;
     }
 
     function foundHtml() {
@@ -3183,28 +3197,35 @@
     /** The list again, after a filter changed: the filters themselves stay, with what's typed and where they're scrolled to. */
     function renderFound() {
         $('sm-total').textContent = totalSay();
-        side.querySelector('[data-sift-clear]').hidden = isOpen(route.sift);
-        $('sm-found').innerHTML = foundHtml();
+        side.querySelector('[data-sift-clear]').hidden = isOpen(listNow().sift);
+        $('sm-found').innerHTML = route ? foundHtml() : inside.foundHtml();
         renderPanel();
         findThumbs();
         settle(); // on a small map the cards have rows
     }
     function siftBy(change) {
-        Object.assign(route.sift, change);
-        route.unfolded = new Set();
-        layRoute(true);
+        const list = listNow();
+        Object.assign(list.sift, change);
+        list.unfolded = new Set();
+        if (route) layRoute(true);
+        else {
+            inside.sieve();
+            remember();
+            renderFound();
+            renderGates(); // the names at the sides are those of the cards that are left
+        }
         keepSift();
     }
     let typing = 0;
     side.addEventListener('input', ({ target }) => {
         if (target.id === 'sm-archetype-words') {
-            route.sought = target.value;
+            listNow().sought = target.value;
             $('sm-archetypes').innerHTML = archetypesHtml();
         }
         if (target.id !== 'sm-filter-words') return;
-        const mine = route;
+        const mine = listNow();
         clearTimeout(typing);
-        typing = setTimeout(() => { if (route === mine && target.isConnected) siftBy({ find: target.value.trim() }); }, TYPING_MS);
+        typing = setTimeout(() => { if (listNow() === mine && target.isConnected) siftBy({ find: target.value.trim() }); }, TYPING_MS);
     });
     // On a phone the map makes room for the keyboard; it's back a moment after the field is left, when what was tapped
     // has had its click
@@ -3243,40 +3264,40 @@
     }
     /** The buttons of the filters and the list. */
     function siftClick(button) {
-        const { sift: key, value, kindOf, row, panel: ofPanel, siftMore, siftClear, unfold, laterGo } = button.dataset;
+        const { sift: key, value, kindOf, row, panel: ofPanel, siftMore, siftClear, unfold, laterGo } = button.dataset, list = listNow();
         if (ofPanel !== undefined) togglePanel();
         else if (row !== undefined) {
             panel.row = panel.row === row ? '' : row;
-            route.sought = '';
+            list.sought = '';
             renderPanel();
         } else if (kindOf !== undefined) {
             const none = keys => Object.fromEntries(keys.map(other => [other, []])), monsters = !['spells', 'traps'].includes(kindOf);
             siftBy({ kinds: kindOf ? [kindOf] : [], ...none(['props']), ...(monsters ? {} : none(OF_MONSTERS)) }); // choices that don't go with it
-        } else if (key === 'alone') siftBy({ alone: !route.sift.alone });
+        } else if (key === 'alone') siftBy({ alone: !list.sift.alone });
         else if (key !== undefined) {
-            const choice = key === 'through' || key === 'levels' ? Number(value) : value, on = route.sift[key];
+            const choice = key === 'through' || key === 'levels' ? Number(value) : value, on = list.sift[key];
             siftBy({ [key]: on.includes(choice) ? on.filter(x => x !== choice) : [...on, choice] });
         } else if (siftMore !== undefined) {
             const n = siftMore === 'archetypes' ? 0 : button.parentElement.querySelectorAll('.sm-tag').length; // the archetypes start over, A-Z
-            route.every.add(siftMore);
+            list.every.add(siftMore);
             renderPanel();
             $('sm-panel').querySelectorAll(`[data-sift="${siftMore}"]`)[n].focus({ preventScroll: true });
         } else if (siftClear !== undefined) {
-            $('sm-filter-words').value = route.sought = '';
+            $('sm-filter-words').value = list.sought = '';
             siftBy(readSift(''));
             $('sm-total').focus({ preventScroll: true });
         } else if (unfold !== undefined) {
             const lists = () => [...$('sm-found').querySelectorAll('.sm-others')], n = button.previousElementSibling.children.length, at = lists().indexOf(button.previousElementSibling);
-            route.unfolded.add(Number(unfold) || unfold);
-            $('sm-found').innerHTML = route.reach.length ? foundHtml() : laterHtml(laterGroups());
+            list.unfolded.add(Number(unfold) || unfold);
+            $('sm-found').innerHTML = !route ? inside.foundHtml() : list.reach.length ? foundHtml() : laterHtml(laterGroups());
             findThumbs();
             lists()[at].children[n].firstElementChild.focus({ preventScroll: true });
         } else if (laterGo !== undefined) {
-            const list = $('sm-found').querySelector('[data-later]');
-            list.open = true;
-            if (stacked.matches) underMap(list);
-            else list.scrollIntoView({ block: 'start' });
-            list.firstElementChild.focus({ preventScroll: true });
+            const late = $('sm-found').querySelector('[data-later]');
+            late.open = true;
+            if (stacked.matches) underMap(late);
+            else late.scrollIntoView({ block: 'start' });
+            late.firstElementChild.focus({ preventScroll: true });
         } else return false;
         return true;
     }
@@ -3284,7 +3305,7 @@
     /** The buttons that have to do with routes; also those on a card's own page. */
     function routeClick(button) {
         const { routeOpen, routeTo, routeFrom, routeAgain, routeBack, clear, take, far, example } = button.dataset;
-        if (route && siftClick(button)) return true;
+        if (listNow() && siftClick(button)) return true;
         if (routeOpen !== undefined) goToRoute(0, 0, { example: true });
         else if (routeBack !== undefined) history.back();
         else if (routeTo !== undefined) goToRoute(0, Number(routeTo));
@@ -3454,7 +3475,8 @@
         document.title = `${open < 0 ? 'Search Map: Which Yu-Gi-Oh! Cards Find Each Other' : `${route ? routeTitle() : seek ? `What finds ${map.stars[open].name}` : picked < 0 || !world ? map.stars[open].name : world.nodes[picked].card.name} | Search map`} | Archetype Nexus`;
         if (chain) chain.told = -1;
         if (!seek) seekBox.hidden = true;
-        if (route && route.tally) renderPanel();
+        if (listNow() && listNow().tally) renderPanel();
+        else if (!route && stage.parentElement.classList.contains('is-choosing')) makeRoom(); // a list with its filters open is gone
         findThumbs();
         if ($('sm-seekers') && !summary()) fillSummary();
         if ($('sm-text')) fillText(inside.card() || world.nodes[picked].card);
@@ -4139,6 +4161,7 @@
         }
         if (e.key !== 'Escape' || !map || e.target.id === 'sm-find') return;
         if (seek) leaveBrowse();
+        else if (inside.back()) return;
         else if (anyPicked()) unpick();
         else if (open >= 0) goToMap();
         else if (paths.back()) return;
@@ -4246,6 +4269,9 @@
         wrote() { written = true; },
         tip: (html, at) => showTip(-1, at, html),
         scrolled: listAt, scrollTo: scrollList,
+        // For the cards that a very wide search finds: the same filters as over the list of a route
+        routes: () => routes, loadRoutes, readSift, siftText, openList, thumbHtml, listHead: () => totalHtml() + siftHtml(),
+        keptSift: key => keptSifts().get(key) || '',
         drop() {
             picked = nearOpen = -1;
             chain = null;
