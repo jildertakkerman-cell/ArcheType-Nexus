@@ -21,6 +21,10 @@
  * On the other side there's an entry for the archetypes that reach this one with such a search, "Find any Field Spell". It
  * opens the cards that do so, each with its archetypes.
  *
+ * The paths that go over Polymerization, or over Fusion Deployment, are one entry in the same way: "Via Polymerization". Every
+ * one of them goes on with another card, a Fusion Monster of the archetype that it leads to. This entry opens the list of
+ * those archetypes from A to Z, each with that card, or with the card that gets Polymerization on the other side.
+ *
  * The data comes from scripts/build-search-paths.js, which describes it: assets/data/search-links/paths/archetypes/<slug>.json,
  * loaded with the archetype, and paths/wide/<slug>.json with what the very wide searches find, for when one is opened. The
  * names of those cards are in routes.json, that of "Find a route". At an earlier moment of the time slider, while browsing what finds its cards and on a route
@@ -31,7 +35,7 @@
  * Addresses: #blue-eyes/one-bridge is a step, and #blue-eyes the one the big map opens on. #blue-eyes/one-bridge/reached-by
  * has the other side on show, and what's picked comes last: a passcode, or the name of the other archetype. For a very wide
  * search that's #crystal-beast/needs-setup/any-field-spell, then its filter as in the address of a route, and then the passcode
- * of the card that's chosen from its list.
+ * of the card that's chosen from its list. For Polymerization it's #lunalight/needs-setup/via-polymerization.
  */
 window.SearchMapInside = function (host) {
     'use strict';
@@ -42,6 +46,7 @@ window.SearchMapInside = function (host) {
     const TO = { h: 'to the hand', f: 'to the field', s: 'Set or placed on the field', g: 'to the GY', b: 'banished', e: 'to the Extra Deck', x: 'made from the Extra Deck' };
     const SAYS = ['The strict lines: cards that name what they search, or find 40 cards or fewer.', 'Adds cards with a wide choice.', 'Adds paths with one card in between.', 'Adds paths with two cards in between.', 'Adds paths with three cards in between.', 'Adds paths that one card can’t start alone.'];
     const OWN = 0;              // as in search-map.js: a card of the archetype itself
+    const FUSION = 3;           // the kind of a Fusion Monster
     const SETUP = 5;
     const ROW = 24, HEAD = 1.35; // the height of a name at the side, as in the CSS, and that of a step's name in such rows
     const SLIM = 860;           // on a map less wide than this only the side on show has names
@@ -64,7 +69,7 @@ window.SearchMapInside = function (host) {
     let finds = null;           // what the very wide searches find, once it's asked for
     let file = null, failed = false, asked = 0;
     let world = null;           // the cards on the map, once the paths are there too
-    let rows = [[], []];        // per side the paths: { side, star, step, via, mids, through, owns, route, more, wide, past }
+    let rows = [[], []];        // per side the paths: { side, star, step, via, mids, through, owns, route, more, wide, hub, past }
     let nodeOf = new Map();     // per passcode of its own cards the place on the map
     let foot = 0;               // the room the steps take at the bottom of the map
     let whole = new Set();      // the parts of the list that are unfolded all the way
@@ -88,12 +93,19 @@ window.SearchMapInside = function (host) {
     const fill = (need, name) => { let before = ''; return need.replace(/\{(\d)\}/g, (_, i) => { const again = i === before; before = i; return again ? 'it' : name(Number(i)); }); };
     const needOf = r => (r.route[0] > 0 ? fill(file.needs[r.route[0]], i => nameOf(r.route[3 + i])) : '');
 
+    // What an entry is of: what a very wide search looks for, or a card that its paths go over, by its place in file.cards
+    const isHub = of => typeof of === 'number';
+    const labelOf = of => (isHub(of) ? nameOf(of) : of);
+    const hubOf = wide => (file ? file.wide.find(of => isHub(of) && nameOf(of) === wide) : undefined);
+    const isVia = wide => hubOf(wide) !== undefined;
+
     /** The paths of the file, for the cards that are on the map. */
     function read() {
         world = host.world();
         nodeOf = new Map(world.nodes.filter(n => n.part === OWN).map(n => [n.card.id, n.id]));
         rows = [file.out, file.in].map((list, on) => list.map(([star, step, via, owns, route, more, wide, at]) => ({
-            side: on, star, step, via, route, more, wide: wide === undefined ? '' : file.wide[wide], // "Field Spell"
+            side: on, star, step, via, route, more, wide: wide === undefined ? '' : labelOf(file.wide[wide]), // "Field Spell", or "Polymerization"
+            hub: wide !== undefined && isHub(file.wide[wide]) ? route.indexOf(file.wide[wide], 3) - 3 : -1, // the place of Polymerization in the route
             past: at || 0, // for one that goes on from a card which that search finds, the place of that card in the route
             mids: via.filter(c => !isOwn(c)),
             through: via.filter(isOwn).map(c => nodeOf.get(card(c)[0])), // the ones in between that are its own
@@ -114,20 +126,23 @@ window.SearchMapInside = function (host) {
         return added[0] + added[1] ? (added[1] > added[0] ? 1 : 0) : all[1] > all[0] ? 1 : 0;
     }
 
-    /** Some paths in two parts: { names: the ones to name, any: [{ wide, rows }] for the very wide searches, the widest first }. */
+    /** Some paths in two parts: { names: the ones to name, any: [{ wide, rows }] for the very wide searches and Polymerization, the widest first }. */
     function condense(list) {
         const per = new Map();
         list.forEach(r => { if (r.wide) per.set(r.wide, [...(per.get(r.wide) || []), r]); });
-        // Those that go on from a found card are named when that card is what's picked
-        per.forEach((its, wide) => { if (its.every(r => r.past) || (its.length <= FEW && its.length < upTo(its[0].side).filter(r => r.step === its[0].step && r.wide === wide).length)) per.delete(wide); });
+        // Those that go on from a found card are named when that card is what's picked, and those over Polymerization when that is
+        const isPicked = c => c !== undefined && (sel ? sel.type === 'card' && sel.id === c : isOwn(c) && nodeOf.get(card(c)[0]) === host.picked());
+        per.forEach((its, wide) => { if (its.every(r => r.past) || isPicked(hubOf(wide)) || (its.length <= FEW && its.length < upTo(its[0].side).filter(r => r.step === its[0].step && r.wide === wide).length)) per.delete(wide); });
         return { names: list.filter(r => !per.has(r.wide)), any: [...per].map(([wide, its]) => ({ wide, rows: its })).sort((a, b) => b.rows.length - a.rows.length) };
     }
     /** The same, but while the list of a very wide search is open its names stand there by themselves. */
     const split = list => (listing() && list.length && list[0].side === sel.side ? { names: list, any: [] } : condense(list));
-    const anyName = (wide, d) => `${d ? 'Find any' : 'Any'} ${wide}`;
+    const anyName = (wide, d) => `${isVia(wide) ? 'Via' : d ? 'Find any' : 'Any'} ${wide}`;
     const finderOf = r => (r.past ? r.route[2 + r.past] : r.route.at(-2)); // the card that gets one of the other archetype, or does the very wide search
     const foundOf = r => (r.past ? r.route[3 + r.past] : r.route.at(-1));
     const direct = list => list.filter(r => !r.past);
+    /** Of a path over Polymerization: the card after it, or on the other side the one that gets it. Without one it's the first card itself. */
+    const besideHub = r => r.route[3 + (r.side ? Math.max(0, r.hub - 1) : r.hub + 1)];
 
     /**
      * Who carries the paths of one step: a few cards of its own for the searchers, the cards in between for the rest. The very
@@ -189,7 +204,7 @@ window.SearchMapInside = function (host) {
     const PER_LIST = 15;        // cards listed before "Show all", as in the list of a route
     const FINDERS = 3;          // ways to such a search that stand over its list
     const listing = () => !!sel && sel.type === 'any';
-    const slugOf = wide => `any-${window.CardNameSearch.plain(wide).replace(/ /g, '-')}`;
+    const slugOf = wide => `${isVia(wide) ? 'via' : 'any'}-${window.CardNameSearch.plain(wide).replace(/ /g, '-')}`;
     /** The archetype to have among the names in any case: the picked one, or that of the card that's chosen from the list. */
     const aimed = () => (!sel ? -1 : sel.type === 'star' ? sel.id : listing() ? sel.star : -1);
 
@@ -200,7 +215,8 @@ window.SearchMapInside = function (host) {
      * its own very wide searches, which have an entry themselves: [[wide, paths], ...]; list, as
      * listNow() in search-map.js wants it, once it's loaded, and until then text, its filter as in the address; goal, the
      * passcode of the chosen card, or 0, and star, its archetype; turn goes up with every change. For the archetypes that
-     * reach this one with such a search there's no list.
+     * reach this one with such a search there's no list, nor for the paths over Polymerization: those are plain, and all that's
+     * there is in base.
      */
     function openAny(d, s, wide, text, goal = 0) {
         const base = rows[d].filter(r => r.step === s && r.wide === wide), key = `${host.map().stars[host.star()].slug}/${slugOf(wide)}`;
@@ -208,8 +224,8 @@ window.SearchMapInside = function (host) {
             way = d;
             chosen = true;
         }
-        const mine = sel = { type: 'any', id: `${s}:${wide}`, side: d, step: s, wide, base, names: base, rows: base, per: new Map(), onward: new Map(), others: new Map(), key, text: text === undefined ? host.keptSift(key) : text, goal, star: -1, list: null, failed: false, at: null, turn: 1 };
-        if (d) return; // the archetypes that reach this one by it are in base
+        const mine = sel = { type: 'any', id: `${s}:${wide}`, side: d, step: s, wide, base, names: base, rows: base, per: new Map(), onward: new Map(), others: new Map(), key, text: text === undefined ? host.keptSift(key) : text, goal, star: -1, list: null, plain: !!d || isVia(wide), failed: false, at: null, turn: 1 };
+        if (mine.plain) return;
         if (finds && host.routes()) {
             fillAny(mine);
             return;
@@ -237,7 +253,7 @@ window.SearchMapInside = function (host) {
         });
         mine.base.filter(r => r.past).forEach(r => { const id = card(foundOf(r))[0]; mine.onward.set(id, [...(mine.onward.get(id) || []), r]); });
         const finders = new Set(direct(mine.base).map(finderOf)), had = new Set(reach.map(x => cardAt(x.card).id));
-        rows[0].filter(r => r.step === mine.step && r.wide && r.wide !== mine.wide && !r.past).forEach(r => {
+        rows[0].filter(r => r.step === mine.step && r.wide && r.wide !== mine.wide && !r.past && r.hub < 0).forEach(r => {
             const between = r.route.slice(3, -1), id = between.map((c, i) => (i && finders.has(between[i - 1]) ? card(c)[0] : 0)).find(x => had.has(x));
             if (!id) return;
             const its = mine.others.get(id) || new Map();
@@ -323,7 +339,8 @@ window.SearchMapInside = function (host) {
     let folded = { key: '', of: null, rows: new Set() };
     /**
      * Whether a path only stands for an entry now: "Any Field Spell" has one line, from the card that finds them, whatever those
-     * lead on to, and "Find any Field Spell" has one to what it gets. When the names are there each path is drawn by itself.
+     * lead on to, and "Find any Field Spell" has one to what it gets. "Via Polymerization" has one that ends at that card, or on
+     * the other side goes on from it. When the names are there each path is drawn by itself.
      */
     function isFolded(r) {
         const key = stateKey();
@@ -336,7 +353,7 @@ window.SearchMapInside = function (host) {
         return folded.rows.has(r);
     }
     /** The cards in between that a path is drawn over, and those of them that aren't its own. */
-    const viaOf = r => (!isFolded(r) ? r.via : r.side ? [] : r.past ? r.via.slice(0, r.past - 1) : r.via);
+    const viaOf = r => (!isFolded(r) ? r.via : r.hub >= 0 ? r.via.slice(0, r.side ? r.route.length - 4 - r.hub : r.hub) : r.side ? [] : r.past ? r.via.slice(0, r.past - 1) : r.via);
     const midsOf = r => (isFolded(r) ? viaOf(r).filter(c => !isOwn(c)) : r.mids);
 
     // ---------- The names at the sides ----------
@@ -349,15 +366,20 @@ window.SearchMapInside = function (host) {
     function column(d, room) {
         const groups = STEPS.map((_, s) => ({ step: s, all: filterFor(upTo(d)).filter(r => r.step === s) })).filter(g => g.all.length)
             .map(g => ({ ...g, ...split(g.all) }));
-        // The very wide searches get a part of the room, those of the chosen step first; the others are among "7 more"
+        // The very wide searches get a part of the room, those of the chosen step first, and then the paths over Polymerization,
+        // which are fewer; the others are among "7 more"
         let left = Math.min(room * WIDE_PART, room - groups.reduce((sum, g) => sum + HEAD + (g.names.length ? 2 : 1), 0)); // a name and "7 more" are always there
-        [...groups].reverse().forEach(g => {
-            g.any = g.any.map(a => ({ ...a, high: linesOf(a) })).filter(({ high }, i) => {
+        groups.forEach(g => { g.any = g.any.map((a, i) => ({ ...a, i, high: linesOf(a) })); });
+        [false, true].forEach(via => [...groups].reverse().forEach(g => {
+            g.any = g.any.filter(({ wide, high, i }) => {
+                if (isVia(wide) !== via) return true;
                 const more = ROWS[high] - (i || g.names.length ? 0 : 1); // without names it's there instead of "7 more"
                 if (more > Math.max(0, left)) return false;
                 left -= more;
                 return true;
             });
+        }));
+        groups.forEach(g => {
             g.hidden = g.all.filter(r => !g.names.includes(r) && !g.any.some(a => a.rows.includes(r)));
         });
         groups.forEach(g => { // the ones a card leads to stand together, the busiest card first
@@ -404,8 +426,9 @@ window.SearchMapInside = function (host) {
     /** How many lines "Any Level 4 or lower Fiend monster 71" takes at the side. */
     function linesOf({ wide, rows: its }) {
         host.setFont(`600 14px ${FONT}`);
-        let n = 1, line = its[0].side ? 'Find' : 'Any';
-        `${its[0].side ? 'any ' : ''}${wide}\u00a0${number(its.length)}`.split(' ').forEach((word, i, words) => {
+        const [first, ...others] = `${anyName(wide, its[0].side)}\u00a0${number(its.length)}`.split(' ');
+        let n = 1, line = first;
+        others.forEach((word, i, words) => {
             const next = `${line} ${word}`, fits_ = host.widthOf(next) + (i === words.length - 1 ? BADGE : 0) <= sideWidth() - 32;
             if (!fits_) n++;
             line = fits_ ? next : word;
@@ -956,7 +979,7 @@ window.SearchMapInside = function (host) {
         if (!added[0].length && !added[1].length) return `${SAYS[step]} ${name} has none.`;
         const [top] = carriers(way, step).sort((a, b) => b.rows.length - a.rows.length), lead = !top || added[way].length < 2 ? '' : top.via.length ? nameOf(top.via[0]) : world.nodes[top.own].card.name;
         const n = lead ? added[way].filter(r => (top.via.length ? r.via.includes(top.via[0]) : r.owns.includes(top.own))).length : 0;
-        const over = top && top.wide ? `, ${top.rows.length === added[way].length ? 'all' : number(top.rows.length)} of them ${way ? `by finding any ${top.wide}` : `because ${nameOf(finderOf(top.rows[0]))} finds any ${top.wide}`}` : n > 1 ? `, ${n === added[way].length ? 'all' : n} of them ${top.via.length ? 'over' : way ? 'by getting' : 'with'} ${lead}` : '';
+        const over = top && top.wide ? `, ${top.rows.length === added[way].length ? 'all' : number(top.rows.length)} of them ${isVia(top.wide) ? `over ${top.wide}` : way ? `by finding any ${top.wide}` : `because ${nameOf(finderOf(top.rows[0]))} finds any ${top.wide}`}` : n > 1 ? `, ${n === added[way].length ? 'all' : n} of them ${top.via.length ? 'over' : way ? 'by getting' : 'with'} ${lead}` : '';
         const [out, into] = added.map(l => l.length), more = m => `${m ? number(m) : 'no'} more ${m === 1 ? 'archetype' : 'archetypes'}`, first = text => text[0].toUpperCase() + text.slice(1);
         return `${SAYS[step]} ${way ? `${first(more(into))} ${into === 1 ? 'reaches' : 'reach'} ${name}${over}.${out ? ` It reaches ${number(out)} more.` : ''}` : `${name} reaches ${more(out)}${over}.${into ? ` ${number(into)} more ${into === 1 ? 'reaches' : 'reach'} it.` : ''}`}`;
     }
@@ -1017,7 +1040,7 @@ window.SearchMapInside = function (host) {
         if (!sel && host.picked() < 0) scrolled = host.scrolled();
         host.drop();
         if (what.type === 'star') way = what.side;
-        if (listing() && (sel.side || sel.list) && what.type === 'star' && what.side === sel.side) { // it goes back to there
+        if (listing() && (sel.plain || sel.list) && what.type === 'star' && what.side === sel.side) { // it goes back to there
             if (!sel.goal) sel.at = host.scrolled();
             what = { ...what, group: sel };
         }
@@ -1056,6 +1079,10 @@ window.SearchMapInside = function (host) {
     }
     /** "128 more" under the names, while the list has all of them. */
     function restOfList() {
+        if (sel.plain) {
+            side.querySelector('.sm-inside-finders button').focus();
+            return;
+        }
         back();
         const all = side.querySelector('#sm-found [data-unfold]');
         if (all) while (side.querySelector('#sm-found [data-unfold]')) side.querySelector('#sm-found [data-unfold]').click();
@@ -1088,7 +1115,7 @@ window.SearchMapInside = function (host) {
         if (inGoal !== undefined) choose(Number(inGoal));
         else if (inBack !== undefined) back();
         else if (inStar !== undefined && ofList) choose(cardAt(sel.per.get(Number(inStar)).card).id);
-        else if (inMore !== undefined && ofList) restOfList();
+        else if (inMore !== undefined && (ofList || (listing() && sel.plain && !listed && Number(inSide) === sel.side))) restOfList();
         else if (inStar !== undefined) select({ type: 'star', id: Number(inStar), side: Number(inSide) });
         else if (inCard !== undefined) select({ type: 'card', id: Number(inCard) });
         else if (inWay !== undefined) {
@@ -1198,6 +1225,11 @@ window.SearchMapInside = function (host) {
             if (past) return [starName(what.id), sel.names.find(r => r.star === what.id).route.slice(3).map(nameOf).join(' → ')];
             return [starName(what.id), `${cardAt(i).name}${n > 1 ? ` and ${count(n - 1, 'other card')}` : ''}`];
         }
+        if (what.type === 'any' && isVia(what.wide)) {
+            const n = what.rows.length, others = [...new Set(what.rows.map(besideHub))].map(nameOf), one = others.length < 2;
+            const text = `${count(n, 'archetype')} ${what.side ? `${n === 1 ? 'reaches' : 'reach'} ${starName(host.star())}` : `${n === 1 ? 'is' : 'are'} in reach`} this way`;
+            return [anyName(what.wide, what.side), `${text}, with ${others[0]}${one ? '' : ` or ${count(others.length - 1, 'other card')}`}`];
+        }
         if (what.type === 'any') {
             const finders = [...new Set(what.rows.map(finderOf))].map(nameOf), one = finders.length < 2;
             if (what.side) return [anyName(what.wide, 1), `${count(what.rows.length, 'archetype')} ${what.rows.length === 1 ? 'reaches' : 'reach'} ${starName(host.star())} this way, with ${finders[0]}${one ? '' : ` or ${count(finders.length - 1, 'other card')}`}`];
@@ -1235,8 +1267,22 @@ window.SearchMapInside = function (host) {
     const ownNames = list => fewNames([...new Set(list.flatMap(r => r.owns))].map(i => world.nodes[i].card.name));
 
     /** What a very wide search leads to, as one entry: "Any Field Spell". It opens the list of the cards. */
-    const anyEntry = (its, wide, about) => `<button type="button" class="sm-inside-carrier is-any" data-in-any="${esc(wide)}" data-in-at="${its[0].step}" data-in-side="${its[0].side}">
-            <span class="sm-inside-card">${artHtml(finderOf(its[0]))}<span><b>${anyName(esc(wide), its[0].side)}</b><span>${esc(about)}</span></span></span><span class="sm-inside-go" aria-label="${count(its.length, 'archetype')}">${number(its.length)}</span></button>`;
+    const anyEntry = (its, wide, about = viaAbout(its, wide)) => `<button type="button" class="sm-inside-carrier is-any" data-in-any="${esc(wide)}" data-in-at="${its[0].step}" data-in-side="${its[0].side}">
+            <span class="sm-inside-card">${artHtml(isVia(wide) ? hubOf(wide) : finderOf(its[0]))}<span><b>${anyName(esc(wide), its[0].side)}</b><span>${esc(about)}</span></span></span><span class="sm-inside-go" aria-label="${count(its.length, 'archetype')}">${number(its.length)}</span></button>`;
+    /** What the paths over Polymerization need: in all of them the same but for the name of the Fusion Monster. */
+    function viaNeed(its) {
+        const each = new Set(its.map(r => r.route[3 + r.hub + 1])).size > 1;
+        const theirs = new Set(its.map(r => (r.route[0] > 0 ? fill(file.needs[r.route[0]], i => (each && i === r.hub + 1 ? (card(r.route[3 + i])[2] === FUSION ? 'the Fusion Monster' : 'the card it gets') : nameOf(r.route[3 + i]))) : '')));
+        return theirs.size > 1 ? 'a setup that differs per path' : [...theirs][0];
+    }
+    /** How you get to Polymerization: "Dark City at Midnight and Destiny HERO - Dreadnought Servant"; '' when it's one of its own cards. */
+    const viaStart = its => (its[0].hub ? [ownNames(its), ...its[0].route.slice(4, 3 + its[0].hub).map(nameOf)].join(' and ') : '');
+    function viaAbout(its) {
+        const need = viaNeed(its), others = [...new Set(its.map(besideHub))], start = its[0].side ? '' : viaStart(its);
+        const text = its[0].side ? `${nameOf(others[0])}${others.length > 1 ? ` and ${count(others.length - 1, 'other card')} get` : ' gets'} it. It leads to ${ownNames(its)}`
+            : `${start ? `You get it with ${start}. ` : ''}Goes on with ${count(others.length, others.every(c => card(c)[2] === FUSION) ? 'Fusion Monster' : 'card')}`;
+        return `${text}.${need ? ` Also needs ${need}` : ''}`;
+    }
     /** Of the archetypes that reach this one with a very wide search: the cards that do it, and what they get. */
     const reachedAbout = its => {
         const finders = byFinder(its).map(([c]) => nameOf(c));
@@ -1250,6 +1296,7 @@ window.SearchMapInside = function (host) {
     };
     const buttonOf = c => (isOwn(c) ? `data-card="${nodeOf.get(card(c)[0])}"` : `data-in-card="${c}"`);
     function carrierHtml(c, key, hidden) {
+        if (c.wide && isVia(c.wide)) return anyEntry(c.rows, c.wide);
         if (c.wide && way) return anyEntry(c.rows, c.wide, reachedAbout(c.rows));
         if (c.wide) {
             const finder = finderOf(c.rows[0]), before = c.via.filter(x => x !== finder).map(nameOf);
@@ -1277,11 +1324,12 @@ window.SearchMapInside = function (host) {
         return `<h3>Other archetypes</h3>${waysHtml()}
             ${groups.length ? '' : `<p>${way ? `No card of another archetype gets one of ${esc(name)}` : `No ${esc(name)} card gets one of another archetype`} at this step.</p>`}
             ${groups.map(g => {
-                const cards = g.list.filter(c => !c.wide).length, any = g.list.slice(cards); // those are the last ones
+                const cards = g.list.filter(c => !c.wide).length, entries = g.list.slice(cards); // those are the last ones
+                const [via, any] = [true, false].map(is => entries.filter(c => isVia(c.wide) === is)); // the ones over a card stand with the cards
                 const key = `${way} ${g.i}`, most = whole.has(key) || cards <= CARRIERS + 1 ? cards : CARRIERS, open = flips.has(g.i) ? flips.get(g.i) : g.i === newest;
                 return `<details class="sm-fold sm-inside-fold" data-in-fold="${g.i}"${open ? ' open' : ''} style="--ink: ${g.ink}"><summary><i></i><h3>${g.name}</h3><span>${number(g.list.reduce((n, c) => n + c.rows.length, 0))}</span></summary>
-                <div>${g.list.slice(0, cards).map((c, n) => carrierHtml(c, `${key} ${n}`, n >= most)).join('')}${most < cards ? `<button type="button" class="sm-up sm-all" data-in-all="${key}">Show ${count(cards - most, 'more card')}</button>` : ''}
-                ${any.length ? `${cards ? '<p class="sm-inside-any">Very wide searches</p>' : ''}${any.map((c, n) => carrierHtml(c, `${key} ${cards + n}`)).join('')}` : ''}</div></details>`;
+                <div>${via.map(c => carrierHtml(c)).join('')}${g.list.slice(0, cards).map((c, n) => carrierHtml(c, `${key} ${n}`, n >= most)).join('')}${most < cards ? `<button type="button" class="sm-up sm-all" data-in-all="${key}">Show ${count(cards - most, 'more card')}</button>` : ''}
+                ${any.length ? `${cards || via.length ? '<p class="sm-inside-any">Very wide searches</p>' : ''}${any.map(c => carrierHtml(c)).join('')}` : ''}</div></details>`;
             }).join('')}`;
     }
     /** Under an own card that's picked: the archetypes it leads to, and those that can get it. */
@@ -1295,10 +1343,10 @@ window.SearchMapInside = function (host) {
             <p class="sm-path-step" style="--ink: ${g.ink}"><i></i>${g.name}<span>${number(g.of.length)}</span></p>${partsHtml(condense(g.of), `${key} ${g.i}`)}`).join('');
     const partsHtml = ({ names, any }, key) => `${names.length ? namesHtml(names, key) : ''}${any.map(({ wide, rows: its }) => {
         const finders = [...new Set(its.map(finderOf))];
-        return anyEntry(its, wide, its[0].side ? reachedAbout(its) : `Found by ${nameOf(finders[0])}${finders.length > 1 ? ` and ${count(finders.length - 1, 'other card')}` : ''}`);
+        return isVia(wide) ? anyEntry(its, wide) : anyEntry(its, wide, its[0].side ? reachedAbout(its) : `Found by ${nameOf(finders[0])}${finders.length > 1 ? ` and ${count(finders.length - 1, 'other card')}` : ''}`);
     }).join('')}`;
 
-    const backHtml = () => (sel.group ? `<button type="button" class="sm-up" data-in-back>Back to ${esc(sel.group.goal ? cardAt(host.routes().byId.get(sel.group.goal)).name : `${sel.side ? 'find any' : 'any'} ${sel.group.wide}`)}</button>` : `<button type="button" class="sm-up" data-up>Back to ${esc(starName(host.star()))}</button>`);
+    const backHtml = () => (sel.group ? `<button type="button" class="sm-up" data-in-back>Back to ${esc(sel.group.goal ? cardAt(host.routes().byId.get(sel.group.goal)).name : anyName(sel.group.wide, sel.side).replace(/^\w/, c => c.toLowerCase()))}</button>` : `<button type="button" class="sm-up" data-up>Back to ${esc(starName(host.star()))}</button>`);
     /** The cards of a path, from the first to the last: [{ id, name, from }], with how each next one comes between them. */
     const pathHtml = (s, cards, landed, notes) => `<div class="sm-inside-path" style="--ink: ${STEPS[s].ink}"><p class="sm-path-step"><i></i>${STEPS[s].name}</p>
             <ol>${cards.map(({ id, name, from }, i) => `<li>${i ? `<p>${landed[i - 1] ? TO[landed[i - 1]] || '' : 'finds'}</p>` : ''}<div>${artOf(id)}<span><b>${esc(name)}</b><span>${esc(from)}</span></span></div></li>`).join('')}</ol>
@@ -1328,6 +1376,20 @@ window.SearchMapInside = function (host) {
                 const inner = `${artHtml(c)}<span><b>${esc(nameOf(c))}</b><span>${count(its.length, 'archetype')}</span></span>`;
                 return `<div class="sm-inside-carrier"><div class="sm-inside-top">${isOwn(c) || its.some(r => r.via.includes(c)) ? `<button type="button" class="sm-inside-card" ${buttonOf(c)}>${inner}</button>` : `<div class="sm-inside-card">${inner}</div>`}</div>${namesHtml(its, `find ${s} ${c}`)}</div>`;
             }).join('')}</div>`;
+    }
+    /** The paths over Polymerization: the archetypes from A to Z, each with the Fusion Monster that leads to it, or with the card that gets Polymerization. */
+    function viaHtml() {
+        const { base, wide, side: d } = sel, here = starName(host.star()), n = count(base.length, 'archetype'), start = d ? '' : viaStart(base);
+        const text = d ? `${n} ${base.length === 1 ? 'reaches' : 'reach'} ${here} over this card. What it leads to here: ${ownNames(base)}.`
+            : `${here} reaches ${n} over this card${start ? `, which you get with ${start}` : ''}.`;
+        const sorted = [...base].sort((a, b) => starName(a.star).localeCompare(starName(b.star), 'en', { numeric: true }));
+        return `${backHtml()}
+            ${host.title('h1', anyName(wide, d))}
+            <p>${esc([text, ...needSay(viaNeed(base), '')].filter(Boolean).join(' '))}</p>
+            <ul class="sm-others sm-inside-finders">${sorted.map(r => {
+                const [id, name] = card(besideHub(r));
+                return `<li><button type="button" data-in-star="${r.star}" data-in-side="${d}">${host.thumbHtml(id)}<span><b>${esc(starName(r.star))}</b>with ${esc(name)}</span></button></li>`;
+            }).join('')}</ul>`;
     }
     const both = list => (list.length < 2 ? list.join() : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`);
     const LEADING = 6;          // cards that lead on listed before "Show all"
@@ -1371,7 +1433,7 @@ window.SearchMapInside = function (host) {
     }
     /** What's picked: a card in between, another archetype with the path to it, or a very wide search. */
     function oneHtml() {
-        if (listing()) return sel.side ? reachedHtml() : sel.goal && sel.list ? goalHtml() : anyOneHtml();
+        if (listing()) return isVia(sel.wide) ? viaHtml() : sel.side ? reachedHtml() : sel.goal && sel.list ? goalHtml() : anyOneHtml();
         const here = starName(host.star());
         if (sel.type === 'card') {
             const [id, name] = card(sel.id), list = upTo(way).filter(r => r.via.includes(sel.id)), names = ownNames(list);
@@ -1388,7 +1450,7 @@ window.SearchMapInside = function (host) {
         const back = upTo(1 - sel.side).find(p => p.star === sel.id), needs = needOf(r);
         const forbidden = way_.some(c => world.nodes.some(n => n.card.id === card(c)[0] && n.card.forbidden));
         const notes = [
-            r.wide ? `${nameOf(finderOf(r))} can find any ${r.wide}.` : '',
+            r.wide && r.hub < 0 ? `${nameOf(finderOf(r))} can find any ${r.wide}.` : '',
             ...needSay(needs, besides),
             need < 0 ? (forbidden ? 'One of these cards is Forbidden in the TCG.' : 'A search from the card’s text. The duel engine found no way to play it out in one turn.') : '',
             r.more ? (r.more === 1 ? 'One more path is as short as this one.' : `${number(r.more)} more paths are as short as this one.`) : ''
@@ -1529,7 +1591,7 @@ window.SearchMapInside = function (host) {
                     left.shift();
                 }
                 if (left[0] && !/^\d+$/.test(left[0]) && host.map().bySlug.has(left[0])) want = { slug: left.shift() };
-                else if (/^any-/.test(left[0])) want = { any: left.shift(), sift: /=/.test(left[0]) ? left.shift() : '', goal: Number(left.shift()) || 0 };
+                else if (/^(any|via)-/.test(left[0])) want = { any: left.shift(), sift: /=/.test(left[0]) ? left.shift() : '', goal: Number(left.shift()) || 0 };
             }
             if (star === host.star() && ready()) arrive(); // it's open already
             return left;

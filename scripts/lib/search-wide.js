@@ -1,12 +1,14 @@
 // scripts/lib/search-wide.js
 // The very wide searches of the Search map: "add 1 Field Spell from your Deck to your hand" gets well over 300 cards, and so
 // leads to more than 200 archetypes. scripts/build-search-paths.js marks the paths that end with one, for an entry of their
-// own: "Any Field Spell".
+// own: "Any Field Spell". Paths over a card of HUBS get one as well: "Via Polymerization".
 'use strict';
 
 const VERY_WIDE = 40;       // a search that finds more cards than this, and doesn't name them: those that aren't strict on the big map
 const SPREAD = 20;          // one that does name them, but with cards in so many archetypes: "Fusion" Spell has 37, "Archfiend" 14
 const WIDEST = 80;          // of two of them, one that finds fewer cards than this goes first
+// Cards of no archetype that a path only goes over, to another card each time: any Fusion Monster, or any of the materials
+const HUBS = [24094653, 6498706]; // Polymerization, Fusion Deployment
 
 /** What a search looks for, in the words that go after "any": "1 Field Spell Card" is "Field Spell". */
 function nounOf(want) {
@@ -57,4 +59,4 @@ function wideFinder({ out }, homesOf) {
     };
 }
 
-module.exports = { wideFinder, nounOf };
+module.exports = { wideFinder, nounOf, HUBS };

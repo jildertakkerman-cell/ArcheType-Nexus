@@ -33,7 +33,8 @@
 //   cards    [passcode, name, kind], the ones below by their place in here
 //   needs    what a route needs besides its first card, with "{0}" for its first card; the first one is '': nothing. "A way to
 //            send it to the GY" names a card of the first one's archetype that does so, when there is one
-//   wide     what the very wide searches look for: "Field Spell"
+//   wide     what the very wide searches look for: "Field Spell". A number is a place in cards instead: that of Polymerization
+//            or Fusion Deployment, for the paths that go over it
 //   out, in  the paths from it to other archetypes, and those from others to it. A path is [other star, step, the cards in
 //            between, its own cards, route, more, wide, at], first those of the first step, and then those to the archetypes with
 //            the most lines.
@@ -45,6 +46,8 @@
 //            do, or do with another search of the same card: the page has one entry for all of those. A path that can end with
 //            a narrower search isn't among them. "at" is there for one in "out" that goes on from a card of such an entry, with
 //            the searches of that card: its place in the route, 1 for the second card.
+//            At least MANY paths of a step that go over Polymerization or Fusion Deployment have an entry too, when they aren't in
+//            one already. That's only for an opened archetype: their lines are on the big map.
 //
 // And paths/wide/<slug>.json for an archetype with such entries in "out", for when one is opened: every card that the search
 // gets, also the ones of no archetype:
@@ -56,7 +59,7 @@ const fs = require('fs');
 const path = require('path');
 const { readCards, readLinks, readJson, eachRoute, readVerdict, readLacks, needsAfter, push, DATA_DIR } = require('./lib/search-data');
 const { weightOf, senderFinder, shiftSay, suchAs } = require('./lib/search-needs');
-const { wideFinder } = require('./lib/search-wide');
+const { wideFinder, HUBS } = require('./lib/search-wide');
 
 const CHECK_ONLY = process.argv.includes('--check');
 const LINKS_DIR = path.join(DATA_DIR, 'search-links'), OUT_DIR = path.join(LINKS_DIR, 'paths');
@@ -66,7 +69,7 @@ const MOST_HOMES = 3;       // a card in more archetypes than this links none of
 const isExtra = card => card.kind >= 3 && card.kind <= 6, FUSION = 3;
 const MOST_STEPS = 4;       // of a route over an Extra Deck monster; others have 3 at most, as in probe-search-routes.mjs
 const AWAY = 'gb';          // in the GY or banished
-const MANY = 5;             // a very wide search that leads to this many archetypes is one entry
+const MANY = 5;             // a very wide search that leads to this many archetypes is one entry, and so is a card of HUBS
 
 /**
  * Every line, [{ a, b, strict, step, best, all, over }]: its best route, per length the ones that need nothing else, or as
@@ -160,8 +163,8 @@ function fewest(wanted, covers, had, worth) {
 const cover = pairs => pairs.reduce((map, [key, value]) => { if (!map.has(key)) map.set(key, new Set()); map.get(key).add(value); return map; }, new Map());
 
 /**
- * The paths of one archetype in one direction, [{ star, step, via, owns, route, more, wide, at }]; side: 0 those from it, 1
- * those to it. The last argument is what wideFinder() returned.
+ * The paths of one archetype in one direction, [{ star, step, via, owns, route, more, wide, at, over }]; side: 0 those from it,
+ * 1 those to it. The last argument is what wideFinder() returned.
  */
 function pathsOf(star, side, lines, file, map, byId, degree, { wideOf, levelOf }) {
     const order = way => (side ? [...way].reverse() : way); // from this archetype on
@@ -217,6 +220,13 @@ function pathsOf(star, side, lines, file, map, byId, degree, { wideOf, levelOf }
         const { way } = p.route, at = way.findIndex((c, i) => i && i < way.length - 1 && entries.has(`${p.step} ${wideOf(way[i - 1], c)}`));
         if (at > 0) Object.assign(p, { wide: wideOf(way[at - 1], way[at]), at });
     });
+    // Polymerization makes any Fusion Monster, and each of those finds cards of another archetype. The last one of HUBS counts
+    const hubs = new Map();
+    paths.filter(p => p.step && !p.wide).forEach(p => {
+        const hub = p.route.way.slice(0, -1).reverse().find(c => HUBS.includes(c.id));
+        if (hub) push(hubs, `${p.step} ${hub.id}`, { p, hub });
+    });
+    hubs.forEach(its => { if (its.length >= MANY) its.forEach(({ p, hub }) => { p.over = hub; }); });
     return paths.sort((x, y) => x.step - y.step || degree[y.star] - degree[x.star] || x.star - y.star);
 }
 
@@ -296,7 +306,8 @@ function main() {
     // Every archetype's own paths
     map.stars.forEach(([, slug], star) => {
         const names = lists(), wide = new Map(), at = c => place(names.cardAt, c), found = pathsAt[star];
-        const [out, into] = found.map(paths => list(paths.map(p => [p.star, p.step, p.via.map(at), p.owns.map(at), row(names, p.route), p.more, ...(p.wide ? [place(wide, p.wide)] : []), ...(p.at ? [p.at] : [])])));
+        const entryOf = p => (p.wide ? [place(wide, p.wide)] : p.over ? [place(wide, at(p.over))] : []);
+        const [out, into] = found.map(paths => list(paths.map(p => [p.star, p.step, p.via.map(at), p.owns.map(at), row(names, p.route), p.more, ...entryOf(p), ...(p.at ? [p.at] : [])])));
         if (found[0].some(p => p.wide)) {
             const finds = wideFinds(found[0], wideOf, wideEnds).map(e => [e.step, e.wide, e.ways.map(({ route: r, to }) =>
                 [suchAs(needs[r.need], senderOf(needs[r.need], r.way, r.landed)), r.landed, besideSay(r) || 0, r.way.slice(0, -1).map(c => c.id), to.map(c => c.id)])]);
