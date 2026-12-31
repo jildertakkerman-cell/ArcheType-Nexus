@@ -25,8 +25,9 @@
 // didn't write itself:
 //   stars    the slugs in map.json's order, so the page can tell when the two files aren't of the same map
 //   cards    [passcode, name, kind], the ones below by their place in here
-//   lines    [from star, to star, step]
+//   lines    [from star, to star, step]; without those of the very wide searches, which would add 10,000 of them
 //   bridges  the cards that stand between the most archetypes: [card, [place in lines, ...]]
+//   wide     instead of those lines: [star, step, what the search looks for, to how many archetypes it leads], the widest first
 //
 // And paths/archetypes/<slug>.json, for when that archetype is opened:
 //   cards    [passcode, name, kind], the ones below by their place in here
@@ -268,25 +269,33 @@ function main() {
     const lists = () => ({ cardAt: new Map(), needAt: new Map([['', 0]]) });
     const place = (list, value) => { if (!list.has(value)) list.set(value, list.size); return list.get(value); };
     const row = ({ cardAt, needAt }, r) => (r.need < 0 ? [-1, '', 0] : [place(needAt, suchAs(needs[r.need], senderOf(needs[r.need], r.way, r.landed))), r.landed, besideSay(r) || 0]).concat(r.way.map(c => place(cardAt, c)));
-    const big = lists();
-    const rows = lines.map(l => [l.a, l.b, l.step]);
-    // The cards in between, of routes as short as the line's step: a line that's already there has no bridge
-    const carried = new Map();
-    lines.forEach((l, i) => { if (l.step >= 2 && l.step < SETUP) new Set(l.over.get(l.step)).forEach(c => push(carried, c, i)); });
-    const bridges = [...carried].sort((x, y) => y[1].length - x[1].length || x[0].id - y[0].id).slice(0, BRIDGES).map(([c, at]) => [place(big.cardAt, c), at]);
-
-    const list = items => `[\n${items.map(item => JSON.stringify(item)).join(',\n')}\n]`;
-    const cardRows = ({ cardAt }) => list([...cardAt.keys()].map(c => [c.id, c.name, c.kind]));
-    const files = new Map([['steps.json', `{\n"stars": ${JSON.stringify(map.stars.map(s => s[1]))},\n"cards": ${cardRows(big)},\n"lines": ${list(rows)},\n"bridges": ${list(bridges)}\n}\n`]]);
-
-    // Every archetype's own paths
     const byId = new Map(cards.map(c => [c.id, c])), degree = new Array(map.stars.length).fill(0), linesOf = [new Map(), new Map()];
     lines.forEach(l => {
         [l.a, l.b].forEach((star, side) => { push(linesOf[side], star, l); if (l.step < SETUP) degree[star]++; });
     });
+    const near = map.stars.map(([, slug]) => readJson(path.join(LINKS_DIR, 'archetypes', `${slug}.json`)));
+    const pathsAt = near.map((file, star) => [0, 1].map(side => pathsOf(star, side, linesOf[side].get(star) || [], file, map, byId, degree, wideSearches)));
+
+    // The big map has no line for what a very wide search leads to, only the name of the search
+    const wides = new Map();
+    pathsAt.forEach(([out], star) => out.filter(p => p.wide).forEach(p => push(wides, `${star} ${p.step} ${p.wide}`, p.star)));
+    const wideRows = [...wides].map(([key, to]) => { const [star, step, ...wide] = key.split(' '); return [Number(star), Number(step), wide.join(' '), to.length]; }).sort((x, y) => x[0] - y[0] || y[3] - x[3]);
+    const undrawn = new Set([...wides].flatMap(([key, to]) => to.map(star => `${key.split(' ')[0]} ${star}`))), drawn = lines.filter(l => !undrawn.has(`${l.a} ${l.b}`));
+
+    const big = lists();
+    const rows = drawn.map(l => [l.a, l.b, l.step]);
+    // The cards in between, of routes as short as the line's step: a line that's already there has no bridge
+    const carried = new Map();
+    drawn.forEach((l, i) => { if (l.step >= 2 && l.step < SETUP) new Set(l.over.get(l.step)).forEach(c => push(carried, c, i)); });
+    const bridges = [...carried].sort((x, y) => y[1].length - x[1].length || x[0].id - y[0].id).slice(0, BRIDGES).map(([c, at]) => [place(big.cardAt, c), at]);
+
+    const list = items => `[\n${items.map(item => JSON.stringify(item)).join(',\n')}\n]`;
+    const cardRows = ({ cardAt }) => list([...cardAt.keys()].map(c => [c.id, c.name, c.kind]));
+    const files = new Map([['steps.json', `{\n"stars": ${JSON.stringify(map.stars.map(s => s[1]))},\n"cards": ${cardRows(big)},\n"lines": ${list(rows)},\n"bridges": ${list(bridges)},\n"wide": ${list(wideRows)}\n}\n`]]);
+
+    // Every archetype's own paths
     map.stars.forEach(([, slug], star) => {
-        const file = readJson(path.join(LINKS_DIR, 'archetypes', `${slug}.json`)), names = lists(), wide = new Map(), at = c => place(names.cardAt, c);
-        const found = [0, 1].map(side => pathsOf(star, side, linesOf[side].get(star) || [], file, map, byId, degree, wideSearches));
+        const names = lists(), wide = new Map(), at = c => place(names.cardAt, c), found = pathsAt[star];
         const [out, into] = found.map(paths => list(paths.map(p => [p.star, p.step, p.via.map(at), p.owns.map(at), row(names, p.route), p.more, ...(p.wide ? [place(wide, p.wide)] : []), ...(p.at ? [p.at] : [])])));
         if (found[0].some(p => p.wide)) {
             const finds = wideFinds(found[0], wideOf, wideEnds).map(e => [e.step, e.wide, e.ways.map(({ route: r, to }) =>
@@ -304,8 +313,8 @@ function main() {
         changed.forEach(([file, text]) => fs.writeFileSync(path.join(OUT_DIR, file), text));
         gone.forEach(file => fs.unlinkSync(path.join(OUT_DIR, file)));
     }
-    const upTo = Array.from({ length: STEPS }, (_, s) => lines.filter(l => l.step <= s));
-    console.log(`Lines per step: ${upTo.map(ls => `${ls.length} (${map.stars.length - new Set(ls.flatMap(l => [l.a, l.b])).size} archetypes without any)`).join(', ')}.`);
+    const upTo = Array.from({ length: STEPS }, (_, s) => drawn.filter(l => l.step <= s));
+    console.log(`${lines.length} lines, ${lines.length - drawn.length} of them by the ${wideRows.length} very wide searches, which the big map only names. Its lines per step: ${upTo.map(ls => `${ls.length} (${map.stars.length - new Set(ls.flatMap(l => [l.a, l.b])).size} archetypes without any)`).join(', ')}.`);
     const size = [...files.values()].reduce((sum, text) => sum + text.length, 0);
     console.log(!changed.length && !gone.length ? 'Nothing changed.' : `${CHECK_ONLY ? 'Would change' : 'Changed'}: ${changed.length} of ${files.size} files in paths/${gone.length ? `, ${gone.length} removed` : ''}; ${Math.round(size / 1024)} KB together.`);
 }

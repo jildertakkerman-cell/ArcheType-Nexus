@@ -17,6 +17,7 @@
  * the list. The names at the side are those of the cards that the filters leave, and a card of the list shows the path to it.
  * Some of those cards search too: Madolche Butlerusk finds any Field Spell, and Megaroid City is one that finds a Speedroid
  * card. What they lead to belongs to the entry as well, and in its list they come first, each with the archetypes it leads on to.
+ * On the map such an entry has one line, from the card that does the search; the cards that lead on are there once it's opened.
  * On the other side there's an entry for the archetypes that reach this one with such a search, "Find any Field Spell". It
  * opens the cards that do so, each with its archetypes.
  *
@@ -317,6 +318,27 @@ window.SearchMapInside = function (host) {
     const listNow = () => (on() && listing() && !sel.goal ? sel.list : null);
     const wayTo = goal => sel.list.reach.find(x => cardAt(x.card).id === goal).ways[0];
 
+    // ---------- One line for a very wide search ----------
+
+    let folded = { key: '', of: null, rows: new Set() };
+    /**
+     * Whether a path only stands for an entry now: "Any Field Spell" has one line, from the card that finds them, whatever those
+     * lead on to, and "Find any Field Spell" has one to what it gets. When the names are there each path is drawn by itself.
+     */
+    function isFolded(r) {
+        const key = stateKey();
+        if (folded.key !== key || folded.of !== rows) {
+            const perStep = (list, use) => STEPS.flatMap((_, s) => use(list.filter(x => x.step === s)));
+            const named = new Set([0, 1].flatMap(d => perStep(filterFor(upTo(d)), list => split(list).names)));
+            const its = [0, 1].flatMap(d => perStep(upTo(d), list => condense(list).any.flatMap(a => a.rows)));
+            folded = { key, of: rows, rows: new Set(its.filter(x => !named.has(x) && !(sel && sel.type === 'star' && sel.id === x.star && sel.side === x.side))) };
+        }
+        return folded.rows.has(r);
+    }
+    /** The cards in between that a path is drawn over, and those of them that aren't its own. */
+    const viaOf = r => (!isFolded(r) ? r.via : r.side ? [] : r.past ? r.via.slice(0, r.past - 1) : r.via);
+    const midsOf = r => (isFolded(r) ? viaOf(r).filter(c => !isOwn(c)) : r.mids);
+
     // ---------- The names at the sides ----------
 
     let dots = new Map();       // per name on the map where its star is: { x, y, button, rows, step, side }
@@ -501,7 +523,7 @@ window.SearchMapInside = function (host) {
     /** The cards in between that are needed now, each with its paths. */
     function between(list) {
         const found = new Map(), seen = new Set(), small = host.stacked();
-        list.forEach(r => r.mids.forEach((c, i) => {
+        list.forEach(r => midsOf(r).forEach((c, i) => {
             const key = small ? `b:${c}` : `b${i}:${c}`; // a row has a card only once
             if (small && !found.has(key) && seen.has(c)) return;
             seen.add(c);
@@ -516,7 +538,8 @@ window.SearchMapInside = function (host) {
             const [id, name, kind] = card(c);
             items.set(key, item = { key, c, i, card: { id, name, kind }, seat: null, slot: null, now: null, at: null, box: null });
         }
-        return Object.assign(item, { rows: its, step: Math.min(...its.map(r => r.step)), fresh: step === SETUP || its.some(r => r.step === step) });
+        const n = upTo(way).filter(r => (host.stacked() ? r.mids.includes(c) : r.mids[i] === c)).length; // also of the paths that have no line of their own
+        return Object.assign(item, { rows: its, n, step: Math.min(...its.map(r => r.step)), fresh: step === SETUP || its.some(r => r.step === step) });
     }
     const depths = new WeakMap();
     /** How many columns there are. */
@@ -625,11 +648,11 @@ window.SearchMapInside = function (host) {
         const starts = r => r.owns.slice(0, sel || host.picked() >= 0 ? 8 : 3);
         list.forEach(r => {
             starts(r).forEach(add);
-            r.via.forEach(c => add(idOf(c)));
+            viaOf(r).forEach(c => add(idOf(c)));
         });
         list.forEach(r => {
             starts(r).forEach(id => put(0, id));
-            r.via.forEach((c, i) => put(i + 1, idOf(c)));
+            viaOf(r).forEach((c, i) => put(i + 1, idOf(c)));
         });
         const own = host.picked();
         if (own >= 0) put(0, own);
@@ -674,12 +697,12 @@ window.SearchMapInside = function (host) {
         dots.forEach((dot, end) => dot.rows.forEach(r => {
             const isLit = !!what && matches(r, what), here = r.side === way;
             let i = 0;
-            const stops = here ? r.via.map(c => stopKey(c, isOwn(c) ? 0 : i++)) : [];
+            const stops = here ? viaOf(r).map(c => stopKey(c, isOwn(c) ? 0 : i++)) : [];
             if (stops.some(s => !s)) return;
             const owns = what && what.type === 'own' && r.owns.includes(what.id) ? [what.id] : r.owns.slice(0, isLit && (what.type === 'star' || what.rows) ? 10 : stops.length ? 6 : 2);
             const path = [...stops, end], share = 1 / dot.rows.length;
             const mark = o => { if (isLit || (!what && r.step === step && here)) starts.set(o, { n: (starts.has(o) ? starts.get(o).n : 0) + 1, step: r.step }); };
-            r.through.forEach(mark);
+            viaOf(r).filter(isOwn).forEach(c => mark(nodeOf.get(card(c)[0])));
             owns.forEach(o => {
                 join(`n${o}`, path[0], r, share, isLit);
                 mark(o);
@@ -885,7 +908,7 @@ window.SearchMapInside = function (host) {
                 return;
             }
             host.setFont(`600 13px ${FONT}`);
-            const names = wrap(item.card.name, item.seat ? item.seat.most : 112), n = item.rows.length;
+            const names = wrap(item.card.name, item.seat ? item.seat.most : 112), { n } = item;
             names.forEach((line, i) => write(line, mid, y + h + 6 + i * 16, '#ffffff'));
             host.setFont(`500 13px ${FONT}`);
             write(way ? `carries ${n}` : `leads to ${n}`, mid, y + h + 6 + names.length * 16, '#c3cddc');

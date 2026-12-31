@@ -5,6 +5,9 @@
  * lines: broad searches, then the routes over one, two and three cards in between, then those that need more than one card. The
  * map opens on the second one. Lines between the same groups of stars run together, and the stars stay where they are.
  *
+ * A very wide search, such as "add 1 Field Spell from your Deck to your hand", has no lines here: it would have one to more than
+ * 200 stars. The bubble at a star says that it has one, and in the opened archetype it's an entry with a list of all it finds.
+ *
  * The data comes from scripts/build-search-paths.js, which describes it: assets/data/search-links/paths/steps.json, loaded
  * with the big map. Until it's there, and while the time slider is open, the map has its own lines.
  *
@@ -18,7 +21,7 @@ window.SearchMapPaths = function (host) {
 
     const STEPS = [
         { slug: 'strict-searchers', name: 'Strict searchers', ink: '#7f92e8', say: 'Only the strict lines: cards that name what they search, or find 40 cards or fewer.' },
-        { slug: 'broad-searchers', name: 'Broad searchers', ink: '#37c8b4', say: 'Adds cards with a wide choice, such as “1 Level 4 or lower Fiend monster”.' },
+        { slug: 'broad-searchers', name: 'Broad searchers', ink: '#37c8b4', say: 'Adds cards with a wide choice. The very widest, such as “any Field Spell”, aren’t drawn: open an archetype to see those.' },
         { slug: 'one-bridge', name: 'One bridge', ink: '#f2b84b', say: 'Adds paths with one card in between: you get or make a card that gets you the one you want.' },
         { slug: 'two-bridges', name: 'Two bridges', ink: '#f4738f', say: 'Adds paths with two cards in between. You still start with one card in hand.' },
         { slug: 'three-bridges', name: 'Three bridges', ink: '#c77dff', say: 'Adds paths with three cards in between. The last of them is an Extra Deck monster, made with the cards before it.' },
@@ -346,6 +349,7 @@ window.SearchMapPaths = function (host) {
             ${list.length > CARDS ? `<button type="button" class="sm-up sm-all" data-paths-cards>${allCards ? 'Show fewer' : 'Show more cards'}</button>` : ''}` : ''}
             <h3>Reading the map</h3>
             <p>Bigger stars have more lines. The colour is the archetype’s main Attribute.</p>
+            <p>A search as wide as “any Field Spell” has no lines here: it would have one to over 200 stars. Point at a star, or tap it, to see if it has such a search. When you open the archetype, you get the list of what it finds.</p>
             ${host.inks()}
             <p class="sm-note">${count(stars.length, 'archetype')}. The strict lines come from the card texts. The added ones were all played out in the duel engine and work in a single turn. A card in between can be an Extra Deck monster, if it’s of one of the two archetypes; paths that only send a card to the GY or banish it are left out. Refreshed every Sunday.</p>`;
     }
@@ -373,6 +377,8 @@ window.SearchMapPaths = function (host) {
         } else return;
         host.wake();
     });
+    /** The very wide searches of a star in this step: they have no lines. */
+    const wideOf = i => data.wide.filter(([star, s]) => star === i && s <= step).map(w => w[2]);
     /** How many archetypes a star reaches in this step, and how many reach it. */
     const reaches = i => [0, 1].map(side => data.lines.filter(l => l[side] === i && stepOf(l) <= step).length);
 
@@ -392,8 +398,9 @@ window.SearchMapPaths = function (host) {
         covers: ({ x, y }) => on && !!taken && x > taken.left && x < taken.right && y > (x > taken.years ? taken.yearsTop : taken.top),
         /** What the bubble at a star says, and the bar when it's tapped. */
         say(i) {
-            const [out, into] = reaches(i);
-            return out + into ? `Reaches ${out || 'none'}, reached by ${into || 'none'}` : 'No lines in this step';
+            const [out, into] = reaches(i), wide = [...new Set(wideOf(i))];
+            const also = wide.length ? `. Also finds any ${wide[0]}${wide.length > 1 ? ` and ${wide.length - 1} more very wide ${wide.length > 2 ? 'searches' : 'search'}` : ''}` : '';
+            return `${out + into ? `Reaches ${out || 'none'}, reached by ${into || 'none'}` : 'No lines in this step'}${also}`;
         },
         /** For the address: the name of a step, or nothing. */
         follow([slug]) {
