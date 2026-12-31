@@ -689,6 +689,7 @@ window.CardBrowser = (function () {
     const MAP_LINKS = ['#5b9cf5', '#2fae7a', '#e0793c', '#a97bea'];
     const MAP_FRAMES = ['#c8a657', '#b4673a', '#5679bd', '#8653a6', '#c9ced6', '#4a4f63', '#2a6aae', '#1d8a78', '#ab4279'];
     const MAP_SENDS = 3;
+    const inExtraDeck = ([, , frame]) => frame >= 3 && frame <= 6;
 
     /** A row that opens this archetype on the Search map (pages/Search-Map.html), with a drawing of its best chain. */
     async function loadSearchMap() {
@@ -718,13 +719,16 @@ window.CardBrowser = (function () {
         }
     }
 
-    /** The card that finds the most others itself, and what they lead to: counted as on the map (search-map.js, reach). */
+    /**
+     * The card that finds the most others itself, and what they lead to: counted as on the map (search-map.js, reach).
+     * Never an Extra Deck monster: you can't open with one.
+     */
     function bestChain({ cards: list, links, own }) {
         const out = list.map(() => []);
         links.forEach(([from, to, kind]) => { if (kind !== MAP_SENDS && !list[to][6]) out[from].push({ from, to, kind }); });
         let best = null;
         for (let from = 0; from < own; from++) {
-            if (list[from][6] || !out[from].length) continue;
+            if (list[from][6] || inExtraDeck(list[from]) || !out[from].length) continue;
             const step = new Map([[from, 0]]);
             const used = [];
             for (const n of step.keys()) {
