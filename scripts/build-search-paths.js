@@ -18,7 +18,8 @@
 // the most played. Routes that end in the GY or banishment add no lines.
 //
 // A card in between can be an Extra Deck monster that the cards before it make: "Ryko, Lightsworn Hunter makes
-// Yummy★Snatchy, which gets Yummyusment☆Mignon". Only when it's of one of the two archetypes: there are monsters that any
+// Yummy★Snatchy, which gets Yummyusment☆Mignon", or send to the GY: "Nadir Servant sends El Shaddoll Apkallone, which gets
+// Shaddoll Fusion". Only when it's of one of the two archetypes: there are monsters that any
 // deck makes and that get nearly anything, and with those every archetype would be linked to every other.
 //
 // It writes assets/data/search-links/paths/steps.json, in a folder of its own because build-search-links.js removes what it
@@ -57,7 +58,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { readCards, readLinks, readJson, eachRoute, readVerdict, readLacks, needsAfter, push, DATA_DIR } = require('./lib/search-data');
+const { readCards, readLinks, readJson, eachRoute, readVerdict, readLacks, needsAfter, SENT, push, DATA_DIR } = require('./lib/search-data');
 const { weightOf, senderFinder, shiftSay, suchAs } = require('./lib/search-needs');
 const { wideFinder, HUBS } = require('./lib/search-wide');
 
@@ -124,7 +125,7 @@ function findLines(map, cards, { routes, needs, lacks }, homesOf, wideOf, wideEn
     });
     // Over an Extra Deck monster the two halves were played, and what it doesn't get after some of them; the page's join()
     // in assets/js/search-map-routes.js puts them together in the same way
-    const after = needsAfter(needs), lacking = readLacks(lacks), placeOf = new Map(needs.map((say, i) => [say, i]));
+    const after = needsAfter(needs), sent = needs.indexOf(SENT), lacking = readLacks(lacks), placeOf = new Map(needs.map((say, i) => [say, i]));
     /** What's left of a need for the monster, which is the card in that place of the longer route: "{0}" was its own. */
     const needAt = (need, at) => {
         const say = shiftSay(needs[need], at);
@@ -135,7 +136,8 @@ function findLines(map, cards, { routes, needs, lacks }, homesOf, wideOf, wideEn
         const monster = way.at(-1), its = homesOf(monster), lack = lacking.get(ids.join(' ')) || [], before = helped.get(ids.slice(0, -1).join(' ')) || [];
         const materials = monster.kind === FUSION && landed.at(-1) === 'f' ? besides.filter(c => !before.includes(c)) : []; // from the Deck
         (finds.get(monster) || []).forEach(next => {
-            const goal = next.way[1], left = after[next.need];
+            // In the GY it gets what it needed a way to get there for, and nothing else
+            const goal = next.way[1], left = landed.at(-1) !== 'g' ? after[next.need] : next.need === sent ? 0 : -1;
             if (left < 0 || (left && need) || way.includes(goal) || lack.includes(goal.id)) return;
             add({ way: [...way, goal], need: left ? needAt(left, way.length - 1) : need, landed: landed + next.landed, besides: [...new Set([...besides, ...next.besides])], materials }, (a, b) => its.includes(a) || its.includes(b));
         });

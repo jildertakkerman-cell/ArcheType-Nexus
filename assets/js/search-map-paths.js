@@ -24,7 +24,7 @@ window.SearchMapPaths = function (host) {
         { slug: 'broad-searchers', name: 'Broad searchers', ink: '#37c8b4', say: 'Adds cards with a wide choice. The very widest, such as “any Field Spell”, aren’t drawn: open an archetype to see those.' },
         { slug: 'one-bridge', name: 'One bridge', ink: '#f2b84b', say: 'Adds paths with one card in between: you get or make a card that gets you the one you want.' },
         { slug: 'two-bridges', name: 'Two bridges', ink: '#f4738f', say: 'Adds paths with two cards in between. You still start with one card in hand.' },
-        { slug: 'three-bridges', name: 'Three bridges', ink: '#c77dff', say: 'Adds paths with three cards in between. The last of them is an Extra Deck monster, made with the cards before it.' },
+        { slug: 'three-bridges', name: 'Three bridges', ink: '#c77dff', say: 'Adds paths with three cards in between. The last of them is an Extra Deck monster that the cards before it make or send to the GY.' },
         { slug: 'needs-setup', name: 'Needs setup', ink: '#8d9ab3', text: '#a3b0c8', say: 'Adds paths that one card can’t do alone: you also need another card, a Trap you can activate, or something that sends a card to the GY, destroys it, Tributes it or Summons it.' }
     ].map(s => ({ ...s, label: s.name.replace(' searchers', '<i> searchers</i>') })); // on a phone there's no room for that word
     const FIRST = 1;            // the step it opens with

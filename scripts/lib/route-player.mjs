@@ -26,6 +26,8 @@
 // What has to happen to a card is done by a Spell that's made up here and does nothing else, so a route never counts on what
 // a certain card does for it. What's on the field from the start can't be material for the monsters a route makes.
 // A route can also start in the Extra Deck: then it needs a way to Summon that monster.
+// One in between can be sent from there to the GY, by the effect or as the cost of the card before it, and do something then:
+// "Nadir Servant sends Titaniklad the Ash Dragon, and that gets Dogmatika Ecclesia, the Virtuous in the End Phase" ("buries").
 //
 // What the materials of an Extra Deck monster are isn't decided here either. offers() plays the route with the whole
 // Extra Deck there, and at the end the engine lists what it lets a player Summon.
@@ -451,6 +453,7 @@ end`);
      *   summons   a Set to add what the last card can Special Summon from the Extra Deck
      *   gets      a Set to add what the monster before the last card can get out of the Deck
      *   byEffect  the Extra Deck monsters have to be Summoned by an effect: the materials are there already
+     *   buries    the Extra Deck monsters after the first card have to be sent to the GY by the card before them
      *   moved     called with every card that goes somewhere, and where
      *   isCard    the sender is a real card, and the route only counts when that sends its card to the GY
      *   home      where the route's first card is: h hand, f field, s Set, or in the Field Zone
@@ -480,8 +483,10 @@ end`);
         // Which card to choose: the next one of the route from the Deck, then something outside the route, and one of
         // its own cards only when nothing else will do
         const worth = c => {
+            // What the card before it takes out of the Deck can't be got by the monster that it sent to the GY
+            if (help.buries && c.location === L.DECK && working && !same(working, route[stage]) && inRoute(c.code) > stage) return 3;
             if (!sent && working === help.sender && same(c.code, route[0]) && LANDED[c.location] === help.home) return -1;
-            if (c.location === L.DECK && route[stage + 1] && same(c.code, route[stage + 1])) return 0;
+            if ((c.location === L.DECK || (help.buries && c.location === L.EXTRA)) && route[stage + 1] && same(c.code, route[stage + 1])) return 0;
             const at = inRoute(c.code);
             return at < 0 ? 1 : at < stage ? 2 : 3;
         };
@@ -630,11 +635,12 @@ end`);
                 if (up && extraFirst && !stage && same(m.card, route[0])) arrived = true;
                 if (help.gets && mine && stage === end - 1 && from.location === L.DECK) help.gets.add(m.card);
                 if (help.summons && mine && stage === end && up) { help.summons.add(m.card); done = true; }
-                if (!next || !same(m.card, next) || !(from.location === L.DECK ? mine : up && (mine || (!working && !help.byEffect)))) return;
+                const summoned = up && (mine || (!working && !help.byEffect)), buried = mine && from.location === L.EXTRA && to.location === L.GRAVE;
+                if (!next || !same(m.card, next) || !(from.location === L.DECK ? mine : help.buries ? buried : summoned)) return;
                 if (!sent) { done = true; return; }
                 stage++;
                 landed += from.location === L.DECK || mine ? LANDED[to.location] : 'x';
-                log.push(`=> ${from.location === L.DECK ? 'gets' : 'Summons'} ${nameOf(next)} (${landed.at(-1)})`);
+                log.push(`=> ${from.location === L.DECK ? 'gets' : help.buries ? 'sends' : 'Summons'} ${nameOf(next)} (${landed.at(-1)})`);
                 if (stage === end && !help.idle && !help.summons) done = true;
             }
         };
@@ -728,23 +734,24 @@ end`);
 
     /**
      * Whether a route works, and with how little.
-     * @param {{ attributes: string[], ways: string[][], named?: object[][], partners: number[][], pairs?: string[], center?: boolean[], needs?: number[], just?: number[], materials?: number[], only?: string }} about
+     * @param {{ attributes: string[], ways: string[][], named?: object[][], partners: number[][], pairs?: string[], center?: boolean[], needs?: number[], just?: number[], materials?: number[], only?: string, buries?: boolean }} about
      *   the Attributes its cards' texts name; per card waysIn() its text, and what namedFinder() read there; per step the
      *   cards that it may need in the Deck or Extra Deck as well; for a route of more steps, which two things together to try;
      *   per card whether it matters in which zone it is. When the last card is a Fusion Monster: the places in
      *   HELP to try, and what materials() said. When it's known already: the need that isn't in HELP, by its `say`.
      *   just: of HELP only those places, before what's in `named`
+     *   buries: its Extra Deck monsters after the first card are sent to the GY, not Summoned
      * @returns {{ ok: boolean, need: number, landed: string, partners: number[], stage: number, duels: number, log: string[] }}
      *   need: a place in HELP, or -1 when it's the one that `say` names; landed: per card where it went (h hand, f field, s Spell & Trap Zone, g GY, b banished, e
      *   face-up in the Extra Deck, x the field, Summoned with the route's own cards); partners: those it can't do without
      */
-    function check(route, { attributes, ways, named = [], partners, pairs = null, center = [], needs = null, just = null, materials = [], only = '' }) {
-        const deck = [], extraFirst = isExtra(route[0]), makes = route.slice(1).some(isExtra); // deck: the partners so far
+    function check(route, { attributes, ways, named = [], partners, pairs = null, center = [], needs = null, just = null, materials = [], only = '', buries = false }) {
+        const deck = [], extraFirst = isExtra(route[0]), makes = !buries && route.slice(1).some(isExtra); // deck: the partners so far
         let duels = 0, best = null, stuck = 0;
         let most = needs || only ? MAX_DUELS / 4 : MAX_DUELS;
         const inCenter = center.some(Boolean);
         const attempt = (help, partners) => {
-            const result = solve(route, { ...help, deck: partners, center: inCenter }, most);
+            const result = solve(route, { ...help, deck: partners, center: inCenter, buries }, most);
             duels += result.duels;
             return result;
         };
@@ -947,11 +954,11 @@ end`);
     };
     /**
      * After a route that ends with an Extra Deck monster: which of these cards doesn't it get? `goals` are those it gets
-     * when it's Summoned some other way, all with the same thing next to it in hand or on the field, `need`, or one of the
-     * Spells that namedFinder() read in its text, `spells`.
+     * when it's Summoned some other way, or with `buries` in how the route works when it's sent to the GY some other way, all with the same thing next to it in hand or on the field, `need`, or one of the
+     * Spells that namedFinder() read in its text, `more`; with `at` that's what the card in that place of the route needs.
      */
-    function lacking(route, { attributes, materials }, { need, partners }, goals, beside, more = { fields: [[]], spell: 'hand' }) {
-        const help = { ...helpOf(HELP[need], attributes, true), deck: partners }, got = new Set(), crowd = crowdOf(L.DECK, [...goals, ...beside]);
+    function lacking(route, { attributes, materials }, { need, partners, buries = false }, goals, beside, more = { fields: [[]], spell: 'hand' }) {
+        const help = { ...helpOf(HELP[need], attributes, !buries), deck: partners, buries }, got = new Set(), crowd = crowdOf(L.DECK, [...goals, ...beside]);
         if (HELP[need].materials) materials.forEach(code => help[isExtra(code) ? 'field' : 'hand'].push(code));
         /** Tries them one by one; most of the time the first one's duel shows them all. */
         const tryAll = (help, misses) => {
@@ -962,7 +969,7 @@ end`);
             }
         };
         for (const codes of more.fields) {
-            const all = { ...help, ...both(help, helpNamed(more, codes, route.length - 1, true)) }, had = [...got];
+            const all = { ...help, ...both(help, helpNamed(more, codes, more.at ?? route.length - 1, !buries)) }, had = [...got];
             at(crowd, () => tryAll({ ...all, gets: got }, 1));
             const own = { ...all, deck: [...new Set([...partners, ...beside])] };
             // The others in the Deck can have done a part of it, such as being a Tribute: a few without them tell

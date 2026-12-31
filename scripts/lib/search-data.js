@@ -369,12 +369,22 @@ function readLacks(lacks) {
     return all;
 }
 
+/** What an Extra Deck monster needs that gets something out of the Deck in the GY. A card before it may do just that: Nadir Servant. */
+const SENT = 'a way to send {0} to the GY';
+/** Whether a need is a way to Summon the Extra Deck monster that a route starts with. A Ritual Monster isn't one of those. */
+const isSummon = say => /^a way to (?!Ritual)\w+ Summon \{0\}/.test(say);
 /**
  * Per need what's left of it for an Extra Deck monster once the cards before it make it, as a place in needs: of "a way to
- * Link Summon {0}, and 1 other card in hand" that's "1 other card in hand". -1 for the needs of other cards.
+ * Link Summon {0}, and 1 other card in hand" that's "1 other card in hand". It's on the field then, so what has to happen
+ * to it has to happen there. -1 for the needs of other cards, and for "a way to equip {0} to a monster": only cards of its
+ * own archetype do that, so nothing else leads there.
  */
 const needsAfter = needs => needs.map(say => { const rest = restOf(say); return rest === null ? -1 : needs.indexOf(rest); });
-/** The same for one need, in words; null for those of other cards. A Ritual Monster isn't one of the Extra Deck. */
-const restOf = say => { const [all, rest = ''] = /^a way to (?!Ritual)\w+ Summon \{0\}(?:, and (.+))?$/.exec(say) || []; return all ? rest : null; };
+/** The same for one need, in words; null for those of other cards. */
+const restOf = say => {
+    if (say === SENT) return 'a way to send {0} from the field to the GY';
+    const [, rest = ''] = /^[^,]*Summon \{0\}(?:, and (.+))?$/.exec(say) || [];
+    return isSummon(say) ? rest : null;
+};
 
-module.exports = { readCards, readSets, readLinks, readJson, partnerFinder, extraCosts, materialFinder, namedFinder, TRAP, ANY, eachRoute, readVerdict, readLacks, needsAfter, restOf, push, DATA_DIR };
+module.exports = { readCards, readSets, readLinks, readJson, partnerFinder, extraCosts, materialFinder, namedFinder, TRAP, ANY, eachRoute, readVerdict, readLacks, needsAfter, restOf, isSummon, SENT, push, DATA_DIR };

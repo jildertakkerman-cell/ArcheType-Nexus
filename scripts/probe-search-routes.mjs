@@ -32,11 +32,14 @@
 //    engine accepts for that monster (materialFinder() in lib/search-data.js says which ones to offer it).
 //    Some can also be Summoned by a rule of their own, "by using 1 "Zoodiac" monster you control" (ownWayOf() in
 //    lib/search-needs.js). The engine then says whether their usual materials were there as well, as the map quotes one of the two.
+//    And some get a card out of the Deck when they're sent to the GY. So a route that ends with a card that can send one
+//    there from the Extra Deck, as Nadir Servant does, is played with each of those.
 // 4. What such a monster gets out of the Deck is known from the routes that start with it. "A gets B, both make C, and
 //    that gets D" is put together from those two, so it isn't written down; but it's checked for every A, B and C, and
 //    the cards that C doesn't get there, for instance because B's effect only allows Dragons, are listed ("lacks"). D can
 //    also be an Extra Deck monster that's Summoned with C, such as Dark Magician of Destruction by banishing it, for which a
-//    Spell has to be activated that turn. With two cards like B that's a route of four steps, the only ones there are.
+//    Spell has to be activated that turn. With two cards like B that's a route of four steps, the only ones there are. When
+//    C only gets D in the GY, and the cards before it don't send it there, a way to do that is what the route still needs.
 // 5. Tries which cards can send one to the GY, for the routes that need that: "a way to send Rainbow Bridge of Salvation to
 //    the GY, such as Ariane the Labrynth Servant".
 // 6. Writes scripts/data/search-routes.json, for build-search-links.js:
@@ -49,7 +52,7 @@
 //               Extra Deck, x the field, Summoned with the route's own cards, o the same by a rule of its own), and per "+"
 //               a card that also has to be in the Deck. A "?" is a verdict from before one of the cards changed, when
 //               there was no time left to play it again. Of the Extra Deck monsters only the ones that can be Summoned are
-//               here
+//               here, and with a "g" those that the card before them sends to the GY
 //      senders  for the needs that say "a way to send it to the GY", to Tribute or to destroy it: per card, where it is then
 //               (h hand, f field, s Set or in the Field Zone) and the kind of way, the cards that do so, of the archetypes of
 //               the routes' first cards
@@ -70,7 +73,7 @@ import { fetchEngine, engineCards, matchCards, scriptReader } from './lib/engine
 import { createPlayer, attributesIn, waysIn, goesOn, summonsIn, inCenter, declares, mixes, HELP, READY_TRAP, PLAIN } from './lib/route-player.mjs';
 
 const require = createRequire(import.meta.url);
-const { readCards, readLinks, readJson, partnerFinder, materialFinder, namedFinder, TRAP, ANY, eachRoute, readVerdict, restOf, push } = require('./lib/search-data.js');
+const { readCards, readLinks, readJson, partnerFinder, materialFinder, namedFinder, TRAP, ANY, eachRoute, readVerdict, restOf, isSummon, SENT, push } = require('./lib/search-data.js');
 
 const { toGy, homeOf, shiftSay, ownWayOf } = require('./lib/search-needs.js');
 
@@ -91,6 +94,9 @@ const EXTRA_TYPES = 0x40 | 0x2000 | 0x800000 | 0x4000000; // the same in cards.c
 const EXTRA_DECK = kind => kind >= 3 && kind <= 6, FUSION = 3, TRAP_CARD = 8;
 /** Whether a card with this text Fusion Summons something: "Fusion Summon 1 Fusion Monster from your Extra Deck". */
 const fuses = text => /\bFusion Summon (?:1|a|an|any|that|it)\b|\bFusion Summon\b[^.]*\bfrom your Extra Deck\b/.test(text);
+
+/** Whether a card with this text sends something from the Extra Deck to the GY, by its effect or as its cost. */
+const buriesExtra = text => /\bsend[^.●]*\bExtra Deck\b[^.●]*\b(?:GY|Graveyard)\b/i.test(text.replace(/\s+/g, ' '));
 
 // ---------- The routes ----------
 
@@ -267,6 +273,7 @@ async function main() {
             if (ids.some(id => !codes.has(id))) throw new Error('one of these cards is unknown');
             const player = await createPlayer(engine), last = byId.get(ids.at(-1)), route = ids.map(id => codes.get(id)), steps = stepsOf(ids).map(step => partners(...step));
             let result = player.check(route, about(ids, steps));
+            if (!result.ok && ids.slice(1).some(id => EXTRA_DECK(byId.get(id).kind))) result = player.check(route, { ...about(ids, steps), buries: true });
             if (!result.ok && last.kind === FUSION) { // with materials that the route doesn't have
                 const materials = player.materials(route.at(-1), materialFinder(cards, readJson(path.join(DATA, 'search-links-engine.json')))(last).map(c => codes.get(c.id)).filter(Boolean));
                 result = player.check(route, { ...about(ids, [...steps.slice(0, -1), materials.map(code => idOf.get(code))]), needs: [0, HELP.findIndex(h => h.materials && h.at === ids.length - 1)], materials });
@@ -396,7 +403,7 @@ async function main() {
         // One that starts in the Extra Deck needs a way to be Summoned already, so its second step can only need what its first one does
         const needsOf = ([a, b, to]) => {
             const first = verdictOf(a, b).need, second = verdictOf(b, to).need, also = after(first);
-            if (also < 0 || !second || second === also) return [first];
+            if (!isSummon(says[first]) || !second || second === also) return [first];
             return also ? [] : HELP.flatMap((h, need) => (h.way === HELP[first].way && h.also === second ? [need] : []));
         };
         const fromExtra = route => { const needs = needsOf(route); return needs[0] >= kinds ? { only: says[needs[0]] } : { needs }; };
@@ -429,14 +436,14 @@ async function main() {
             const verdict = (made.get(route.slice(0, n + 1).join(' ')) || none).get(id);
             return verdict !== undefined && [0, need].includes(readVerdict(verdict).need);
         });
-        const none = new Map(), newExtra = [...inExtra].filter(id => !still(id));
-        const earlier = new Map();      // the same from last week
+        const none = new Map(), newExtra = [...inExtra].filter(id => !still(id)), isBuried = verdict => readVerdict(verdict).landed.at(-1) === 'g';
+        const earlier = new Map(), buriedEarlier = new Map(); // the same from last week, and those that were sent to the GY
         [verdicts, old].forEach((map, isOld) => map.forEach((verdict, key) => {
             const at = key.lastIndexOf(' '), id = Number(key.slice(at + 1));
             if (!inExtra.has(id) || !verdict) return;
-            const route = key.slice(0, at);
-            if (!earlier.has(route)) earlier.set(route, new Map());
-            earlier.get(route).set(id, { verdict, isOld: !!isOld });
+            const route = key.slice(0, at), its = isBuried(verdict) ? buriedEarlier : earlier;
+            if (!its.has(route)) its.set(route, new Map());
+            its.get(route).set(id, { verdict, isOld: !!isOld });
         }));
         [verdicts, old].forEach(map => map.forEach((_, key) => { if (inExtra.has(Number(key.slice(key.lastIndexOf(' ') + 1)))) map.delete(key); }));
         const seenBefore = route => route.every(still) && !left.made.has(route.join(' ')) && (route.length < 2 || workedBefore.has(route.join(' ')));
@@ -495,6 +502,44 @@ async function main() {
             console.log(`After ${list[0].length - 1} step${list[0].length === 2 ? '' : 's'}: ${list.reduce((sum, route) => sum + (made.get(route.join(' ')) || none).size, 0)} Summons from the Extra Deck, ${done.size} of ${list.length} routes looked at; ${fusions.length - unplayed} of ${fusions.length} Fusion Summons played.`);
         }
 
+        // The monsters that get something out of the Deck in the GY, after the cards that send them there from the Extra Deck
+        const buried = new Map();       // route -> Extra Deck monster -> verdict
+        const inGy = [...new Set(one.filter(([a, to]) => inExtra.has(a) && says[verdictOf(a, to).need] === SENT).map(([a]) => a))];
+        const seenInGy = new Set([...buriedEarlier.values()].flatMap(found => [...found.keys()])), buriers = new Set(cards.filter(c => able(c) && buriesExtra(c.text)).map(c => c.id));
+        /** What a card by itself needs to send one, when that's something that its own text asks for. */
+        const namedAt = (id, need) => ({ ...namedCodes(id).find(n => n.say.replace('{}', '{0}') === says[need]), at: 0 });
+        const buries = (route, id, verdict) => { const key = route.join(' '); if (!buried.has(key)) buried.set(key, new Map()); buried.get(key).set(id, verdict); };
+        for (const list of levels) {
+            const burials = list.filter(route => buriers.has(route.at(-1)) && howOf(route).need < kinds).flatMap(route => inGy.filter(id => !route.includes(id) && !(made.get(route.join(' ')) || none).has(id)).flatMap(id => {
+                const last = (buriedEarlier.get(route.join(' ')) || none).get(id), key = `${route.join(' ')} ${id}`, { need, partners: beside } = howOf(route);
+                const alone = route.length > 1 ? (buried.get(`${route.at(-1)}`) || none).get(id) : '0', own = alone === undefined ? {} : readVerdict(alone);
+                // One that needs a certain card, or something that happens to its first one, isn't tried after other cards
+                if (own.need === undefined || own.need >= kinds || /\{/.test(says[own.need]) || (need && own.need && need !== own.need)) return [];
+                if (seenBefore(route) && still(id) && seenInGy.has(id) && !left.made.has(key) && !(last && last.isOld)) {
+                    if (last) buries(route, id, last.verdict);
+                    return [];
+                }
+                const costs = route.length > 1 ? own.partners : partners(route.at(-1), id);
+                return [{ route, id, last, about: { ...about([...route, id], [...stepsOf(route).map(() => beside), [...new Set([...beside, ...costs])]]), buries: true, pairs: [], ...(route.length > 1 && { needs: need ? [need] : [0, own.need].slice(0, own.need ? 2 : 1) }) } }];
+            }));
+            const over = new Map(burials.map(b => [`${b.route.join(' ')} ${b.id}`, b]));
+            if (burials.length) {
+                await crewed().play('check', burials.map(({ route, id, about }) => ({ key: `${route.join(' ')} ${id}`, route: toCodes([...route, id]), about })), one => {
+                    const { route, id } = over.get(one.key);
+                    // Not when it takes two things: nothing here can play that again with what the monster gets
+                    if (one.first && (!one.say || namedAt(route[0], placeFor(one.say)).fields)) buries(route, id, [one.say ? placeFor(one.say) + one.landed : one.first, ...one.partners.map(code => idOf.get(code))].join('+'));
+                    over.delete(one.key);
+                    played++;
+                    duels += one.duels;
+                });
+                over.forEach(({ route, id, last }, key) => { // as above
+                    leftMade.add(key);
+                    if (last) buries(route, id, last.verdict);
+                });
+            }
+            console.log(`After ${list[0].length - 1} step${list[0].length === 2 ? '' : 's'}: ${list.reduce((sum, route) => sum + (buried.get(route.join(' ')) || none).size, 0)} times one of ${inGy.length} monsters is sent from the Extra Deck to the GY; ${burials.length - over.size} of ${burials.length} played.`);
+        }
+
         // What those monsters don't get out of the Deck there, and which others can't be Summoned with them
         const goals = new Map();        // Extra Deck monster -> what else its search needs -> the cards it gets
         const madeWith = id => made.get(`${id}`) || none;
@@ -503,13 +548,16 @@ async function main() {
             if (also < 0) return;
             const group = partners.length ? `${also} ${to}` : also; // what needs another card in the Deck goes alone: the others there could do that card's work
             if (!goals.has(a)) goals.set(a, new Map());
-            if (!goals.get(a).has(group)) goals.get(a).set(group, { need: also < kinds ? also : 0, cards: [], beside: [], ...(also >= kinds && { named: namedCodes(a).find(n => n.say.replace('{}', '{0}') === says[also]) }) });
+            if (!goals.get(a).has(group)) {
+                const event = !isSummon(says[need]) && toGy(says[also]);
+                goals.get(a).set(group, { need: also < kinds && !event ? also : 0, cards: [], beside: [], inGy: says[need] === SENT, ...(event ? { named: { fields: [[]], act: event.way } } : also >= kinds && { named: namedCodes(a).find(n => n.say.replace('{}', '{0}') === says[also]) }) });
+            }
             goals.get(a).get(group).cards.push(codes.get(to));
             goals.get(a).get(group).beside.push(...toCodes(partners));
         });
         inExtra.forEach(a => madeWith(a).forEach((verdict, to) => {
             const { need, partners } = readVerdict(verdict), also = after(need);
-            if (also < 0) return;
+            if (!isSummon(says[need])) return;
             const group = `${also} Extra Deck ${partners.join(' ')}`;
             if (!goals.has(a)) goals.set(a, new Map());
             if (!goals.get(a).has(group)) goals.get(a).set(group, { need: also, cards: [], beside: toCodes(partners), isMade: true });
@@ -518,24 +566,24 @@ async function main() {
         const lacks = new Map(), lacksBefore = new Map(), leftLacks = new Set();
         Object.entries(before.lacks || {}).forEach(([id, lists]) => Object.entries(lists).forEach(([cards, routes]) => routes.split(',').forEach(route => lacksBefore.set(`${route} ${id}`, cards))));
         const lookedAgain = new Set([...left.made].map(key => Number(key.split(' ')[0]))); // these can have more goals now
-        const sameGoals = new Set(again ? [] : [...goals.keys()].filter(id => still(id) && !lookedAgain.has(id) && sameNames(id) && one.every(([a, to]) => a !== id || still(to)) && [...madeWith(id).keys()].every(still)));
-        const checks = [...made].flatMap(([key, found]) => [...found].filter(([id]) => goals.has(id)).map(([id, verdict]) => ({ route: [...key.split(' ').map(Number), id], id, verdict })))
-            .filter(({ route, id }) => {
-                const key = route.join(' '), isKnown = sameGoals.has(id) && seenBefore(route.slice(0, -1)) && !left.lacks.has(key) && (earlier.get(route.slice(0, -1).join(' ')) || none).has(id);
+        const sameGoals = new Set(again ? [] : [...goals.keys()].filter(id => still(id) && !lookedAgain.has(id) && sameNames(id) && (seenInGy.has(id) || !inGy.includes(id)) && one.every(([a, to]) => a !== id || still(to)) && [...madeWith(id).keys()].every(still)));
+        const checks = [made, buried].flatMap((all, atGy) => [...all].flatMap(([key, found]) => [...found].filter(([id]) => goals.has(id)).map(([id, verdict]) => ({ route: [...key.split(' ').map(Number), id], id, verdict, atGy: !!atGy }))))
+            .filter(({ route, id, atGy }) => {
+                const key = route.join(' '), isKnown = sameGoals.has(id) && seenBefore(route.slice(0, -1)) && !left.lacks.has(key) && ((atGy ? buriedEarlier : earlier).get(route.slice(0, -1).join(' ')) || none).has(id);
                 if (isKnown && lacksBefore.has(key)) lacks.set(key, lacksBefore.get(key));
                 return !isKnown;
             }).sort((a, b) => a.id - b.id); // a process gets the cards of one monster ready once
         if (checks.length) {
             checks.forEach(({ route }) => leftLacks.add(route.join(' ')));
-            await crewed().play('lacks', checks.map(({ route, id, verdict }) => {
-                const { need, partners } = readVerdict(verdict);
-                return { key: route.join(' '), route: toCodes(route), about: { ...about([...route, 0], []), materials: toCodes(madeOf.get(id) || []) }, how: { need, partners: toCodes(partners) }, goals: [...goals.get(id).values()].filter(goal => !need || !(goal.need || goal.named)) };
+            await crewed().play('lacks', checks.map(({ route, id, verdict, atGy }) => {
+                const { need, partners } = readVerdict(verdict), all = [...goals.get(id).values()];
+                return { key: route.join(' '), route: toCodes(route), about: { ...about([...route, 0], []), materials: toCodes(madeOf.get(id) || []) }, how: { need: need < kinds ? need : 0, partners: toCodes(partners), buries: atGy }, goals: atGy ? all.filter(goal => goal.inGy).map(goal => ({ ...goal, need: 0, named: need < kinds ? undefined : namedAt(route[0], need) })) : all.filter(goal => !need || !(goal.need || goal.named)) };
             }), ({ key, lacks: ids }) => {
                 leftLacks.delete(key);
                 if (ids.length) lacks.set(key, ids.map(code => idOf.get(code)).sort((a, b) => a - b).join(' '));
             });
         }
-        console.log(`${goals.size} of the Extra Deck monsters get cards out of the Deck or can be used for another one; after ${lacks.size} of the ${[...made].reduce((sum, [, found]) => sum + [...found.keys()].filter(id => goals.has(id)).length, 0)} ways to make one they don't get all of them.`);
+        console.log(`${goals.size} of the Extra Deck monsters get cards out of the Deck or can be used for another one; after ${lacks.size} of the ${[...made, ...buried].reduce((sum, [, found]) => sum + [...found.keys()].filter(id => goals.has(id)).length, 0)} ways to make one they don't get all of them.`);
 
         // "A way to send it to the GY": which cards of the archetype that the route starts with are one
         const sent = says.map(say => toGy(say)), tails = new Map(); // "card where way" -> what it gets there, and the archetypes that want to know
@@ -585,7 +633,7 @@ async function main() {
         };
         [...routes].filter(key => verdicts.has(key)).forEach(key => keep(key.split(' ').map(Number), verdicts.get(key), late.has(key)));
         const inDeck = good;
-        made.forEach((found, key) => found.forEach((verdict, id) => keep([...key.split(' ').map(Number), id], verdict, false)));
+        [made, buried].forEach(all => all.forEach((found, key) => found.forEach((verdict, id) => keep([...key.split(' ').map(Number), id], verdict, false))));
         console.log(`${good} routes work, to ${reached.size} cards, ${good - inDeck} of them to the Extra Deck. Played ${played} in ${duels} duels; ${changed} had a card that changed${undone ? `; ${undone} are left for the next time` : ''}.`);
         // Of the routes that were played again. Those to the Extra Deck aren't in here
         const lost = [...old].filter(([key, verdict]) => verdict && !verdicts.get(key)).map(([key]) => key.split(' ').map(id => (byId.get(Number(id)) || { name: id }).name).join(' > '));

@@ -4,7 +4,7 @@
 // Summons Live☆Twin Ki-sikil from your Deck.", with the cards of each stair, for scripts/build-search-links.js.
 'use strict';
 
-const { eachRoute, readVerdict, restOf, push } = require('./search-data');
+const { eachRoute, readVerdict, isSummon, push } = require('./search-data');
 
 const FUSION = 3, SPELL = 7;
 const HOW = { 3: 'Special Summon', 4: 'Synchro Summon', 5: 'Xyz Summon', 6: 'Link Summon' }; // from the Extra Deck, with the cards on the field
@@ -33,7 +33,7 @@ function doorsIn(cards, { routes, needs }) {
         if (!verdict || route.length !== 2 || !door || !card || !isOpen(door) || isExtra(card) || card.forbidden) return;
         const { need, landed, partners } = readVerdict(verdict);
         // One that needs something else besides, such as a DARK monster in the GY, may have it at the end of a climb
-        if (restOf(needs[need]) !== null && !partners.length && !'gb'.includes(landed)) push(doors, door, { card, need });
+        if (isSummon(needs[need]) && !partners.length && !'gb'.includes(landed)) push(doors, door, { card, need });
     });
     return doors;
 }

@@ -5,12 +5,14 @@
  *
  * The data comes from scripts/build-search-links.js, in assets/data/search-links/: every route in it was played to the
  * end in the duel engine (scripts/probe-search-routes.mjs), from turn one's opening hand. Of the routes over an Extra
- * Deck monster only the halves are there, what makes it and what it gets then: join() puts them together, but for what the
- * engine found that it doesn't get there ("lacks").
+ * Deck monster only the halves are there, what makes it or sends it to the GY and what it gets then: join() puts them
+ * together, but for what the engine found that it doesn't get there ("lacks").
  *   routes.json      needs: what a route can need besides its first card, with "{1}" for its second card; the first one
  *                    is '': it works on its own
  *                    after: per one of those what's left of it when other cards make the Extra Deck monster that a
  *                    route starts with, as a place in needs; -1 when it isn't about that
+ *                    sent: the place in needs of "a way to send {0} to the GY": what such a monster gets with that, it
+ *                    also gets when the card before it does so
  *                    cards: [passcode, name, kind, "FIRE Level 1 Pyro", place of its archetype in map.json's stars or
  *                    -1, 1 when a route leads to it, 2 when one starts with it or 3 for both, 4 and 8 when that's only
  *                    so later in the game, and when it has them its
@@ -127,12 +129,12 @@ window.SearchMapRoutes = (function () {
             const wayOf = ([need, ending, ...hops]) => {
                 const links = hops.map(n => steps[n]), last = byId.get(links[links.length - 1][1]);
                 const [what, beside] = [].concat(need), [end, lack] = [].concat(ending), needs = data.needs[what], own = [byId.get(links[0][0]), ...links.map(l => byId.get(l[1]))];
-                const at = placeIn(needs);
+                const at = placeIn(needs), isSummon = /^a way to (?!Ritual)\w+ Summon \{0\}/.test(needs);
                 return {
                     cards: own, links: links.map(([, , kind, say]) => ({ kind, say: says[say] })),
                     // what: its place in needs; needAt: the card of the route it's for
-                    // rest: what's left of it once the Extra Deck monster that it starts with is there
-                    what, rest: data.after[what] < 0 ? undefined : fill(data.needs[data.after[what]], own), need: fill(needs, own), needAt: at, beside: beside === undefined ? '' : besides[beside], end: whereSay(end, cards[last]), land: end,
+                    // rest: what's left of it once the Extra Deck monster that it starts with is Summoned
+                    what, rest: !isSummon || data.after[what] < 0 ? undefined : fill(data.needs[data.after[what]], own), need: fill(needs, own), needAt: at, beside: beside === undefined ? '' : besides[beside], end: whereSay(end, cards[last]), land: end,
                     lacks: lack === undefined ? null : new Set(lacks[lack].map(id => byId.get(id)))
                 };
             };
@@ -154,11 +156,12 @@ window.SearchMapRoutes = (function () {
         }
 
         /**
-         * A route that makes an Extra Deck monster and then a step from there; null when that can't be: it doesn't get the
+         * A route that makes an Extra Deck monster, or sends it to the GY, and then a step from there; null when that can't be: it doesn't get the
          * card there, there are too many steps, or each of them needs something.
          */
         function join(first, second) {
-            const goal = second.cards[1], left = data.after[second.what];
+            // In the GY it gets what it needed a way to get there for, and nothing else
+            const goal = second.cards[1], left = first.land !== 'g' ? data.after[second.what] : second.what === data.sent ? 0 : -1;
             if (left < 0 || (left && first.what) || first.links.length >= MOST_STEPS || first.cards.includes(goal) || (first.lacks && first.lacks.has(goal))) return null;
             const monster = first.cards.length - 1, says = data.needs[left]; // "{0}" in there is the monster
             return {
