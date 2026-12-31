@@ -155,7 +155,8 @@ function reader(cards, sets) {
             const after = s.slice(last.index + last[0].length).trim();
             const list = names.map(q => plain(q[1]));
             // "Snake-Eye" monster: an archetype. "Exchange of the Spirit": a card.
-            if (/^(?:(?:\([^)]*\)|[A-Z][A-Za-z-]*|\d+|or|lower|higher|non-\S+) )*(?:monsters?|cards?|spells?|traps?|spells?\/traps?|tuners?)\b/i.test(after)) {
+            // Each word may fit only one of the alternatives, or a long phrase takes exponential time to refuse.
+            if (/^(?:(?:\([^)]*\)|[a-z][a-z-]*|\d+|non-[a-z-]*[^\sa-z-]\S*) )*(?:monsters?|cards?|spells?|traps?|spells?\/traps?|tuners?)\b/i.test(after)) {
                 const f = list.map(family);
                 all.push(c => f.some(x => x.has(c.id)));
             } else {
