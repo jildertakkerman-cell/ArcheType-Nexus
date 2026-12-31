@@ -352,10 +352,14 @@ function eachRoute(routes, seen) {
     }));
 }
 
-/** "0hf+12345678": { need: a place in "needs", landed: per card where it went, partners: passcodes it needs in the Deck }. */
+/**
+ * "0hf+12345678": { need: a place in "needs", landed: per card where it went, partners: passcodes it needs in the Deck,
+ * own: whether its last card, an Extra Deck monster, was Summoned by a rule of its own. That's an "o" for the last card, which
+ * is an "x" in `landed` like the others that were Summoned with the route's cards }.
+ */
 function readVerdict(verdict) {
     const [first, ...partners] = verdict.split('+'), [, need, landed] = /^(\d+)(\w*)$/.exec(first);
-    return { need: Number(need), landed, partners: partners.map(Number) };
+    return { need: Number(need), landed: landed.replace('o', 'x'), partners: partners.map(Number), own: landed.endsWith('o') };
 }
 
 /** "lacks" of search-routes.json: per route that ends with an Extra Deck monster the passcodes it doesn't get there. */

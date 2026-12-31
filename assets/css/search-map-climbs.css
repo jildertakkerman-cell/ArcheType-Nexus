@@ -1,0 +1,186 @@
+/*
+ * A climb on the Search map, drawn as stairs over the map with its moves in the list (assets/js/search-map-climbs.js). Everything
+ * else of the page is in search-map.css and search-map-paths.css, which come first.
+ */
+
+/* The map and what's on it make way; its own backdrop stays, and so do the speaker, the way back and the arrows to the other ways */
+.sm-stage.has-climb > :not(.sm-climb, .sm-music, .sm-top, .sm-ways),
+.has-climb .sm-trail { visibility: hidden; }
+
+.sm-climb {
+    --lime: #a3e635;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+}
+.sm-stage:not(.has-climb) .sm-climb { display: none; }
+.sm-climb.is-new { animation: sm-climb-in 0.22s ease-out; }
+@keyframes sm-climb-in {
+    from { opacity: 0; }
+}
+.sm-climb svg {
+    position: absolute;
+    left: 0;
+    top: 0;
+    pointer-events: none;
+}
+.sm-climb stop { stop-color: var(--lime); }
+.sm-climb-line {
+    stroke: var(--lime);
+    stroke-width: 2.5;
+}
+.sm-climb-glow {
+    stroke: var(--lime);
+    stroke-width: 9;
+    stroke-opacity: 0.22;
+}
+
+.sm-climb ol {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+.sm-climb li {
+    position: absolute;
+    text-align: center;
+    pointer-events: none; /* beside the card it would lie over the stair next to it */
+    transition: opacity 0.18s ease;
+}
+.sm-climb li > * { pointer-events: auto; }
+.sm-climb.is-lit li:not(.is-on) { opacity: 0.35; }
+.sm-climb li button {
+    display: block;
+    max-width: 100%;
+    margin: 0 auto;
+    padding: 0;
+    line-height: 1.27;
+}
+.sm-climb li button:focus-visible { outline: none; }
+.sm-climb li button:focus-visible img { outline: 3px solid var(--cb-accent); outline-offset: 5px; }
+.sm-climb li button img {
+    --ring: var(--lime);
+    display: block;
+    margin: 0 auto;
+    border-radius: 5px;
+    background: var(--cb-surface);
+    box-shadow: 0 0 0 2px var(--ring), 0 0 18px color-mix(in srgb, var(--ring) 33%, transparent);
+}
+.sm-climb .is-start button img { --ring: #e6ebf3; }
+.sm-climb .is-door button img { box-shadow: 0 0 0 3px var(--ring), 0 0 27px color-mix(in srgb, var(--ring) 33%, transparent); }
+.sm-climb .is-end button img {
+    --ring: var(--ink);
+    box-shadow: 0 0 0 3px var(--ring), 0 0 27px color-mix(in srgb, var(--ring) 33%, transparent);
+}
+.sm-climb.is-bare li button img { border-radius: 3px; }
+.sm-climb li button b {
+    display: block;
+    margin-top: 20px; /* under the line that the card stands on */
+    padding: 0 8px;
+    font-size: 15px;
+    font-weight: 600;
+    text-wrap: balance;
+    overflow-wrap: break-word;
+    color: #fff;
+}
+.sm-climb li button span {
+    display: block;
+    margin-top: 3px;
+    padding: 0 6px;
+    font-size: 14px;
+    text-wrap: balance;
+    color: var(--cb-muted);
+}
+.sm-climb .is-end button span { color: var(--cb-text); }
+.sm-climb li button i {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    margin-right: 7px;
+    border-radius: 50%;
+    background: var(--ink);
+}
+.sm-climb.is-named li button b { font-size: 14px; }
+.sm-climb.is-named li button span { font-size: 13px; }
+
+/* What a monster is made with, and what comes to it */
+.sm-climb-piles {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px 14px;
+    margin-top: 11px;
+    text-align: left;
+}
+.sm-climb-piles span {
+    display: block;
+    margin-bottom: 5px;
+    font-size: 13px;
+    line-height: 16px;
+    color: var(--cb-muted);
+}
+.sm-climb-piles p {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+    margin: 0;
+}
+.sm-climb-piles img {
+    border-radius: 2px;
+    background: var(--cb-surface);
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.18);
+}
+.sm-climb-piles b {
+    padding-left: 4px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+/* ---------- The list ---------- */
+
+.sm-climb-moves {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0 -10px;
+    padding: 0;
+    list-style: none;
+}
+.sm-climb-moves button {
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    width: 100%;
+    padding: 8px 10px;
+    border-radius: 11px;
+    text-align: left;
+    font-size: 14px;
+    line-height: 1.36;
+    transition: background-color 0.18s ease;
+}
+.sm-climb-moves b {
+    flex: none;
+    width: 17px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: #a3e635;
+}
+.sm-climb-moves .sm-thumb { margin-top: 2px; }
+.sm-climb-moves span { min-width: 0; }
+.sm-climb-moves .is-on,
+.sm-climb-moves [aria-pressed="true"] { background: rgba(163, 230, 53, 0.14); }
+.sm-side p.sm-climb-note {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--cb-surface-2);
+    font-size: 14px;
+    line-height: 1.43;
+    color: var(--cb-text);
+}
+.sm-climb-note + .sm-climb-note { margin-top: 6px; }
+
+@media (prefers-reduced-motion: reduce) {
+    .sm-climb.is-new { animation: none; }
+    .sm-climb li,
+    .sm-climb-moves button { transition: none; }
+}

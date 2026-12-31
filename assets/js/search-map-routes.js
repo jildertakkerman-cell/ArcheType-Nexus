@@ -19,6 +19,10 @@
  *                    roles: what a card does, the gameplay tags of the All cards page: "Negate", "Bounce"
  *                    later: why a card can't find another one on turn one, by the names in LATER
  *                    examples: [from passcode, to passcode], 0 for any card
+ *                    climbs: from a card to others that have no route which needs nothing else, over a few Extra Deck
+ *                    monsters: [place in cards, which one it is in climbs/<passcode>.json, where the last card goes, the monsters in
+ *                    between, the cards it leads to]. They were played with the test decks (scripts/probe-search-climbs.mjs),
+ *                    and are shown as stairs: see search-map-climbs.js
  *                    files: how many of these there are:
  *   routes/<n>.json  the cards whose passcode divided by "files" leaves n
  *                    cards: per passcode [every route to it, every route that starts with it], best first; a route is
@@ -41,6 +45,7 @@ window.SearchMapRoutes = (function () {
     const MOST = 15;                    // cards of one number of steps that stand on the map; the list has them all
     const MOST_BESIDE = 4;              // other cards for the same step
     const MOST_STEPS = 4;               // over an Extra Deck monster; other routes have 3 at most
+    const CLIMB = MOST_STEPS + 1;       // the climbs come after those, all together
     const MOST_OVER = 40;               // ways from one card to another over an Extra Deck monster
     const EXTRA_FILE = 'extra';
     const SMALL = 0.3, GAP = 0.07;      // sizes are in the units of a constellation, as in search-map.js
@@ -49,6 +54,7 @@ window.SearchMapRoutes = (function () {
     const isExtra = card => card.kind >= 3 && card.kind <= 6;
     const push = (map, key, value) => { if (map.has(key)) map.get(key).push(value); else map.set(key, [value]); };
     const count = (n, word) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
+    const stepsOf = way => (way.climb ? CLIMB : way.links.length), stepsSay = steps => (steps === CLIMB ? 'Climbs' : count(steps, 'step'));
 
     /** Where a card is after it's found. */
     function whereSay(end, card) {
@@ -161,15 +167,25 @@ window.SearchMapRoutes = (function () {
             };
         }
         const known = way => way.cards.slice(1, -1).reduce((sum, i) => sum + i, 0) / Math.max(1, way.cards.length - 2); // the most played cards come first
+        // A climb is a way too; its links don't say anything
+        const LANDS = { h: ['h', 0], f: ['f', 1], F: ['f', 1], g: ['g', 3] }, climbsFrom = new Map(), climbsTo = new Map(); // place -> [[the other card, way], ...]
+        (data.climbs || []).forEach(([start, at, to, over, goals]) => goals.forEach(goal => {
+            const [land, kind] = LANDS[to] || ['s', 2], made = { kind: 4, say: '' };
+            const way = { cards: [start, ...over, goal], links: [...over.map(() => made), { kind, say: '' }], what: 0, need: '', needAt: 0, beside: '', end: whereSay(land, cards[goal]), land, lacks: null, climb: { start: cards[start].id, at } };
+            push(climbsFrom, start, [goal, way]);
+            push(climbsTo, goal, [start, way]);
+        }));
+        const climbsOf = (a, b) => (climbsFrom.get(a) || []).filter(([goal]) => goal === b).map(([, way]) => way);
+
         const byWorth = (a, b) => !!a.need - !!b.need || a.links.length - b.links.length || !!a.beside - !!b.beside || known(a) - known(b);
         /** The Extra Deck monsters that a card makes, with the ways to do it. */
         const makes = a => [...(outOf.get(a) || none)].filter(([card]) => isExtra(cards[card]));
-        /** All ways from a to b. */
+        /** All ways from a to b, a climb after the others. */
         function waysOf(a, b) {
-            const direct = (into.get(b) || none).get(a) || [];
+            const climbs = climbsOf(a, b), direct = (into.get(b) || none).get(a) || [];
             const over = makes(a).flatMap(([middle, firsts]) => ((into.get(b) || none).get(middle) || []).filter(way => way.links.length === 1)
                 .flatMap(second => firsts.map(first => join(first, second)).filter(Boolean)));
-            return over.length ? [...direct, ...over.sort(byWorth).slice(0, MOST_OVER)].sort((x, y) => !!x.need - !!y.need || x.links.length - y.links.length) : direct;
+            return [...(over.length ? [...direct, ...over.sort(byWorth).slice(0, MOST_OVER)].sort((x, y) => !!x.need - !!y.need || x.links.length - y.links.length) : direct), ...climbs];
         }
         /** Everything that a gets you to; over an Extra Deck monster the best way with each of those. */
         function waysFrom(a) {
@@ -183,6 +199,13 @@ window.SearchMapRoutes = (function () {
                 over.add(goal);
             }));
             over.forEach(goal => all.get(goal).sort(byWorth));
+            (climbsFrom.get(a) || []).forEach(([goal, way]) => push(all, goal, way));
+            return all;
+        }
+        /** Everything that gets you to b. */
+        function waysTo(b) {
+            const all = new Map([...(into.get(b) || none)].map(([card, ways]) => [card, [...ways]]));
+            (climbsTo.get(b) || []).forEach(([start, way]) => push(all, start, way));
             return all;
         }
 
@@ -198,7 +221,7 @@ window.SearchMapRoutes = (function () {
         }
         /**
          * What gets through a filter, of [{ card, ways }]: { total, levels: { steps, list: [{ card, way }] } per number of
-         * steps of the best way that does, tally }. tally says for each of the lists how many cards there would be with
+         * steps of the best way that does, CLIMB for a climb, tally }. tally says for each of the lists how many cards there would be with
          * a choice, Map(choice -> cards), and for alone the number.
          */
         function sieve(list, sift) {
@@ -227,8 +250,8 @@ window.SearchMapRoutes = (function () {
                 add('through', passing(ways, 'through').flatMap(middle));
                 if (passing(ways, 'alone').some(way => !way.need)) tally.alone++;
             });
-            const levels = Array.from({ length: MOST_STEPS }, (_, i) => i + 1).map(steps => ({
-                steps, list: hits.filter(({ way }) => way.links.length === steps).sort((a, b) => a.rank - b.rank || !!a.way.need - !!b.way.need || a.card - b.card)
+            const levels = Array.from({ length: CLIMB }, (_, i) => i + 1).map(steps => ({
+                steps, list: hits.filter(({ way }) => stepsOf(way) === steps).sort((a, b) => a.rank - b.rank || !!a.way.need - !!b.way.need || a.card - b.card)
             })).filter(level => level.list.length);
             return { total: hits.length, levels, tally };
         }
@@ -266,7 +289,7 @@ window.SearchMapRoutes = (function () {
             // Of the cards whose files are here
             ways: waysOf,
             /** What leads to a card, or what it leads to: [{ card, ways }], the best way first. */
-            to: b => reach(into.get(b)), from: a => reach(waysFrom(a)), sieve,
+            to: b => reach(waysTo(b)), from: a => reach(waysFrom(a)), sieve,
             later: laterOf, siftLater, lands: (land, card) => whereSay(land, cards[card]),
             /** Why there's no route from a to b, when a does find it: { reason, name, title, say }. */
             why(a, b) {
@@ -284,7 +307,7 @@ window.SearchMapRoutes = (function () {
     function planRoute(ways, at) {
         const { cards, need, needAt } = ways[at], n = cards.length;
         const size = n > 4 ? 0.54 : n > 3 ? 0.6 : 0.68, pitch = [0, 0, 1.9, 1.5, 1.2, 1.02][n], deeper = (n - 1) * 0.07, small = SMALL * RATIO;
-        const peers = ways.filter(way => way.cards.length === n);
+        const peers = ways.filter(way => !way.climb && way.cards.length === n);
         const beside = cards.map((card, i) => [...new Set(peers.map(way => way.cards[i]))].filter(c => c !== card).slice(0, MOST_BESIDE));
         const deep = Math.max(need ? 1.5 : 0, ...beside.map(list => list.length));
         const total = ABOVE + size * RATIO + BELOW + deep * (small + GAP), middle = ABOVE + size * RATIO / 2 - total / 2;
@@ -329,12 +352,12 @@ window.SearchMapRoutes = (function () {
                     x: middle + (column - (b.columns - 1) / 2) * (size + GAP), y: (k % b.rows - (b.rows - 1) / 2) * (high + GAP)
                 });
             });
-            heads.push({ x: middle, y: -b.height / 2 - 0.05, z: 0, lines: [count(b.steps, 'step'), b.total > b.shown.length ? `${b.shown.length} of ${count(b.total, 'card')}` : count(b.total, 'card')] });
+            heads.push({ x: middle, y: -b.height / 2 - 0.05, z: 0, lines: [stepsSay(b.steps), b.total > b.shown.length ? `${b.shown.length} of ${count(b.total, 'card')}` : count(b.total, 'card')] });
             x -= away * (apart + b.width);
         });
         const highest = Math.max(big * RATIO + BELOW * 2, ...blocks.map(b => b.height));
         return { seats, peers: [], wide: all / 2 + 0.12, high: highest / 2 + 0.34, down: [RATIO, 1 / RATIO], heads, extra: null };
     }
 
-    return { read, planRoute, planLevels, ENDS, SORTS, ATTRIBUTES, TRAITS, PROPS, LISTS, OF_MONSTERS, isOpen, siftText, readSift };
+    return { read, planRoute, planLevels, stepsSay, CLIMB, ENDS, SORTS, ATTRIBUTES, TRAITS, PROPS, LISTS, OF_MONSTERS, isOpen, siftText, readSift };
 })();

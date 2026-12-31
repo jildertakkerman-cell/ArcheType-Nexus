@@ -59,4 +59,4 @@ function wideFinder({ out }, homesOf) {
     };
 }
 
-module.exports = { wideFinder, nounOf, HUBS };
+module.exports = { wideFinder, nounOf, HUBS, VERY_WIDE };

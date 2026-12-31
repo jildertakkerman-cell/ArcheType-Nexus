@@ -99,4 +99,21 @@ function senderFinder(senders = {}, byId) {
 const shiftSay = (say, more) => say.replace(/\{(\d)\}/g, (_, at) => `{${Number(at) + more}}`);
 const suchAs = (say, sender) => (sender ? `${say}, such as ${sender.name}` : say);
 
-module.exports = { EVENTS, eventsIn, andSay, toGy, homeOf, weightOf, senderFinder, shiftSay, suchAs };
+/**
+ * How an Extra Deck monster can be Summoned by a rule of its own instead of with the materials in its first line, in the
+ * words of its text: "Once per turn, you can also Xyz Summon "Zoodiac Drident" by using 1 "Zoodiac" monster ...", or
+ * "Special Summoned (from your Extra Deck) by banishing the above cards you control", with that first line before it; ''
+ * when it has none. Not for those that only one card's effect Summons, such as "Mask Change".
+ */
+function ownWayOf(card) {
+    const HIDDEN = '\u0001', hide = part => part.replace(/\./g, HIDDEN); // the dots in a name: "P.U.N.K. JAM FEVER!"
+    const text = card.text.replace(/^[^]*\[ ?Monster Effect ?\]\s*/, '').split(card.name).join(hide(card.name)).replace(/["\u201c][^"\u201c\u201d\n]*["\u201d]/g, hide);
+    const lines = text.split('\n'), parts = text.split(/[.\n\u25cf]/).map(part => part.replace(/^[\s)]+/, '').trim());
+    const also = parts.find(part => /\byou can also (?:\w+ )?Summon\b/i.test(part) && !/\bFusion Summon\b/.test(part));
+    const [, must = ''] = parts.map(part => /\b(?:must (?:first )?be|can only be) (?:either )?(?:.*?\bor )?(Special Summoned\b.*?\bby (?!["\u201c]|other ways|Fusion Summon).*)$/i.exec(part)).find(Boolean) || [];
+    const own = also || must.replace(/,? (?:and|but) (?:cannot|can't) be Special Summoned by other ways.*$/, '');
+    const above = /\bthe above\b/.test(own) ? `${lines[0].trim().replace(/\.$/, '')}. ` : '';
+    return `${above}${own}`.split(HIDDEN).join('.');
+}
+
+module.exports = { EVENTS, eventsIn, andSay, toGy, homeOf, weightOf, senderFinder, shiftSay, suchAs, ownWayOf };

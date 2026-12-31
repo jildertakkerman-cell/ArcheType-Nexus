@@ -5,8 +5,8 @@
 //   node scripts/build-search-links.js           read everything and rebuild
 //   node scripts/build-search-links.js --check   the same, but only report what would change
 //
-// Runs every week after scripts/build-all-cards.js, scripts/probe-search-links.mjs and scripts/probe-search-routes.mjs,
-// from files only (no database):
+// Runs every week after scripts/build-all-cards.js, scripts/probe-search-links.mjs, scripts/probe-search-routes.mjs and
+// scripts/probe-search-climbs.mjs, from files only (no database):
 // 1. Reads each card's searches from its text (scripts/lib/search-links.js explains what counts as a link).
 //    Archetype membership comes from the duel engine's data: cards.cdb and archetype_setcode_constants.lua.
 // 2. Applies the duel engine's verdicts (scripts/data/search-links-engine.json, renewed every week by
@@ -28,6 +28,9 @@
 //                                     (scripts/data/search-routes.json, renewed every week by probe-search-routes.mjs).
 //                                     Also what a card finds without a route: in the Battle Phase, on a later turn, or
 //                                     in a way that no route was found for (scripts/lib/search-later.js reads the reason)
+//      climbs/<passcode>.json         the climbs that start with a card, move by move: over a few Extra Deck monsters to a card
+//                                     that has no route which needs nothing else (scripts/data/search-climbs.json, renewed every
+//                                     week by probe-search-climbs.mjs). routes.json says where they lead to
 //      pages.json                     per deck page the address of its archetype on the map, for the links to it; also
 //                                     other names an archetype goes by ("evilswarm")
 //      cards/<passcode % 64>.json     per card what it finds and what finds it, for the All cards page
@@ -41,13 +44,15 @@ const { plain, KINDS, BY_NAME, OTHER } = require('./lib/search-links');
 const { readCards, readSets, readLinks, readJson, eachRoute, readVerdict, readLacks, needsAfter, push, DATA_DIR } = require('./lib/search-data');
 const { layOut, layOutPast } = require('./lib/search-layout');
 
-const { toGy, weightOf, senderFinder, suchAs } = require('./lib/search-needs');
+const { toGy, weightOf, senderFinder, suchAs, ownWayOf } = require('./lib/search-needs');
 const { REASONS, whyLater } = require('./lib/search-later');
+const { climbWriter, readClimbs, sayLock } = require('./lib/search-climbs');
 
 const ROOT = path.join(__dirname, '..');
 const OUT_DIR = path.join(DATA_DIR, 'search-links');
 const ENGINE_FILE = path.join(ROOT, 'scripts', 'data', 'search-links-engine.json');
 const ROUTES_FILE = path.join(ROOT, 'scripts', 'data', 'search-routes.json');
+const CLIMBS_FILE = path.join(ROOT, 'scripts', 'data', 'search-climbs.json');
 const CHECK_ONLY = process.argv.includes('--check');
 
 const CARD_FILES = 64;      // all-cards.js has the same number (LINK_FILES)
@@ -185,10 +190,10 @@ function everShown(finders, found) {
 
 const FUSION = 3;           // a card's kind
 const inExtra = card => card.kind >= 3 && card.kind <= 6;
-/** What an Extra Deck monster is made of, as it says: its first line. alone: by a single card, which some have a rule of their own for. */
-function materialsOf(card, alone) {
-    const text = card.text.replace(/^[^]*\[ ?Monster Effect ?\]\s*/, ''), [also] = alone ? /\bYou can also \w+ Summon this card [^.]*/.exec(text) || [] : [];
-    return (also || text.split('\n')[0]).replace(/\.$/, '').trim();
+/** What an Extra Deck monster is made of, as it says: its first line, or how it's Summoned by a rule of its own when it was (own). */
+function materialsOf(card, own) {
+    const text = card.text.replace(/^[^]*\[ ?Monster Effect ?\]\s*/, '');
+    return ((own && ownWayOf(card)) || text.split('\n')[0]).replace(/\.$/, '').trim();
 }
 /** The part of a card's text that Summons from the Extra Deck. */
 function summonOf(card) {
@@ -235,11 +240,11 @@ function readRoutes(byId, outOf) {
         return [besideSay(beside.filter(c => before.includes(c.id))), own].filter(Boolean).join(', and ');
     };
     const inGy = new Map(); // route up to a card that's sent to the GY then -> what that takes
-    const add = (ids, { need, landed, partners }, end) => {
+    const add = (ids, { need, landed, partners, own }, end) => {
         const cards = ids.map(id => byId.get(id)), beside = partners.map(id => byId.get(id));
         if ([...cards, ...beside].some(c => !c || c.forbidden)) return;
         const steps = cards.slice(1).map((to, i) => {
-            if (inExtra(to)) return { from: cards[i], to, ...(landed[i] === 'x' ? { kind: 'material', say: materialsOf(to, !i) } : { kind: 'summon', say: summonOf(cards[i]) }) };
+            if (inExtra(to)) return { from: cards[i], to, ...(landed[i] === 'x' ? { kind: 'material', say: materialsOf(to, own) } : { kind: 'summon', say: summonOf(cards[i]) }) };
             const links = linksTo(cards[i], to);
             return links.find(l => l.kind === LANDS[landed[i]]) || links[0];
         });
@@ -288,9 +293,27 @@ function readLater(links, played) {
     return later;
 }
 
+/**
+ * Says of two cards whether the first one gets you to the second without needing anything else, also over an Extra Deck monster. Of those routes
+ * there are only the halves here; search-map-routes.js puts them together by the same rules, in join().
+ */
+function loneRoutes({ after, routes }) {
+    const found = new Set(), makes = new Map(), finds = new Map(), pair = (a, b) => `${a.id} ${b.id}`;
+    routes.forEach(r => {
+        const [first, last] = [r.cards[0], r.cards.at(-1)];
+        if (!r.need) found.add(pair(first, last));
+        if (inExtra(last) && !r.need && r.steps.length < 4) push(makes, first, r);
+        if (inExtra(first) && r.steps.length === 1 && after[r.need] === 0) push(finds, first, last);
+    });
+    makes.forEach((rs, first) => rs.forEach(r => (finds.get(r.cards.at(-1)) || []).forEach(goal => {
+        if (!r.cards.includes(goal) && !(r.lacks || []).includes(goal.id)) found.add(pair(first, goal));
+    })));
+    return (from, to) => found.has(pair(from, to));
+}
+
 // ---------- Files ----------
 
-const FOLDERS = ['.', 'archetypes', 'finders', 'cards', 'routes'];
+const FOLDERS = ['.', 'archetypes', 'finders', 'cards', 'routes', 'climbs'];
 const changed = [];
 const kept = new Set();
 function write(name, text) {
@@ -303,6 +326,31 @@ function write(name, text) {
 }
 /** One row per line, so a new link is a new line in git. */
 const lines = rows => `[\n${rows.map(r => JSON.stringify(r)).join(',\n')}\n]`;
+
+/**
+ * Writes climbs/<passcode>.json for every card that climbs start with; assets/js/search-map-climbs.js describes it. Returns where they lead to,
+ * [{ start, at: which one of its file, land: where the last card goes, over: the Extra Deck monsters, targets }]. onMap has the
+ * names of the archetypes there.
+ */
+function writeClimbs(climbs, byId, deckFiles, onMap) {
+    const { write: tell } = climbWriter(byId), names = new Map(), all = [];
+    Object.entries(deckFiles).forEach(([name, file]) => push(names, file.replace('.json', ''), name));
+    const deckName = deck => { const its = names.get(deck) || [deck]; return its.find(name => onMap.has(name)) || its[0]; };
+    climbs.forEach((its, start) => {
+        const places = new Map(), place = id => { if (!byId.has(id)) return -1; if (!places.has(id)) places.set(id, places.size); return places.get(id); };
+        const known = ids => ids.filter(id => byId.has(id)).map(place);
+        const rows = its.map(({ deck, way, tail, lock, targets }, at) => {
+            const { stairs, moves, last, normal } = tell(start.id, way, tail), land = /m\*d(\w)/.exec(tail)[1];
+            all.push({ start, at, land, over: stairs.slice(1).map(s => byId.get(s.card)), targets });
+            return {
+                deck: deckName(deck), stairs: stairs.map(s => [place(s.card), known(s.made), place(s.by), known(s.deck), known(s.gy)]),
+                moves: moves.map(([id, stair, say]) => [place(id), stair, say]), last, land, normal: normal ? 1 : 0, lock: sayLock(lock)
+            };
+        });
+        write(`climbs/${start.id}.json`, `{\n"cards": ${lines([...places.keys()].map(id => [id, byId.get(id).name]))},\n"climbs": ${lines(rows)}\n}\n`);
+    });
+    return all;
+}
 
 function main() {
     const { index, cards } = readCards();
@@ -427,6 +475,9 @@ function main() {
     const onRoute = new Map();
     const markRoute = (c, bit) => onRoute.set(c, (onRoute.get(c) || 0) | bit);
     routes.forEach(r => { markRoute(r.cards.at(-1), 1); markRoute(r.cards[0], 2); });
+    const byId = new Map(cards.map(c => [c.id, c])), deckFiles = readJson(path.join(DATA_DIR, 'decklists', 'index.json'));
+    const climbs = fs.existsSync(CLIMBS_FILE) ? readClimbs(readJson(CLIMBS_FILE), byId, deckFiles, loneRoutes({ after, routes })) : new Map();
+    climbs.forEach((its, c) => { markRoute(c, 2); its.forEach(climb => climb.targets.forEach(to => markRoute(to, 1))); });
     const later = readLater(out, new Set(routes.map(r => `${r.cards[0].id} ${r.cards.at(-1).id}`))), foundLater = new Map();
     later.forEach((finds, from) => finds.forEach((why, to) => push(foundLater, to, { card: from, ...why })));
     const has = (c, bit) => (onRoute.get(c) || 0) & bit;
@@ -504,14 +555,15 @@ function main() {
 
     // The routes. All of them would be too much to load at once, so a card's file has what one of its pages needs: every
     // route to it, and every route that starts with it.
-    const travellers = [...new Set([...routes.flatMap(r => r.cards), ...later.keys(), ...foundLater.keys()])].sort(played), toCard = new Map(), fromCard = new Map(), pairsPlayed = new Set();
+    const climbRows = writeClimbs(climbs, byId, deckFiles, new Set(stars.map(s => s.name)));
+    const travellers = [...new Set([...routes.flatMap(r => r.cards), ...later.keys(), ...foundLater.keys(), ...climbRows.flatMap(r => [r.start, ...r.over, ...r.targets])])].sort(played), toCard = new Map(), fromCard = new Map(), pairsPlayed = new Set();
     routes.forEach(r => {
         const first = r.cards[0], last = r.cards.at(-1);
         push(toCard, last, r);
         push(fromCard, first, r);
         pairsPlayed.add(`${first.id} ${last.id}`);
     });
-    const starNumber = new Map(stars.map((s, i) => [s.name, i]));
+    const starNumber = new Map(stars.map((s, i) => [s.name, i])), travellerNumber = new Map(travellers.map((c, i) => [c, i]));
     const archetypesOf = archetypeReader(index, cards, engine, c => homesOf(c).map(i => stars[i]));
     const archetypes = [...new Set(travellers.flatMap(archetypesOf))].sort((a, b) => a.localeCompare(b, 'en')), archetypeNumber = new Map(archetypes.map((name, i) => [name, i]));
     const offered = EXAMPLES.map(names => names.map(name => (name ? travellers.find(c => c.name === name) : null)))
@@ -519,7 +571,7 @@ function main() {
     write('routes.json', `{\n"files": ${ROUTE_FILES},\n"needs": ${JSON.stringify(needs)},\n"after": ${JSON.stringify(after)},\n"examples": ${JSON.stringify(offered.map(ends => ends.map(c => (c ? c.id : 0))))},\n"archetypes": ${JSON.stringify(archetypes)},\n"roles": ${JSON.stringify(index.roles)},\n"later": ${JSON.stringify(REASONS)},\n"cards": ${lines(travellers.map(c => {
         const home = starNumber.get(mainStar(c)), labels = c.subtypes.join(' '), mine = archetypesOf(c).map(name => archetypeNumber.get(name)).sort((a, b) => a - b);
         return [c.id, c.name, c.kind, line(c), home === undefined ? -1 : home, onRoute.get(c) || 0, ...(c.roles.length ? [labels, mine, c.roles] : mine.length ? [labels, mine] : labels ? [labels] : [])];
-    }))}\n}\n`);
+    }))},\n"climbs": ${lines(climbRows.map(r => [travellerNumber.get(r.start), r.at, r.land, r.over.map(c => travellerNumber.get(c)), r.targets.map(c => travellerNumber.get(c))]))}\n}\n`);
     const routeFiles = Array.from({ length: ROUTE_FILES }, () => []);
     travellers.forEach(c => routeFiles[c.id % ROUTE_FILES].push(c));
     /** What finds a card later, or what it finds then: a row per reason and place, [reason, end, ...passcodes], with the quote before those. */
@@ -574,6 +626,7 @@ function main() {
 
     console.log(`${total} links from ${out.size} cards; ${stars.length} archetypes, ${arcs.length} links between them, ${stars.length - new Set(arcs.flatMap(e => [e.a, e.b])).size} without any.`);
     console.log(`${routes.length} routes that work in one turn, to ${new Set(routes.map(r => r.cards.at(-1))).size} cards.`);
+    console.log(`${climbRows.length} climbs from ${climbs.size} cards to ${new Set(climbRows.flatMap(r => r.targets)).size}, for ${climbRows.reduce((n, r) => n + r.targets.length, 0)} pairs without a route that needs nothing else.`);
     const reasons = REASONS.map((name, i) => `${name} ${[...later.values()].reduce((sum, finds) => sum + [...finds.values()].filter(why => why.reason === i).length, 0)}`);
     console.log(`${later.size} cards find others later in the game or in a way that the test didn't find: ${reasons.join(', ')}.`);
     console.log(changed.length ? `${CHECK_ONLY ? 'Would change' : 'Changed'}: ${changed.length > 12 ? `${changed.length} files` : changed.join(', ')}` : 'Nothing changed.');

@@ -109,6 +109,7 @@ ArcheType-Nexus/
 │   │   ├── search-map-routes.js # Its "Find a route": reads the routes & decides where their cards stand
 │   │   ├── search-map-paths.js  # The six steps of its lines, on the big map
 │   │   ├── search-map-inside.js # The same steps in an opened archetype, with the cards in between
+│   │   ├── search-map-climbs.js # A climb over Extra Deck monsters in "Find a route", drawn as stairs with its moves
 │   │   ├── search-map-gl.js     # Its stars, lines and cards on the graphics chip (WebGL 2)
 │   │   ├── search-map-faces.js  # Its card pictures, made smaller in a worker beside the page
 │   │   ├── search-map-music.js  # The Search map's music, synthesized; on unless the speaker turns it off
@@ -145,6 +146,7 @@ ArcheType-Nexus/
 │   ├── build-all-cards.js       # Rebuilds the All cards page's data from Supabase
 │   ├── probe-search-links.mjs   # Checks those searches in the duel engine (weekly)
 │   ├── probe-search-routes.mjs  # Plays the Search map's routes from card to card in it, and what they need besides (weekly)
+│   ├── probe-search-climbs.mjs  # Plays the test decks from one card in hand to the Extra Deck monsters that get another card (weekly)
 │   ├── build-search-links.js    # Reads the searches between cards from their texts, and why some don't work on turn one
 │   ├── build-search-paths.js    # The map's lines in six steps & the paths of each archetype; run it after build-search-links.js
 │   ├── build-extra-packages.js  # Rebuilds Extra Deck packages based on weekly trends

@@ -39,6 +39,7 @@
  *                            [passcode, name, kind, place of its archetype in stars]
  *   routes.json, routes/<n>.json  how one card gets you to another in one turn, loaded by "Find a route": see
  *                            search-map-routes.js
+ *   climbs/<passcode>.json   the climbs over Extra Deck monsters among those, move by move: see search-map-climbs.js
  *   paths/steps.json         the lines of the big map in six steps: see search-map-paths.js
  *   paths/archetypes/<slug>.json   the same for one archetype, with the cards: see search-map-inside.js
  * On a touch screen one finger moves the map, two fingers move and zoom, and a double tap zooms in. A tap on a star
@@ -55,8 +56,8 @@
  *
  * Addresses: #snake-eye opens an archetype, #snake-eye/9674034 also picks a card, #snake-eye/found-by browses what finds
  * its cards from elsewhere, and #snake-eye/found-by/<passcode> has one of those chosen. #route/<passcode>/<passcode> is the
- * way from one card to another, with "any" for a card that's left open; what comes after those is the filter of a list:
- * see siftText in search-map-routes.js. The browser keeps the filter that someone leaves on a card's list, for when they
+ * way from one card to another, with "any" for a card that's left open; what comes after those is the filter of a list, or
+ * between two cards where it ends up: see siftText in search-map-routes.js. The browser keeps the filter that someone leaves on a card's list, for when they
  * choose that card again; an address only ever shows its own. #paths/one-bridge is a step of the big map and
  * #snake-eye/one-bridge of an archetype; without one it's the step the page opens with. The trail of visited archetypes is
  * kept with each step in the browser's history (history.state.trail), so Back and a reload bring it back as it was.
@@ -1155,6 +1156,10 @@
     }
 
     function frame(now) {
+        if (climbs.shown() && world && !flight) { // the stairs of a climb lie over it; wake() is called when they're gone
+            ticking = drew = false;
+            return;
+        }
         const busy = busyAt(now), resting = !busy && now - used > (still.matches ? BUSY_MS : document.hasFocus() ? REST_MS : AWAY_MS);
         if (resting && !drift) {
             ticking = drew = lean = false;
@@ -1995,6 +2000,7 @@
         gateBox.classList.toggle('is-strip', strip && !rows);
         gateBox.classList.toggle('is-rows', rows);
         if (!route) waysBox.hidden = true;
+        climbs.show(climbNow());
         if (open < 0) paths.box();
         else inside.box();
         const steps = inside.on(); // then the names are from there
@@ -2544,14 +2550,13 @@
     // it. With one, there's everything that leads to it, or that it leads to. search-map-routes.js reads the routes and
     // says where the cards stand; here they become a small world of their own, in which a card that stays glides on.
 
-    const { read: readRoutes, planRoute, planLevels, ENDS, SORTS, ATTRIBUTES, TRAITS, PROPS, LISTS, OF_MONSTERS, isOpen, siftText, readSift } = window.SearchMapRoutes;
+    const { read: readRoutes, planRoute, planLevels, stepsSay, CLIMB, ENDS, SORTS, ATTRIBUTES, TRAITS, PROPS, LISTS, OF_MONSTERS, isOpen, siftText, readSift } = window.SearchMapRoutes;
     const waysBox = $('sm-ways');
     const NEED_INK = '#ffb95e', NEED_TEXT = '#ffd9a0', SOFT_TEXT = '#c3cddc';
     const ENDS_LISTED = 40;     // cards in the list under a field
     const ROWS_FIRST = 15;      // cards listed per number of steps before "Show all"
     const WAYS_FIRST = 8;       // the same for the other ways
-    const SIFT_FROM = 20;       // a list with more cards than this gets filters
-    const PANEL_FROM = 60;      // and with more than this they're open to begin with, on a wide screen
+    const PANEL_FROM = 60;      // with more cards than this the filters of a list are open to begin with, on a wide screen
     const CHOICES_FIRST = 8;    // archetypes, and cards a route can go through, listed before "more"
     const GROUPS_FIRST = 2;     // and of the groups of what a card does
     const FIND_FROM = 16;       // more archetypes than this have a field to find one
@@ -2566,6 +2571,7 @@
     /** What a way needs; in the list of what an Extra Deck monster gets you to, besides the way to Summon it. */
     const needOf = way => (route.b < 0 && way.rest !== undefined ? way.rest : way.need);
     const needSay = way => (needOf(way) ? `needs ${esc(needOf(way))}` : 'on its own');
+    const lengthSay = way => (way.climb ? 'a climb with one card in hand' : `${count(way.links.length, 'step')}, ${needSay(way)}`);
     const upper = text => text[0].toUpperCase() + text.slice(1);
     const routeAddress = (from, to, sift) => `#${ROUTE_SLUG}/${from || ANY}/${to || ANY}${sift && siftText(sift) ? `/${siftText(sift)}` : ''}`;
     // What someone chose in the filters of a list, by the card it's about: "to 9674034" or "from 9674034", or by the very
@@ -2604,7 +2610,7 @@
     function goToListed(passcode) {
         const { way } = route.levels.flatMap(l => l.list).find(x => codeOf(x.card) === passcode) || {};
         listLeft = { address: location.hash, card: passcode, unfolded: route.unfolded };
-        goToRoute(route.b >= 0 ? passcode : route.from, route.b >= 0 ? route.to : passcode, { chosen: way || null, listed: true });
+        goToRoute(route.b >= 0 ? passcode : route.from, route.b >= 0 ? route.to : passcode, { chosen: way || null, listed: true, sift: siftText({ ...readSift(''), ends: route.sift.ends }) });
     }
     function showRoute(from, to, { example = false, chosen = null, sift = '' } = {}) {
         // reach: everything the list is about, [{ card, ways }]; levels, total and tally: what's left of it, see sieve();
@@ -2685,24 +2691,33 @@
         if (!sifted) makeRoom();
         const place = passcode => (routes.byId.has(passcode) ? routes.byId.get(passcode) : -1);
         [route.a, route.b] = [place(route.from), place(route.to)];
-        const { a, b } = route;
+        const { a, b } = route, isPair = a >= 0 && b >= 0;
         route.from = codeOf(a);
         route.to = codeOf(b);
         route.example = false;
-        route.ways = a >= 0 && b >= 0 ? routes.ways(a, b) : [];
+        route.ways = isPair ? routes.ways(a, b) : [];
+        const places = new Map(); // where the ways between two cards end -> how many do
+        route.ways.forEach(({ land }) => places.set(land, (places.get(land) || 0) + 1));
+        if (isPair) { // that's all there is to filter on
+            const ends = places.size > 1 ? route.sift.ends.filter(land => places.has(land)) : [];
+            route.sift = { ...readSift(''), ends };
+            if (ends.length) route.ways = route.ways.filter(({ land }) => ends.includes(land));
+        }
         if (route.chosen) route.way = Math.max(0, route.ways.findIndex(w => wayKey(w) === wayKey(route.chosen)));
         route.chosen = null;
         if (!sifted) {
-            route.reach = a >= 0 && b >= 0 ? [] : b >= 0 ? routes.to(b) : a >= 0 ? routes.from(a) : [];
+            route.reach = isPair ? [] : b >= 0 ? routes.to(b) : a >= 0 ? routes.from(a) : [];
             route.later = (a >= 0) === (b >= 0) ? [] : routes.later(a, b, route.reach);
-            openList(route);
+            if (!isPair) openList(route);
+            else if (stacked.matches) panel.open = false;
         }
         Object.assign(route, routes.sieve(route.reach, route.sift));
-        history.replaceState(history.state, '', routeAddress(route.from, route.to, route.reach.length ? route.sift : null));
+        if (isPair) route.choices = route.tally = { ...route.tally, ends: places };
+        history.replaceState(history.state, '', routeAddress(route.from, route.to, isPair || route.reach.length ? route.sift : null));
 
-        const { ways, levels, way } = route, alone = [a, b].filter(i => i >= 0);
+        const { ways, levels, way } = route, alone = [a, b].filter(i => i >= 0), isClimb = !!ways.length && !!ways[way].climb; // that has its own picture
         const plan = levels.length ? planLevels(alone[0], levels, b >= 0)
-            : alone.length === 2 ? planRoute(ways.length ? ways : [{ cards: alone, links: [], need: '' }], way)
+            : alone.length === 2 ? planRoute(ways.length && !isClimb ? ways : [{ cards: alone, links: [], need: '' }], isClimb ? 0 : way)
                 : { seats: alone.map(card => ({ card, column: 0, x: 0, y: 0, z: 0, size: 0.68, main: true })), peers: [], wide: 2.1, high: 1.3, down: [1, 1], heads: [], extra: null };
 
         const free = new Set(world ? world.nodes.filter(n => n.now) : []);
@@ -2740,7 +2755,7 @@
         world = { star: ROUTE, nodes: [...nodes, ...gone], base: nodes.length, isFound: false, cast: nodes, core: nodes, links, lines: links.length, near: [], says: [], notes: new Map(), plan };
         hoverCard = -1;
         const main = nodes.filter(n => n.seat.main), wait = flight ? Math.max(0, flight.began + flight.ms * 0.85 - performance.now()) : 0; // it plays once it's in sight
-        chain = !ways.length ? null : {
+        chain = !ways.length || isClimb ? null : {
             from: main[0].id, step: new Map(main.map((n, i) => [n.id, i])), used, steps: main.length - 1, ms: ROUTE_MS,
             began: performance.now() + wait - (still.matches ? 1e6 : 0), told: -1, rung: -1
         };
@@ -2774,12 +2789,20 @@
         const all = route.ways.length;
         if (all > 1) showWay((route.way + by + all) % all);
     }
+    /** The way that's shown when it's a climb: { start, at, target }, for search-map-climbs.js. */
+    function climbNow() {
+        const { climb } = (route && world && route.ways[route.way]) || {};
+        if (!climb) return null;
+        const { id, name, home } = routes.cards[route.b], star = map.stars[map.byName.get(home)];
+        return { ...climb, target: { id, name, ink: star ? star.ink : '#ffffff' } };
+    }
 
     /** The bar at the bottom of the map: which way it is, or what the marks on the cards mean. */
     function renderWays() {
         const { ways, way } = route, marks = world.cast.some(n => n.seat.way && needOf(n.seat.way)), turns = ways.length > 1;
         waysBox.hidden = !turns && !marks;
         waysBox.classList.toggle('is-marks', !turns);
+        climbs.show(climbNow());
         $('sm-ways-say').innerHTML = turns ? `Way ${way + 1} of ${ways.length}` : marks ? '<i aria-hidden="true">+</i>needs something more' : '';
     }
     waysBox.addEventListener('click', e => {
@@ -2872,7 +2895,7 @@
             if (small) setFont('600 12.5px Inter, sans-serif');
         };
         font();
-        const main = cast.filter(n => n.seat.main && n.box), chosen = ways[way];
+        const main = cast.filter(n => n.seat.main && n.box), chosen = chain && ways[way];
         if (chosen) world.links.filter(l => chain.used.has(l)).forEach(l => { // what the card before it does
             const a = cast[l.from], b = cast[l.to], late = age - chain.step.get(l.from) - 0.45;
             if (!a.box || !b.box || late <= 0 || small) return;
@@ -2922,7 +2945,7 @@
         cx.globalAlpha = 1;
         if (small && !low) route.levels.forEach(({ steps }) => { // over its row
             const row = cast.filter(n => n.seat.column === steps && !n.seat.main && n.box);
-            if (row.length) writeLines([count(steps, 'step')], W / 2, Math.min(...row.map(n => n.box.y)) - 3, SOFT_TEXT, true);
+            if (row.length) writeLines([stepsSay(steps)], W / 2, Math.min(...row.map(n => n.box.y)) - 3, SOFT_TEXT, true);
         });
         if (!small) plan.heads.forEach(head => {
             const at = spot(head);
@@ -2944,7 +2967,7 @@
     }
 
     function routeTip({ card, seat }) {
-        const say = seat.way ? `${count(seat.way.links.length, 'step')}, ${needSay(seat.way)}` : seat.main ? esc(card.line) : 'Another way: click to see it';
+        const say = seat.way ? upper(lengthSay(seat.way)) : seat.main ? esc(card.line) : 'Another way: click to see it';
         return `<b>${esc(card.name)}</b><span>${say}</span>`;
     }
     /** A click on a card: its route, the way it's on, or its place in the list. */
@@ -2979,25 +3002,26 @@
         return `${head}<div class="sm-ends">${endHtml('from', 'I have', a)}${endHtml('to', 'I want', b)}</div>
             ${ways.length ? wayHtml() : a >= 0 && b >= 0 ? noWayHtml() : reach.length ? levelsHtml() : `
             ${a >= 0 || b >= 0 ? onlyLaterHtml() : ''}<h3>Try one of these</h3><div class="sm-row">${routes.examples.map(([from, to], n) => `<button type="button" class="sm-pill" data-example="${n}">${from < 0 ? 'Any card' : esc(nameAt(from))} to ${to < 0 ? 'any card' : esc(nameAt(to))}</button>`).join('')}</div>`}
-            <p class="sm-note">Every route was checked in the duel engine: from an opening hand, going first, with any card that isn’t Forbidden. The opponent does nothing in it, so a hand trap can still stop you. It’s renewed every Sunday.</p>`;
+            <p class="sm-note">A route has 3 steps at most, or 4 over an Extra Deck monster. A climb can be longer: it starts with one card in hand and was played with a test deck. All of them were checked in the duel engine for your first turn, when you go first, without Forbidden cards. The opponent does nothing, so a hand trap can still stop you. Updated every Sunday.</p>`;
     }
 
     const backHtml = () => (history.state && history.state.listed ? '<button type="button" class="sm-up" data-route-back>Back to the list</button>' : '');
     /** The chosen way, card by card, and the other ways. */
     function wayHtml() {
         const { ways, way } = route, { cards, links, need, beside, end } = ways[way], others = ways.map((w, k) => ({ w, k })).filter(({ k }) => k !== way);
-        const first = others.length > WAYS_FIRST + 1 ? WAYS_FIRST : others.length;
-        return `${backHtml()}
-            <div class="sm-way"><h2>${count(links.length, 'step')}</h2><span>${ways.length > 1 ? `Way ${way + 1} of ${ways.length}` : 'The only way'}</span></div>
-            <p class="sm-need${need ? '' : ' is-alone'}">${need ? `Needs ${esc(need)}` : 'Works on its own'}</p>${beside ? `<p class="sm-beside">With ${esc(beside)}</p>` : ''}
+        const first = others.length > WAYS_FIRST + 1 ? WAYS_FIRST : others.length, climb = climbNow();
+        const spots = new Set(ways.map(({ land }) => land)), inSpots = placesHtml();
+        return `${backHtml()}${inSpots ? `<div class="sm-places" role="group" aria-label="Where it ends up">${inSpots}</div>` : ''}
+            <div class="sm-way"><h2>${climb ? 'A climb' : count(links.length, 'step')}</h2><span>${ways.length > 1 || route.sift.ends.length ? `Way ${way + 1} of ${ways.length}` : 'The only way'}</span></div>
+            ${climb ? `<div id="sm-climb">${climbs.html(climb)}</div>` : `<p class="sm-need${need ? '' : ' is-alone'}">${need ? `Needs ${esc(need)}` : 'Works on its own'}</p>${beside ? `<p class="sm-beside">With ${esc(beside)}</p>` : ''}
             <ol class="sm-legs">${cards.map((i, n) => {
                 const card = routes.cards[i], home = map.byName.get(card.home), link = links[n];
                 return `
                 <li data-leg="${n}"><div class="sm-leg">${thumbHtml(card.id)}<span>${home === undefined ? `<b>${esc(card.name)}</b>` : `<button type="button" data-star="${home}" data-visit="${card.id}" title="See it in ${esc(card.home)}">${esc(card.name)}</button>`}<span>${esc(card.home || card.line)}</span></span></div>
                     ${link ? `<p style="--ink: ${KINDS[link.kind].ink}"><b>${KINDS[link.kind].name}</b>“${esc(link.say)}.”</p>` : `<p class="is-end">${end === 'banished' ? 'It ends up banished.' : `It ends up ${end}.`}</p>`}</li>`;
-            }).join('')}</ol>
+            }).join('')}</ol>`}
             ${others.length ? `<h3>Other ways</h3><ul class="sm-others">${others.map(({ w, k }, n) => `
-                <li${n < first ? '' : ' hidden'}><button type="button" data-take="${k}">${w.cards.length > 2 ? `<span class="sm-between" aria-hidden="true">${w.cards.slice(1, -1).map(i => thumbHtml(codeOf(i))).join('')}</span>` : ''}<span><b>${w.cards.length > 2 ? w.cards.slice(1, -1).map(i => esc(nameAt(i))).join(', then ') : 'Directly'}</b>${count(w.links.length, 'step')}, ${needSay(w)}</span></button></li>`).join('')}</ul>
+                <li${n < first ? '' : ' hidden'}><button type="button" data-take="${k}">${w.cards.length > 2 ? `<span class="sm-between" aria-hidden="true">${w.cards.slice(1, -1).map(i => thumbHtml(codeOf(i))).join('')}</span>` : ''}<span><b>${w.cards.length > 2 ? w.cards.slice(1, -1).map(i => esc(nameAt(i))).join(', then ') : 'Directly'}</b>${upper(`${spots.size > 1 ? `${w.end}, ` : ''}${lengthSay(w)}`)}</span></button></li>`).join('')}</ul>
             ${first < others.length ? `<button type="button" class="sm-up sm-all" data-more="">Show all ${others.length}</button>` : ''}` : ''}`;
     }
     function noWayHtml() {
@@ -3008,7 +3032,7 @@
             <h3>What the card says</h3><p>“${esc(why.say)}.”</p>
             ${bothHtml()}`;
         return `${backHtml()}<div class="sm-way"><h2>No route in one turn</h2></div>
-            <p>The duel engine found no way from ${esc(nameAt(a))} to ${esc(nameAt(b))} in 3 steps or fewer, or in 4 over an Extra Deck monster.</p>
+            <p>The duel engine found no way from ${esc(nameAt(a))} to ${esc(nameAt(b))} in 3 steps or fewer, or in 4 over an Extra Deck monster. It found no climb with the test decks either.</p>
             ${bothHtml()}`;
     }
     const bothHtml = () => `<div class="sm-routes"><button type="button" data-route-to="${route.to}">What gets you to ${esc(nameAt(route.b))}?</button><button type="button" data-route-from="${route.from}">What does ${esc(nameAt(route.a))} get you to?</button></div>`;
@@ -3037,8 +3061,8 @@
             <p>${route.b >= 0 ? `Nothing gets you to ${name}` : `${name} doesn’t get you another card`} on turn one, when you go first.</p>
             <div id="sm-found">${laterHtml(groups)}</div>`;
     }
-    // Everything that leads to the card, or that it leads to. A long list has filters: a field for names, and a panel with
-    // the rest. The map shows what they leave. On a phone the panel stands where the map was until it's closed.
+    // Everything that leads to the card, or that it leads to, with filters: a field for names, where the card ends up, and a panel
+    // with the rest. The map shows what they leave. On a phone the panel stands where the map was until it's closed.
     // The cards that a very wide search finds are such a list too, in an opened archetype: see search-map-inside.js.
 
     /** The list that's there now: { sift, reach, levels, total, tally, choices, unfolded, every, sought }, as in showRoute(). */
@@ -3055,7 +3079,7 @@
         const first = route.b < 0 && route.reach.map(({ ways }) => ways[0]).find(way => way.rest !== undefined); // it starts in the Extra Deck
         return `${totalHtml()}
             ${first ? `<p>Once you have ${esc(first.need.replace(/, and .*/, ''))}.</p>` : ''}
-            ${route.reach.length > SIFT_FROM || !isOpen(route.sift) ? siftHtml() : '<p>In 3 steps or fewer, or 4 over an Extra Deck monster. Pick one to see the route.</p>'}
+            ${route.reach.length + route.later.length > 1 || !isOpen(route.sift) ? siftHtml() : ''}
             <div id="sm-found">${foundHtml()}</div>`;
     }
     const totalHtml = () => `<div class="sm-way"><h2 id="sm-total" tabindex="-1" aria-live="polite">${totalSay()}</h2>
@@ -3068,7 +3092,7 @@
     /** What a choice is called on its own. */
     const levelWord = () => (listNow().sift.kinds[0] === 'monsters' || !listNow().choices.kinds.has('extra') ? 'Level' : 'Level, Rank or Link');
     const choiceSay = (key, value) => (key === 'levels' ? `${levelWord()} ${value}` : key === 'archetypes' ? routes.archetypes.get(value) : key === 'roles' ? routes.roles.flatMap(([, list]) => list).find(([slug]) => slug === value)[1] : key === 'through' ? nameAt(routes.byId.get(value))
-        : key === 'ends' || key === 'kinds' ? (key === 'ends' ? ENDS : SORTS).find(([other]) => other === value)[1] : value);
+        : key === 'kinds' ? SORTS.find(([other]) => other === value)[1] : value);
 
     function siftHtml() {
         return `<div class="sm-filter">
@@ -3078,13 +3102,28 @@
                     <input id="sm-filter-words" type="search" value="${esc(listNow().sift.find)}" placeholder="Name or archetype" autocomplete="off" spellcheck="false" enterkeyhint="search"></label>
                 <button type="button" class="sm-filter-toggle" id="sm-filter-toggle" aria-controls="sm-panel" data-panel>${lineIcon('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"></path><circle cx="15" cy="7" r="2"></circle><circle cx="9" cy="17" r="2"></circle>')}Filters<span></span></button>
             </div>
+            <div id="sm-places" class="sm-places" role="group" aria-label="Where it ends up"></div>
             <div id="sm-panel"></div></div>`;
     }
-    /** The panel or, when it's closed, what's chosen in it. */
+    /** Where the card can end up, always in sight; '' when there's only one place. */
+    function placesHtml() {
+        const { sift, choices } = listNow(), all = ENDS.filter(([value]) => choices.ends.has(value) || sift.ends.includes(value));
+        if (all.length < 2 && !sift.ends.length) return '';
+        const isField = !!route && route.b >= 0 && routes.cards[route.b].line.startsWith('Field ');
+        return `<span aria-hidden="true">Ends up</span>${all.map(([value, say]) => {
+            const { n, attrs } = stateOf('ends', value);
+            return `<button type="button" ${attrs}>${value === 's' && isField ? 'Field Zone' : say}<small>${n.toLocaleString('en-US')}</small></button>`;
+        }).join('')}`;
+    }
+    /** Where the cards end up, and the panel or, when it's closed, what's chosen in it. */
     function renderPanel() {
-        const box = $('sm-panel'), toggle = $('sm-filter-toggle');
+        const box = $('sm-panel'), toggle = $('sm-filter-toggle'), places = $('sm-places');
         if (!box) return;
-        const { sift } = listNow(), chosen = Object.keys(LISTS).flatMap(key => sift[key].map(value => [key, value])), n = chosen.length + (sift.alone ? 1 : 0);
+        const inPlaces = places.contains(document.activeElement) && document.activeElement.dataset.value;
+        places.innerHTML = placesHtml();
+        places.hidden = !places.innerHTML;
+        if (inPlaces) (places.querySelector(`[data-value="${inPlaces}"]:not(:disabled)`) || toggle).focus({ preventScroll: true });
+        const { sift } = listNow(), chosen = Object.keys(LISTS).filter(key => key !== 'ends').flatMap(key => sift[key].map(value => [key, value])), n = chosen.length + (sift.alone ? 1 : 0);
         const focus = box.contains(document.activeElement) ? { ...document.activeElement.dataset } : null, down = box.querySelector('.is-long')?.scrollTop;
         box.className = panelOpen() ? 'sm-panel' : 'sm-choices';
         box.hidden = !panelOpen() && !n;
@@ -3173,7 +3212,6 @@
             ${rowOf('archetypes', 'Archetype', archetypes)}
             ${rowOf('roles', 'What it does', roles)}
             ${sort === 'spells' || sort === 'traps' ? '' : row('types', 'Type', names([...choices.types.keys()].sort())) + row('traits', 'Monster kind', names(TRAITS))}
-            ${row('ends', 'Ends up', ENDS)}
             ${row('through', 'Goes through', [...sift.through, ...(folded ? through.slice(0, CHOICES_FIRST) : through)].map(id => [id, nameAt(routes.byId.get(id))]), folded ? moreChoice('through', folded) : '')}
             ${sift.alone || (choices.alone && needy > reach.length * FEW_NEED) ? `<div class="sm-panel-row"><button type="button" role="switch" data-sift="alone" data-value="1" aria-checked="${sift.alone}"><b>Works on its own</b><span>${tally.alone.toLocaleString('en-US')}</span><i aria-hidden="true"></i></button></div>` : ''}
             </div>
@@ -3185,7 +3223,7 @@
         if (!levels.length) return `<p>None of the ${count(reach.length, 'card')} fit.</p>${laterHtml(late)}`;
         return (n ? `<button type="button" class="sm-up sm-not-yet-go" data-later-go>${n.toLocaleString('en-US')} more, but not on your first turn</button>` : '') + levels.map(({ steps, list }) => {
             const shown = unfolded.has(steps) || list.length <= ROWS_FIRST + 1 ? list : list.slice(0, ROWS_FIRST);
-            return `<div class="sm-way"><h3>${count(steps, 'step')}</h3><span>${count(list.length, 'card')}</span></div>
+            return `<div class="sm-way"><h3>${stepsSay(steps)}</h3><span>${count(list.length, 'card')}</span></div>${steps === CLIMB ? '<p class="sm-note">With one card in hand, over Extra Deck monsters. Played with a test deck.</p>' : ''}
             <ul class="sm-others">${shown.map(({ card, way }) => {
                 const between = way.cards.slice(1, -1).map(i => esc(nameAt(i))).join(', then ');
                 return `
@@ -3207,6 +3245,14 @@
         const list = listNow();
         Object.assign(list.sift, change);
         list.unfolded = new Set();
+        if (route && route.a >= 0 && route.b >= 0) { // between two cards it's about the ways; the one that's shown stays when it can
+            const { value } = document.activeElement.dataset, at = listAt();
+            route.chosen = route.ways[route.way];
+            layRoute();
+            scrollList(at); // what was clicked doesn't move away
+            if (value) side.querySelector(`.sm-places [data-value="${value}"]`)?.focus({ preventScroll: true });
+            return;
+        }
         if (route) layRoute(true);
         else {
             inside.sieve();
@@ -3339,7 +3385,7 @@
         const options = typed ? found : [-1, ...found], list = $(`sm-end-${end}-list`);
         choosing = { end, input, list, options, at: -1 };
         list.innerHTML = options.map((i, n) => `<div role="option" id="sm-end-${n}" aria-selected="false">${i < 0 ? `${anyThumb}<span>Any card</span>`
-            : `<i class="is-card" style="--ink: ${FRAME_INK[routes.cards[i].kind]}"></i><span>${esc(nameAt(i))}</span>${other < 0 ? '' : `<small>${steps.has(i) ? count(steps.get(i), 'step') : late.has(i) ? 'later on' : 'no route'}</small>`}`}</div>`).join('')
+            : `<i class="is-card" style="--ink: ${FRAME_INK[routes.cards[i].kind]}"></i><span>${esc(nameAt(i))}</span>${other < 0 ? '' : `<small>${steps.has(i) ? (steps.get(i) === CLIMB ? 'a climb' : count(steps.get(i), 'step')) : late.has(i) ? 'later on' : 'no route'}</small>`}`}</div>`).join('')
             || `<p>No route ${end === 'from' ? 'starts with' : 'leads to'} a card with that name. Forbidden cards aren’t in here.</p>`;
         list.hidden = false;
         list.scrollTop = 0;
@@ -4245,6 +4291,20 @@
         stage, side, esc, count, still, getJson, onCurve, spark, smallImage, fullImage, title, wake, render: renderSide,
         map: () => map, pen: () => pen, past
     };
+    // The stairs of a climb, over the map
+    const climbs = window.SearchMapClimbs({
+        ...shared, thumbHtml, view: () => ({ W, H }), stacked: () => stacked.matches,
+        /** The room that the arrows to the other ways take at the bottom of a small map. */
+        foot: () => (waysBox.hidden ? 0 : 54),
+        /** Its moves came in, or they didn't. */
+        loaded() {
+            const box = $('sm-climb'), climb = climbNow();
+            if (!box || !climb) return;
+            box.innerHTML = climbs.html(climb);
+            findThumbs();
+            climbs.show(climb);
+        }
+    });
     const paths = window.SearchMapPaths({
         ...shared, slug: PATHS_SLUG, project, outside, sizeOf, head: headHtml, inks: inksHtml, intro: introHtml,
         lean: () => lean, view: () => ({ W, H }), isMap: () => open < 0,
